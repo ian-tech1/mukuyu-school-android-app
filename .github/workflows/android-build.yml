@@ -156,36 +156,49 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          ADB="$SDK_ROOT/platform-tools/adb"
+          test -x "$ADB"
           export PATH="$SDK_ROOT/platform-tools:$PATH"
           printf 'no\n' | "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd --force --name mukuyu-release-api23 --package 'system-images;android-23;default;x86_64'
           "$SDK_ROOT/emulator/emulator" -avd mukuyu-release-api23 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/android-emulator.pid"
-          adb wait-for-device
-          for attempt in $(seq 1 90); do
-            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = '1' ]; then break; fi
+          if ! timeout 180s "$ADB" wait-for-device; then
+            echo 'Timed out waiting for the Android emulator to connect.'
+            cat "$RUNNER_TEMP/android-emulator.log"
+            exit 1
+          fi
+          boot_completed=false
+          for attempt in $(seq 1 60); do
+            if [ "$(timeout 20s "$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = '1' ]; then boot_completed=true; break; fi
             sleep 5
           done
-          if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" != '1' ]; then cat "$RUNNER_TEMP/android-emulator.log"; exit 1; fi
-          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = '23'
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
+          if [[ "$boot_completed" != true ]]; then
+            echo 'Android emulator connected but did not finish booting within five minutes.'
+            cat "$RUNNER_TEMP/android-emulator.log"
+            exit 1
+          fi
+          test "$(timeout 20s "$ADB" shell getprop ro.build.version.sdk | tr -d '\r')" = '23'
+          "$ADB" shell settings put global window_animation_scale 0
+          "$ADB" shell settings put global transition_animation_scale 0
+          "$ADB" shell settings put global animator_duration_scale 0
       - name: Test clean install and same-certificate upgrade on Android 6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          ADB="$SDK_ROOT/platform-tools/adb"
+          test -x "$ADB"
           export PATH="$SDK_ROOT/platform-tools:$PATH"
           package='com.mukuyujuniorschool.portal'
           apk='release-assets/Mukuyu-Junior-School.apk'
-          adb install "$apk"
-          adb shell pm path "$package" | grep -F 'package:'
-          adb uninstall "$package"
-          adb install "$ANDROID_PREVIOUS_RELEASE_APK"
-          adb install -r "$apk"
-          adb shell pm path "$package" | grep -F 'package:'
-          adb shell dumpsys package "$package" | grep -F "versionName=$ANDROID_VERSION_NAME"
+          timeout 120s "$ADB" install "$apk"
+          "$ADB" shell pm path "$package" | grep -F 'package:'
+          "$ADB" uninstall "$package"
+          timeout 120s "$ADB" install "$ANDROID_PREVIOUS_RELEASE_APK"
+          timeout 120s "$ADB" install -r "$apk"
+          "$ADB" shell pm path "$package" | grep -F 'package:'
+          "$ADB" shell dumpsys package "$package" | grep -F "versionName=$ANDROID_VERSION_NAME"
       - name: Assemble installable debug APK
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: ./gradlew --no-daemon --stacktrace assembleDebug
