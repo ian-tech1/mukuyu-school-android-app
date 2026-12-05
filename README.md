@@ -21,16 +21,23 @@ A native Android application written in Java and XML. It opens the existing Muku
 - HTTPS downloads use Android Download Manager. Client-generated Blob downloads (including many report PDFs) use Android's Save As sheet.
 - Built-in page-by-page PDF viewing. Other downloaded document formats open in a compatible installed Android app.
 
+## Install from GitHub Releases
+
+1. On the Redmi 14C, open the repository's [latest Releases page](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest).
+2. Download **Mukuyu-Junior-School.apk**.
+3. Open the downloaded APK. If Android asks, allow your browser or file manager to install apps from this source, then choose **Install**.
+4. Open **MUKUYU JUNIOR SCHOOL**. The portal features require an internet connection.
+
+Each successful push to `main` is built as a release-signed APK and published to GitHub Releases. Pull requests and manual debug builds remain available as temporary Actions artifacts.
+
 ## Build in Android Studio
 
 1. Open this repository in Android Studio (Hedgehog or newer).
 2. Allow the Android SDK Manager to install Android SDK Platform 35 and Build Tools 35.0.0.
 3. Sync Gradle and run the `app` configuration on the Redmi 14C or another Android 6+ device.
 4. To build an installable debug APK from a terminal, run `./gradlew assembleDebug` (Windows: `gradlew.bat assembleDebug`).
-5. The local APK is `app/build/outputs/apk/debug/app-debug.apk`.
-
-GitHub Actions also runs the same Gradle build on pushes and pull requests to `main`, then uploads `app-debug.apk` as the artifact **mukuyu-junior-school-android-apk** for 30 days. Open the repository's **Actions** tab, select a successful **Android APK** run, then download that artifact.
+5. The local debug APK is `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Important behavior
 
-This app is a native WebView client, not a copy of the website. It requires an internet connection for the portal's server-side features, sign-in, Neon data, and email delivery. It shows a retry screen when offline; it does not claim to make the hosted portal's database work offline. A separate laptop/local-database version is being designed with the authorized backend synchronization approach.
+This app is a native WebView client, not a copy of the website. It requires an internet connection for the portal's server-side features, sign-in, Neon data, and email delivery; it does not include a local database or phone hotspot/local-network mode. The separate desktop app has persistent local storage and authenticated sync for academic setup, learners and marks, attendance, and term notes. Parent contacts, messaging, and learner-support records are excluded, and deletions are handled as conflicts rather than silently propagated.
