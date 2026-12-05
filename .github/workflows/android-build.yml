@@ -156,6 +156,7 @@ jobs:
         run: |
           set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          export PATH="$SDK_ROOT/platform-tools:$PATH"
           printf 'no\n' | "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd --force --name mukuyu-release-api23 --package 'system-images;android-23;default;x86_64'
           "$SDK_ROOT/emulator/emulator" -avd mukuyu-release-api23 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/android-emulator.pid"
@@ -174,6 +175,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          export PATH="$SDK_ROOT/platform-tools:$PATH"
           package='com.mukuyujuniorschool.portal'
           apk='release-assets/Mukuyu-Junior-School.apk'
           adb install "$apk"
