@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MUKUYU JUNIOR SCHOOL</string>
+    <string name="school_name">MUKUYU JUNIOR SCHOOL</string>
+    <string name="portal_url">https://mukuyujs.vercel.app/</string>
+    <string name="offline_title">You are offline</string>
+    <string name="offline_message">Connect to Wi-Fi or mobile data, then try again. Your school website and sign-in details have not been changed.</string>
+    <string name="retry">Try again</string>
+    <string name="desktop_mode">Desktop view</string>
+    <string name="fullscreen">Full screen</string>
+    <string name="mobile_mode">Mobile view</string>
+    <string name="back">Back</string>
+    <string name="home">Home</string>
+    <string name="reload">Reload</string>
+    <string name="pdf_viewer_title">PDF document</string>
+</resources>

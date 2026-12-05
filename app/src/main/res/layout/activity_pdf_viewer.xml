@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/surface_light"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:background="@color/school_navy"
+        android:gravity="center_vertical"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
+        <Button
+            android:id="@+id/pdf_previous"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:text="‹ Previous"
+            android:textAllCaps="false" />
+        <TextView
+            android:id="@+id/pdf_page_label"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="Page 1 of 1"
+            android:textColor="@color/school_white"
+            android:textStyle="bold" />
+        <Button
+            android:id="@+id/pdf_next"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:text="Next ›"
+            android:textAllCaps="false" />
+    </LinearLayout>
+
+    <ScrollView
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:fillViewport="true">
+        <ImageView
+            android:id="@+id/pdf_page_image"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:adjustViewBounds="true"
+            android:background="#FFFFFF"
+            android:contentDescription="PDF page"
+            android:padding="8dp"
+            android:scaleType="fitCenter" />
+    </ScrollView>
+</LinearLayout>

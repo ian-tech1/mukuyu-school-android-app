@@ -1,0 +1,93 @@
+package com.mukuyujuniorschool.portal;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.pdf.PdfRenderer;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
+import android.view.View;
+import android.widget.Button;
+import android.widget.ImageView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+public class PdfViewerActivity extends Activity {
+    private ParcelFileDescriptor fileDescriptor;
+    private PdfRenderer renderer;
+    private Bitmap currentBitmap;
+    private ImageView pageImage;
+    private TextView pageLabel;
+    private Button previousButton;
+    private Button nextButton;
+    private int pageIndex;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(getResources().getColor(R.color.school_navy));
+        getWindow().setNavigationBarColor(getResources().getColor(R.color.school_navy));
+        setContentView(R.layout.activity_pdf_viewer);
+        pageImage = findViewById(R.id.pdf_page_image);
+        pageLabel = findViewById(R.id.pdf_page_label);
+        previousButton = findViewById(R.id.pdf_previous);
+        nextButton = findViewById(R.id.pdf_next);
+        previousButton.setOnClickListener(v -> showPage(pageIndex - 1));
+        nextButton.setOnClickListener(v -> showPage(pageIndex + 1));
+        Uri uri = getIntent().getData();
+        if (uri == null) {
+            showFailure();
+            return;
+        }
+        try {
+            fileDescriptor = getContentResolver().openFileDescriptor(uri, "r");
+            if (fileDescriptor == null) throw new IllegalStateException("Document cannot be opened");
+            renderer = new PdfRenderer(fileDescriptor);
+            showPage(0);
+        } catch (Exception exception) {
+            showFailure();
+        }
+    }
+
+    private void showPage(int requestedIndex) {
+        if (renderer == null || requestedIndex < 0 || requestedIndex >= renderer.getPageCount()) return;
+        pageIndex = requestedIndex;
+        PdfRenderer.Page page = null;
+        try {
+            page = renderer.openPage(pageIndex);
+            int availableWidth = Math.max(320, getResources().getDisplayMetrics().widthPixels - 24);
+            float scale = Math.min(2.0f, (float) availableWidth / page.getWidth());
+            int width = Math.max(1, Math.round(page.getWidth() * scale));
+            int height = Math.max(1, Math.round(page.getHeight() * scale));
+            Bitmap nextBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            nextBitmap.eraseColor(Color.WHITE);
+            page.render(nextBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            if (currentBitmap != null && !currentBitmap.isRecycled()) currentBitmap.recycle();
+            currentBitmap = nextBitmap;
+            pageImage.setImageBitmap(currentBitmap);
+            pageLabel.setText("Page " + (pageIndex + 1) + " of " + renderer.getPageCount());
+            previousButton.setEnabled(pageIndex > 0);
+            nextButton.setEnabled(pageIndex + 1 < renderer.getPageCount());
+        } catch (Exception exception) {
+            Toast.makeText(this, "This PDF page could not be displayed.", Toast.LENGTH_LONG).show();
+        } finally {
+            if (page != null) page.close();
+        }
+    }
+
+    private void showFailure() {
+        Toast.makeText(this, "This PDF could not be opened. Try another PDF viewer.", Toast.LENGTH_LONG).show();
+        finish();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (currentBitmap != null && !currentBitmap.isRecycled()) currentBitmap.recycle();
+        if (renderer != null) renderer.close();
+        if (fileDescriptor != null) {
+            try { fileDescriptor.close(); } catch (Exception ignored) { }
+        }
+        super.onDestroy();
+    }
+}

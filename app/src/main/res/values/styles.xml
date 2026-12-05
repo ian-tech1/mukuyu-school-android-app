@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="school_navy">#061A38</color>
+    <color name="school_navy_light">#0D2C56</color>
+    <color name="school_cyan">#16C8D6</color>
+    <color name="school_gold">#F2C14E</color>
+    <color name="school_white">#FFFFFF</color>
+    <color name="surface_light">#F4F7FB</color>
+    <color name="text_dark">#16243A</color>
+
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/school_cyan</item>
+        <item name="android:statusBarColor">@color/school_navy</item>
+        <item name="android:navigationBarColor">@color/school_navy</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">@color/school_navy</item>
+    </style>
+
+    <style name="SplashTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/school_cyan</item>
+        <item name="android:statusBarColor">@color/school_navy</item>
+        <item name="android:navigationBarColor">@color/school_navy</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">@color/school_navy</item>
+    </style>
+</resources>

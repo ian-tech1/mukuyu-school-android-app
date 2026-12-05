@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/splash_content"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/school_navy"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="28dp">
+
+    <ImageView
+        android:id="@+id/splash_logo"
+        android:layout_width="250dp"
+        android:layout_height="250dp"
+        android:contentDescription="MUKUYU JUNIOR SCHOOL app logo"
+        android:scaleType="fitCenter"
+        android:src="@drawable/mukuyu_school_brand" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:gravity="center"
+        android:text="MUKUYU JUNIOR SCHOOL"
+        android:textColor="@color/school_white"
+        android:textSize="23sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="7dp"
+        android:gravity="center"
+        android:text="Learning · Character · Excellence"
+        android:textColor="@color/school_gold"
+        android:textSize="14sp" />
+
+    <ProgressBar
+        style="?android:attr/progressBarStyleSmall"
+        android:layout_width="32dp"
+        android:layout_height="32dp"
+        android:layout_marginTop="34dp"
+        android:indeterminateTint="@color/school_cyan" />
+</LinearLayout>

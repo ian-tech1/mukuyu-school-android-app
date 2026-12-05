@@ -1,0 +1,667 @@
+package com.mukuyujuniorschool.portal;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkRequest;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Message;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
+import android.webkit.SslErrorHandler;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.net.http.SslError;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.util.Base64;
+
+import java.io.OutputStream;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+    private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
+    private static final String PORTAL_HOST = "mukuyujs.vercel.app";
+    private static final int REQUEST_PICK_FILES = 4101;
+    private static final int REQUEST_SAVE_FILE = 4102;
+    private static final int MAX_BLOB_BYTES = 30 * 1024 * 1024;
+    private static final String PREFS = "mukuyu_portal_preferences";
+    private static final String PREF_DESKTOP = "desktop_mode";
+    private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+    private WebView portalWebView;
+    private WebView popupWebView;
+    private FrameLayout popupShell;
+    private FrameLayout webContainer;
+    private View topBar;
+    private View bottomBar;
+    private View offlinePanel;
+    private TextView offlineMessage;
+    private ProgressBar loadingProgress;
+    private Button displayModeButton;
+    private ValueCallback<Uri[]> filePathCallback;
+    private byte[] pendingBlobBytes;
+    private String pendingBlobMime;
+    private String pendingBlobName;
+    private boolean desktopMode;
+    private boolean fullscreen;
+    private boolean networkCallbackRegistered;
+    private long lastPdfDownloadId = -1L;
+    private ConnectivityManager.NetworkCallback networkCallback;
+    private BroadcastReceiver downloadReceiver;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(getColorCompat(R.color.school_navy));
+        getWindow().setNavigationBarColor(getColorCompat(R.color.school_navy));
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        setContentView(R.layout.activity_main);
+
+        webContainer = findViewById(R.id.web_container);
+        portalWebView = findViewById(R.id.portal_webview);
+        topBar = findViewById(R.id.top_bar);
+        bottomBar = findViewById(R.id.bottom_bar);
+        offlinePanel = findViewById(R.id.offline_panel);
+        offlineMessage = findViewById(R.id.offline_message);
+        loadingProgress = findViewById(R.id.loading_progress);
+        displayModeButton = findViewById(R.id.display_mode_button);
+        desktopMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_DESKTOP, false);
+
+        configureWebView(portalWebView, true);
+        updateDisplayModeButton();
+        setupDownloadReceiver();
+
+        displayModeButton.setOnClickListener(v -> toggleDisplayMode());
+        findViewById(R.id.fullscreen_button).setOnClickListener(v -> setFullscreen(!fullscreen));
+        findViewById(R.id.back_button).setOnClickListener(v -> goBack());
+        findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
+        findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
+        findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
+
+        if (savedInstanceState != null) {
+            if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(PORTAL_URL);
+        } else {
+            portalWebView.loadUrl(PORTAL_URL);
+        }
+    }
+
+    private int getColorCompat(int colorId) {
+        return getResources().getColor(colorId);
+    }
+
+    private void configureWebView(WebView view, boolean mainWindow) {
+        WebSettings settings = view.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setAllowContentAccess(true);
+        settings.setAllowFileAccess(false);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setUseWideViewPort(desktopMode);
+        settings.setLoadWithOverviewMode(desktopMode);
+        settings.setBuiltInZoomControls(desktopMode);
+        settings.setDisplayZoomControls(false);
+        settings.setUserAgentString(desktopMode ? DESKTOP_USER_AGENT : null);
+        view.setBackgroundColor(0xFFFFFFFF);
+        view.setWebViewClient(new PortalWebViewClient());
+        view.setWebChromeClient(createChromeClient(mainWindow));
+        if (mainWindow) {
+            view.addJavascriptInterface(new BlobDownloadBridge(), "MukuyuDownloads");
+            view.setDownloadListener(createDownloadListener());
+        }
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptCookie(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            cookies.setAcceptThirdPartyCookies(view, true);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WebView.startSafeBrowsing(this, success -> { });
+        }
+    }
+
+    private WebChromeClient createChromeClient(boolean mainWindow) {
+        return new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int progress) {
+                if (!mainWindow) return;
+                loadingProgress.setVisibility(progress < 100 ? View.VISIBLE : View.GONE);
+                loadingProgress.setProgress(progress);
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (!mainWindow) return false;
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                filePathCallback = callback;
+                Intent intent;
+                try {
+                    intent = params.createIntent();
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                    startActivityForResult(intent, REQUEST_PICK_FILES);
+                } catch (Exception exception) {
+                    filePathCallback = null;
+                    Toast.makeText(MainActivity.this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
+                    return false;
+                }
+                return true;
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                if (!mainWindow || popupWebView != null) return false;
+                WebView popup = createLoginPopup();
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(popup);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
+            @Override
+            public void onCloseWindow(WebView window) {
+                closeLoginPopup();
+            }
+        };
+    }
+
+    private WebView createLoginPopup() {
+        popupShell = new FrameLayout(this);
+        popupShell.setBackgroundColor(0xFFFFFFFF);
+        popupShell.setElevation(12f);
+        LinearLayout popupColumn = new LinearLayout(this);
+        popupColumn.setOrientation(LinearLayout.VERTICAL);
+        popupColumn.setBackgroundColor(0xFFFFFFFF);
+        LinearLayout popupHeader = new LinearLayout(this);
+        popupHeader.setGravity(Gravity.CENTER_VERTICAL);
+        popupHeader.setPadding(dp(12), 0, dp(8), 0);
+        popupHeader.setBackgroundColor(getColorCompat(R.color.school_navy));
+        TextView title = new TextView(this);
+        title.setText("Secure sign-in / new page");
+        title.setTextColor(0xFFFFFFFF);
+        title.setTextSize(14f);
+        title.setTypeface(null, 1);
+        popupHeader.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        Button close = new Button(this);
+        close.setText("Close");
+        close.setTextAllCaps(false);
+        popupHeader.addView(close, new LinearLayout.LayoutParams(dp(76), dp(44)));
+        popupColumn.addView(popupHeader);
+        popupWebView = new WebView(this);
+        configureWebView(popupWebView, false);
+        popupColumn.addView(popupWebView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        popupShell.addView(popupColumn, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        webContainer.addView(popupShell, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        close.setOnClickListener(v -> closeLoginPopup());
+        return popupWebView;
+    }
+
+    private void closeLoginPopup() {
+        if (popupWebView != null) {
+            popupWebView.stopLoading();
+            popupWebView.loadUrl("about:blank");
+            popupWebView.destroy();
+            popupWebView = null;
+        }
+        if (popupShell != null) {
+            webContainer.removeView(popupShell);
+            popupShell = null;
+        }
+    }
+
+    private final class PortalWebViewClient extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            return routeNavigation(view, request.getUrl());
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            return routeNavigation(view, Uri.parse(url));
+        }
+
+        private boolean routeNavigation(WebView view, Uri uri) {
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if ("https".equals(scheme) && PORTAL_HOST.equalsIgnoreCase(uri.getHost())) return false;
+            if ("mailto".equals(scheme) || "tel".equals(scheme) || "sms".equals(scheme)) {
+                openExternal(uri);
+                return true;
+            }
+            if ("http".equals(scheme)) {
+                Toast.makeText(MainActivity.this, "An insecure HTTP link was blocked. Only HTTPS links are allowed.", Toast.LENGTH_LONG).show();
+                return true;
+            }
+            if ("https".equals(scheme) && view == popupWebView) return false;
+            if ("https".equals(scheme)) {
+                openExternal(uri);
+                return true;
+            }
+            return true;
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            if (view == portalWebView) {
+                loadingProgress.setVisibility(View.VISIBLE);
+                offlinePanel.setVisibility(View.GONE);
+            }
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            if (view == portalWebView && isTrustedUrl(url)) {
+                loadingProgress.setVisibility(View.GONE);
+                offlinePanel.setVisibility(View.GONE);
+                injectBlobDownloadHook(view);
+            }
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (view == portalWebView && request.isForMainFrame()) showOfflineError("The school portal could not be reached. Check your connection and retry.");
+        }
+
+        @SuppressWarnings("deprecation")
+        @Override
+        public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
+            if (view == portalWebView) showOfflineError("The school portal could not be reached. Check your connection and retry.");
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
+            if (view == portalWebView && request.isForMainFrame() && response.getStatusCode() >= 500) {
+                showOfflineError("The school portal is temporarily unavailable. Please retry shortly.");
+            }
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+            handler.cancel();
+            if (view == portalWebView) showOfflineError("A secure HTTPS connection could not be verified. The app stopped this connection for your protection.");
+        }
+
+    }
+
+    private boolean isTrustedUrl(String value) {
+        try {
+            Uri uri = Uri.parse(value);
+            return "https".equalsIgnoreCase(uri.getScheme()) && PORTAL_HOST.equalsIgnoreCase(uri.getHost());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private void openExternal(Uri uri) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+            startActivity(intent);
+        } catch (Exception exception) {
+            Toast.makeText(this, "No app can open that link.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private DownloadListener createDownloadListener() {
+        return (url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            if (url == null || !url.startsWith("https://")) {
+                Toast.makeText(this, "This download link is not supported.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            enqueueDownload(url, userAgent, contentDisposition, mimeType);
+        };
+    }
+
+    private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType) {
+        try {
+            String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            fileName = sanitizeFilename(fileName);
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
+            request.setTitle(fileName);
+            request.setDescription("Downloading from Mukuyu Junior School");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(false);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Mukuyu Junior School/" + fileName);
+            if (mimeType != null && !mimeType.trim().isEmpty()) request.setMimeType(mimeType);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) request.addRequestHeader("Cookie", cookie);
+            if (userAgent != null && !userAgent.isEmpty()) request.addRequestHeader("User-Agent", userAgent);
+            request.addRequestHeader("Referer", PORTAL_URL);
+            DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            long id = manager.enqueue(request);
+            boolean isPdf = (mimeType != null && mimeType.toLowerCase(Locale.ROOT).contains("pdf")) || fileName.toLowerCase(Locale.ROOT).endsWith(".pdf");
+            lastPdfDownloadId = isPdf ? id : -1L;
+            Toast.makeText(this, "Download started. It will appear in Downloads / Mukuyu Junior School.", Toast.LENGTH_LONG).show();
+        } catch (Exception exception) {
+            Toast.makeText(this, "The download could not be started. Please retry.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void setupDownloadReceiver() {
+        downloadReceiver = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context context, Intent intent) {
+                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
+                if (id == lastPdfDownloadId) {
+                    lastPdfDownloadId = -1L;
+                    openDownloadedDocument(id, true);
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloadReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(downloadReceiver, filter);
+    }
+
+    private void openDownloadedDocument(long id, boolean openAsPdf) {
+        DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        Uri uri = manager.getUriForDownloadedFile(id);
+        if (uri == null) {
+            Toast.makeText(this, "The document was downloaded but could not be opened.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String mime = manager.getMimeTypeForDownloadedFile(id);
+        if (openAsPdf || (mime != null && mime.toLowerCase(Locale.ROOT).contains("pdf"))) {
+            openPdfViewer(uri);
+        } else {
+            Intent intent = new Intent(Intent.ACTION_VIEW);
+            intent.setDataAndType(uri, mime == null ? "application/octet-stream" : mime);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivity(Intent.createChooser(intent, "Open document with"));
+            } catch (Exception exception) {
+                Toast.makeText(this, "The file is saved in Downloads. Install a compatible document viewer to open it.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void openPdfViewer(Uri uri) {
+        Intent intent = new Intent(this, PdfViewerActivity.class);
+        intent.setDataAndType(uri, "application/pdf");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivity(intent);
+    }
+
+    private void injectBlobDownloadHook(WebView view) {
+        String script = "(function(){if(window.__mukuyuBlobHook)return;window.__mukuyuBlobHook=true;document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;if(!a||!a.href||!a.href.startsWith('blob:'))return;e.preventDefault();var name=a.getAttribute('download')||'Mukuyu-download';fetch(a.href).then(function(r){return r.blob()}).then(function(b){if(b.size>31457280){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('This file is larger than the 30 MB in-app save limit.');return}var reader=new FileReader();reader.onloadend=function(){var d=String(reader.result).split(',')[1]||'';if(window.MukuyuDownloads)MukuyuDownloads.saveBase64(name,b.type||'application/octet-stream',d)};reader.readAsDataURL(b)}).catch(function(){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('The document could not be prepared for download.')})},true)})();";
+        view.evaluateJavascript(script, null);
+    }
+
+    private final class BlobDownloadBridge {
+        @JavascriptInterface
+        public void saveBase64(String fileName, String mimeType, String base64) {
+            if (!isTrustedUrl(portalWebView.getUrl())) return;
+            runOnUiThread(() -> saveBlobFromPage(fileName, mimeType, base64));
+        }
+
+        @JavascriptInterface
+        public void showMessage(String message) {
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show());
+        }
+    }
+
+    private void saveBlobFromPage(String fileName, String mimeType, String base64) {
+        try {
+            byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+            if (bytes.length == 0 || bytes.length > MAX_BLOB_BYTES) {
+                Toast.makeText(this, "This file is empty or exceeds the 30 MB save limit.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            pendingBlobBytes = bytes;
+            pendingBlobMime = mimeType == null || mimeType.trim().isEmpty() ? "application/octet-stream" : mimeType;
+            pendingBlobName = sanitizeFilename(fileName == null ? "Mukuyu-download" : fileName);
+            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType(pendingBlobMime);
+            intent.putExtra(Intent.EXTRA_TITLE, pendingBlobName);
+            startActivityForResult(intent, REQUEST_SAVE_FILE);
+        } catch (Exception exception) {
+            pendingBlobBytes = null;
+            Toast.makeText(this, "Could not prepare the download.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String sanitizeFilename(String name) {
+        String cleaned = name == null ? "Mukuyu-download" : name.replaceAll("[^A-Za-z0-9._ -]", "_").trim();
+        if (cleaned.isEmpty() || cleaned.equals(".") || cleaned.equals("..")) cleaned = "Mukuyu-download";
+        return cleaned.length() > 150 ? cleaned.substring(0, 150) : cleaned;
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_PICK_FILES) {
+            if (filePathCallback != null) {
+                Uri[] results = resultCode == RESULT_OK && data != null ? WebChromeClient.FileChooserParams.parseResult(resultCode, data) : null;
+                filePathCallback.onReceiveValue(results);
+                filePathCallback = null;
+            }
+            return;
+        }
+        if (requestCode == REQUEST_SAVE_FILE) {
+            byte[] bytes = pendingBlobBytes;
+            String mime = pendingBlobMime;
+            pendingBlobBytes = null;
+            pendingBlobMime = null;
+            pendingBlobName = null;
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || bytes == null) return;
+            Uri target = data.getData();
+            try (OutputStream output = getContentResolver().openOutputStream(target, "w")) {
+                if (output == null) throw new IllegalStateException("No output stream");
+                output.write(bytes);
+                output.flush();
+                Toast.makeText(this, "File saved.", Toast.LENGTH_SHORT).show();
+                if (mime != null && mime.toLowerCase(Locale.ROOT).contains("pdf")) openPdfViewer(target);
+            } catch (Exception exception) {
+                Toast.makeText(this, "Could not save the selected file.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void toggleDisplayMode() {
+        desktopMode = !desktopMode;
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_DESKTOP, desktopMode).apply();
+        updateDisplayModeButton();
+        applyDisplayMode(portalWebView);
+        if (popupWebView != null) applyDisplayMode(popupWebView);
+        WebView current = popupWebView != null ? popupWebView : portalWebView;
+        if (current != null) current.reload();
+        Toast.makeText(this, desktopMode ? "Desktop website view enabled." : "Mobile website view enabled.", Toast.LENGTH_SHORT).show();
+    }
+
+    private void applyDisplayMode(WebView view) {
+        if (view == null) return;
+        WebSettings settings = view.getSettings();
+        settings.setUserAgentString(desktopMode ? DESKTOP_USER_AGENT : null);
+        settings.setUseWideViewPort(desktopMode);
+        settings.setLoadWithOverviewMode(desktopMode);
+        settings.setBuiltInZoomControls(desktopMode);
+        settings.setDisplayZoomControls(false);
+    }
+
+    private void updateDisplayModeButton() {
+        displayModeButton.setText(desktopMode ? "Desktop ✓" : "Mobile");
+        displayModeButton.setContentDescription(desktopMode ? "Switch to mobile website view" : "Switch to desktop website view");
+    }
+
+    private void setFullscreen(boolean enabled) {
+        fullscreen = enabled;
+        topBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        bottomBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        if (enabled) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+    }
+
+    private void loadPortalHome() {
+        closeLoginPopup();
+        offlinePanel.setVisibility(View.GONE);
+        portalWebView.loadUrl(PORTAL_URL);
+    }
+
+    private void retryPortal() {
+        if (isNetworkAvailable()) {
+            offlinePanel.setVisibility(View.GONE);
+            portalWebView.reload();
+        } else {
+            showOfflineError("No internet connection is available. Connect to Wi-Fi or mobile data and retry.");
+        }
+    }
+
+    private void showOfflineError(String message) {
+        loadingProgress.setVisibility(View.GONE);
+        offlineMessage.setText(message);
+        offlinePanel.setVisibility(View.VISIBLE);
+    }
+
+    private boolean isNetworkAvailable() {
+        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (manager == null) return false;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Network network = manager.getActiveNetwork();
+            if (network == null) return false;
+            android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
+            return capabilities != null && capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        }
+        android.net.NetworkInfo info = manager.getActiveNetworkInfo();
+        return info != null && info.isConnected();
+    }
+
+    private void registerNetworkCallback() {
+        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        if (manager == null || networkCallbackRegistered) return;
+        networkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(Network network) {
+                runOnUiThread(() -> {
+                    if (offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
+                });
+            }
+        };
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) manager.registerDefaultNetworkCallback(networkCallback);
+            else manager.registerNetworkCallback(new NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), networkCallback);
+            networkCallbackRegistered = true;
+        } catch (Exception ignored) { }
+    }
+
+    private void unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return;
+        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+        try { if (manager != null && networkCallback != null) manager.unregisterNetworkCallback(networkCallback); }
+        catch (Exception ignored) { }
+        networkCallbackRegistered = false;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void goBack() {
+        if (fullscreen) {
+            setFullscreen(false);
+            return;
+        }
+        WebView current = popupWebView != null ? popupWebView : portalWebView;
+        if (current != null && current.canGoBack()) current.goBack();
+        else if (popupWebView != null) closeLoginPopup();
+        else loadPortalHome();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullscreen) {
+            setFullscreen(false);
+            return;
+        }
+        WebView current = popupWebView != null ? popupWebView : portalWebView;
+        if (current != null && current.canGoBack()) {
+            current.goBack();
+            return;
+        }
+        if (popupWebView != null) {
+            closeLoginPopup();
+            return;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Close school portal?")
+            .setMessage("You can return to the portal any time from the app icon.")
+            .setNegativeButton("Stay", (dialog, which) -> dialog.dismiss())
+            .setPositiveButton("Close", (dialog, which) -> finish())
+            .show();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        registerNetworkCallback();
+    }
+
+    @Override
+    protected void onStop() {
+        unregisterNetworkCallback();
+        super.onStop();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        portalWebView.saveState(outState);
+        super.onSaveInstanceState(outState);
+    }
+
+    @Override
+    protected void onDestroy() {
+        closeLoginPopup();
+        if (downloadReceiver != null) {
+            try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) { }
+        }
+        if (filePathCallback != null) {
+            filePathCallback.onReceiveValue(null);
+            filePathCallback = null;
+        }
+        if (portalWebView != null) {
+            portalWebView.stopLoading();
+            portalWebView.setWebChromeClient(null);
+            portalWebView.setWebViewClient(null);
+            portalWebView.destroy();
+        }
+        super.onDestroy();
+    }
+}

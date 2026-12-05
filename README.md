@@ -1,0 +1,36 @@
+# MUKUYU JUNIOR SCHOOL — Android
+
+A native Android application written in Java and XML. It opens the existing Mukuyu JS portal at <https://mukuyujs.vercel.app/> inside a secure Android WebView; it does not replace the website or embed database credentials.
+
+## App details
+
+- Application name: **MUKUYU JUNIOR SCHOOL**
+- Package ID: `com.mukuyujuniorschool.portal`
+- Minimum Android version: Android 6.0 (API 23)
+- Language/UI: Java and Android XML
+- Website data and sign-in remain hosted by the existing HTTPS portal.
+
+## Features
+
+- Branded animated splash screen using the school's existing app artwork.
+- Persistent mobile/desktop website-view switch. Desktop view requests a desktop browser layout and keeps pinch zoom available.
+- Immersive full-screen control and Android back navigation.
+- Connectivity error/retry screen; automatically retries when connectivity returns.
+- HTTPS-only portal navigation, mixed-content blocking, SSL-error cancellation, and Android Safe Browsing defaults.
+- Portal file uploads through Android's document picker.
+- HTTPS downloads use Android Download Manager. Client-generated Blob downloads (including many report PDFs) use Android's Save As sheet.
+- Built-in page-by-page PDF viewing. Other downloaded document formats open in a compatible installed Android app.
+
+## Build in Android Studio
+
+1. Open this repository in Android Studio (Hedgehog or newer).
+2. Allow the Android SDK Manager to install Android SDK Platform 35 and Build Tools 35.0.0.
+3. Sync Gradle and run the `app` configuration on the Redmi 14C or another Android 6+ device.
+4. To build an installable debug APK from a terminal, run `./gradlew assembleDebug` (Windows: `gradlew.bat assembleDebug`).
+5. The local APK is `app/build/outputs/apk/debug/app-debug.apk`.
+
+GitHub Actions also runs the same Gradle build on pushes and pull requests to `main`, then uploads `app-debug.apk` as the artifact **mukuyu-junior-school-android-apk** for 30 days. Open the repository's **Actions** tab, select a successful **Android APK** run, then download that artifact.
+
+## Important behavior
+
+This app is a native WebView client, not a copy of the website. It requires an internet connection for the portal's server-side features, sign-in, Neon data, and email delivery. It shows a retry screen when offline; it does not claim to make the hosted portal's database work offline. A separate laptop/local-database version is being designed with the authorized backend synchronization approach.
