@@ -22,6 +22,7 @@ import java.util.Map;
 
 /** Read-only view of the most recently synchronized, encrypted school-data snapshot. */
 public final class OfflineDataActivity extends Activity {
+    private static final long SNAPSHOT_STALE_AFTER_MS = 30L * 60L * 1000L;
     private OfflineCacheStore store;
     private TextView savedAtView;
     private TextView countsView;
@@ -75,8 +76,9 @@ public final class OfflineDataActivity extends Activity {
             JSONObject snapshot = new JSONObject(raw);
             cachedSnapshot = snapshot;
             searchInput.setEnabled(true);
-            savedAtView.setText("Last downloaded: " + formatTimestamp(store.getSavedAt())
-                + "\nThis is the phone's saved copy and may be out of date. Connect to the internet and tap Sync before relying on current records.");
+            String savedAt = store.getSavedAt();
+            savedAtView.setText("Last downloaded: " + formatTimestamp(savedAt)
+                + "\n" + formatSnapshotFreshness(savedAt));
             String[] entities = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
             StringBuilder counts = new StringBuilder("Cached record totals\n");
             for (String entity : entities) {
@@ -298,6 +300,35 @@ public final class OfflineDataActivity extends Activity {
             return date == null ? value : DateFormat.getDateTimeInstance().format(date);
         } catch (ParseException exception) {
             return value;
+        }
+    }
+
+    private String formatSnapshotFreshness(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return "Freshness unknown. Connect to the internet and tap Sync before relying on current records.";
+        }
+        SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        parser.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+        parser.setLenient(false);
+        try {
+            Date saved = parser.parse(value);
+            if (saved == null) return "Freshness unknown. Sync online before relying on current records.";
+            long ageMs = System.currentTimeMillis() - saved.getTime();
+            if (ageMs < -5L * 60L * 1000L) {
+                return "The saved time is ahead of this phone's clock. Check the device time and sync online.";
+            }
+            ageMs = Math.max(0L, ageMs);
+            String age;
+            if (ageMs < 60_000L) age = "less than a minute";
+            else if (ageMs < 60L * 60L * 1000L) age = (ageMs / 60_000L) + " minutes";
+            else if (ageMs < 24L * 60L * 60L * 1000L) age = (ageMs / (60L * 60L * 1000L)) + " hours";
+            else age = (ageMs / (24L * 60L * 60L * 1000L)) + " days";
+            if (ageMs >= SNAPSHOT_STALE_AFTER_MS) {
+                return "Needs refresh — downloaded " + age + " ago. Connect to the internet and tap Sync before relying on current records.";
+            }
+            return "Downloaded " + age + " ago. This saved copy may not include changes made since then; sync online before relying on current records.";
+        } catch (ParseException exception) {
+            return "Freshness unknown. Connect to the internet and tap Sync before relying on current records.";
         }
     }
 

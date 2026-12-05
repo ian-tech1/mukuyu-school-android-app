@@ -8,6 +8,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -98,7 +99,7 @@ public class MainActivity extends Activity {
     private byte[] pendingBlobBytes;
     private String pendingBlobMime;
     private String pendingBlobName;
-    private final boolean desktopMode = true;
+    private boolean desktopMode = true;
     private boolean fullscreen;
     private boolean networkCallbackRegistered;
     private long lastPdfDownloadId = -1L;
@@ -138,6 +139,7 @@ public class MainActivity extends Activity {
         connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
         displayModeButton = findViewById(R.id.display_mode_button);
+        desktopMode = getPreferences(Context.MODE_PRIVATE).getBoolean("desktop_mode", true);
         offlineCacheStore = new OfflineCacheStore(this);
 
         configureSystemBars();
@@ -146,6 +148,7 @@ public class MainActivity extends Activity {
         setupDownloadReceiver();
 
         findViewById(R.id.fullscreen_button).setOnClickListener(v -> setFullscreen(!fullscreen));
+        displayModeButton.setOnClickListener(v -> toggleDisplayMode());
         findViewById(R.id.back_button).setOnClickListener(v -> goBack());
         findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
         findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
@@ -630,8 +633,28 @@ public class MainActivity extends Activity {
     }
 
     private void updateDisplayModeButton() {
-        displayModeButton.setText("Desktop ✓");
-        displayModeButton.setContentDescription("Desktop website mode is always enabled");
+        displayModeButton.setText(desktopMode ? "Desktop ✓" : "Mobile ✓");
+        displayModeButton.setContentDescription(desktopMode
+            ? "Desktop website layout selected. Double tap to switch to mobile layout."
+            : "Mobile website layout selected. Double tap to switch to desktop layout.");
+    }
+
+    private void toggleDisplayMode() {
+        desktopMode = !desktopMode;
+        SharedPreferences preferences = getPreferences(Context.MODE_PRIVATE);
+        preferences.edit().putBoolean("desktop_mode", desktopMode).apply();
+        closeLoginPopup();
+        WebSettings settings = portalWebView.getSettings();
+        settings.setUserAgentString(desktopMode ? DESKTOP_USER_AGENT : null);
+        settings.setLoadWithOverviewMode(desktopMode);
+        settings.setBuiltInZoomControls(desktopMode);
+        settings.setDisplayZoomControls(false);
+        updateDisplayModeButton();
+        String currentUrl = portalWebView.getUrl();
+        portalWebView.loadUrl(isTrustedUrl(currentUrl) ? currentUrl : PORTAL_URL);
+        Toast.makeText(this, desktopMode
+            ? "Desktop website layout enabled."
+            : "Mobile website layout enabled.", Toast.LENGTH_SHORT).show();
     }
 
     private void setFullscreen(boolean enabled) {

@@ -13,11 +13,11 @@ A native Android application written in Java and XML. It opens the existing Muku
 ## Features
 
 - Branded animated splash screen using the school's app artwork.
-- Always-on desktop website view, immersive full-screen control, and Android back navigation.
+- Desktop website view by default, with a saved Desktop/Mobile layout switch, immersive full-screen control, and Android back navigation.
 - HTTPS-only portal navigation, mixed-content blocking, SSL-error cancellation, and Android Safe Browsing defaults.
 - Portal file uploads through Android's document picker; HTTPS and client-generated Blob downloads; built-in page-by-page PDF viewing.
 - A **Sync** action that pairs through a short-lived, one-use Super Admin code and downloads the existing approved offline-sync snapshot over HTTPS. The pairing token and snapshot are encrypted with an Android Keystore AES-GCM key and stored in the app-private SQLite database.
-- An **Offline** screen that can show cached record totals and limited learner, mark, and attendance previews after the first successful sync. The phone's offline snapshot is read-only; it does not queue or upload edits.
+- An **Offline** screen that can show cached record totals, the download time and an age-based refresh warning, plus limited learner, mark, and attendance previews after the first successful sync. The phone's offline snapshot is read-only; it does not queue or upload edits.
 - A five-step illustrated **How syncing works** guide covering pairing, encrypted download, offline reading, Windows refresh, and device security. Its original high-resolution artwork is bundled and shown inside the app.
 - The offline screen can delete its local snapshot and pairing token without deleting school records from the website.
 - An **Updates** button opens the official Android Releases page. Because this repository is private, the app cannot anonymously compare release versions; sign in to GitHub in your browser with repository access. Android always asks the user to confirm APK installation.
