@@ -55,7 +55,8 @@ public final class OfflineDataActivity extends Activity {
                 return;
             }
             JSONObject snapshot = new JSONObject(raw);
-            savedAtView.setText("Last downloaded: " + formatTimestamp(store.getSavedAt()));
+            savedAtView.setText("Last downloaded: " + formatTimestamp(store.getSavedAt())
+                + "\nThis is the phone's saved copy and may be out of date. Connect to the internet and tap Sync before relying on current records.");
             String[] entities = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
             StringBuilder counts = new StringBuilder("Cached record totals\n");
             for (String entity : entities) {

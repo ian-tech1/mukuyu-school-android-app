@@ -17,18 +17,18 @@ public final class OfflineHelpActivity extends Activity {
         R.drawable.offline_help_security
     };
     private final String[] titles = {
-        "1. Pair an approved phone",
-        "2. Download the encrypted snapshot",
-        "3. Read saved records offline",
-        "4. Refresh the Windows database",
+        "1. Admin creates a code",
+        "2. Pair and sync this phone",
+        "3. Read the saved copy offline",
+        "4. Windows sync is separate",
         "5. Protect and revoke access"
     };
     private final String[] descriptions = {
-        "While online, ask the Super Admin to create a separate one-use code under Settings → Device synchronization. Enter it only on the approved phone. It expires after 10 minutes and pairs one device.",
-        "Tap Sync while connected to the internet. The phone sends the pairing code once, then downloads the approved record snapshot over HTTPS and stores it encrypted with Android Keystore.",
-        "After a successful sync, use Offline school data to view cached learner, mark, attendance and academic setup records without internet. This Android snapshot is read-only; offline edits are not queued.",
-        "The phone and Windows app do not transfer directly over Wi-Fi or hotspot. Both use the school HTTPS backend and Neon. After server data is updated, use Refresh from school in Windows to update that laptop's local database.",
-        "Only pair a phone controlled by the school. Use Delete this phone's offline data and pairing before handing it over. The Super Admin can revoke a paired device; app data is encrypted locally."
+        "The Super Admin signs in to the online school portal, opens Settings → Device synchronization, and selects Create device pairing code. The code is shown once, works once, expires after 10 minutes, and is for one device only. Ask for a separate code for every approved phone or laptop; keep each code private.",
+        "Connect this phone to the internet (Wi-Fi, mobile data, or a hotspot that has internet). In the app tap Sync, enter this phone's code, then tap Pair and sync. The phone securely connects to the school server over HTTPS; it does not pair directly with another phone or laptop and does not receive a website password or database credential.",
+        "After the first successful download, tap Offline school data to view this phone's last saved copy without internet. It is encrypted and read-only: you can view supported academic setup, learners, marks, attendance, and term notes, but Android does not save or upload edits made offline. Check the last-downloaded time; the copy may be out of date until you sync again online.",
+        "The Windows laptop needs its own Super Admin code and its own online pairing. On Windows, Refresh from school downloads records only; Sync now (two-way) is a separate manual action for supported laptop changes and server updates. Both devices connect separately to the school server—hotspot provides internet but does not transfer records directly between devices.",
+        "Use only a school-approved phone with a screen lock. The Super Admin can revoke a lost phone to block future server sync, but cannot remotely erase records already cached on a disconnected phone. Before handing this phone over, use Delete this phone's offline data and pairing."
     };
 
     private ImageView illustration;

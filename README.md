@@ -24,22 +24,22 @@ A native Android application written in Java and XML. It opens the existing Muku
 
 ## Pair and synchronize
 
-1. While online, a Super Admin signs in to the school website and opens **Settings → Device synchronization** to create a one-use pairing code. It expires after 10 minutes and pairs only one device. Treat it as a credential; do not share it publicly. Each approved phone or laptop needs its own code.
-2. On the Android app, tap **Sync**, enter the code, and let the first snapshot download. The endpoint accepts the existing paired-device authorization; the phone does not connect directly to Neon.
-3. Tap **Offline** to view the most recently downloaded snapshot without internet. It contains only the shared sync scope: academic setup, learners, marks, daily attendance, and term notes. Parent contact details, messages, learner-support records, and other portal sections are excluded.
-4. To refresh Android, tap **Sync** while online. Changes made through the normal online website are handled by its existing backend and Neon database.
-5. To copy the current server records into the Windows local database, open the desktop app's sync settings and choose **Refresh from school (download only)** or **Sync now (two-way)** as appropriate. Both devices synchronize through the existing HTTPS backend and Neon; this is not a direct phone-to-laptop hotspot transfer.
+1. **Admin creates a code:** while online, the Super Admin signs in to the school portal and opens **Settings → Device synchronization → Create device pairing code**. The code is displayed once, can be used once, expires after 10 minutes, and authorizes one device. Create a separate code for every approved phone or laptop and send it privately. It is not a staff password.
+2. **Pair this phone online:** connect the phone to Wi-Fi, mobile data, or an internet-enabled hotspot. In the Android app tap **Sync**, enter this phone's code, and choose **Pair and sync**. The phone connects to the school service over HTTPS. It does not receive Neon/database credentials and does not pair directly with Windows, another phone, Bluetooth, or a hotspot.
+3. **Read offline:** after the first successful download, tap **Offline** to view the encrypted snapshot saved on this phone. It includes supported academic setup, learners, marks, daily attendance, and term notes. Check the **Last downloaded** time; sync again online before relying on records that may have changed.
+4. **Refresh Android:** whenever online, tap **Sync** to download a fresh snapshot from the school service. Android sends no local changes; the offline view is strictly read-only and there is no offline edit queue.
+5. **Synchronize Windows separately:** pair the laptop with its own Super Admin code. In Windows, **Refresh from school (download only)** downloads server records to its local database; **Sync now (two-way)** is a separate manual transfer of supported laptop changes and server updates. Both devices connect separately to the school HTTPS service. A phone hotspot supplies internet only; it does not copy data between devices.
 
 ## Important limitations
 
-- Offline access is a read-only copy of the supported record groups, not the complete website. Portal sign-in, email, messaging, and other server-side features still require internet.
+- Offline access is a read-only, potentially stale copy of supported record groups, not the complete website or a full backup. Portal sign-in, email, messaging, and other server-side features still require internet.
 - Android cannot create offline marks, attendance, or notes and does not upload locally created changes. Offline write queues, role-aware mobile editing, and mobile conflict resolution are not implemented.
-- The Windows app has its own persistent local database and separate conflict-aware sync. It must be refreshed/synchronized online to receive server changes; Android does not push directly into a laptop over Wi-Fi or hotspot.
+- The Windows app has its own persistent local database and separate conflict-aware sync. It must be refreshed/synchronized online to receive server changes; Android does not push directly into a laptop over Wi-Fi or hotspot. A Super Admin can revoke a lost device to block future server access, but cannot remotely erase a snapshot already cached while offline.
 - This feature reuses the already-existing server sync endpoints and schema; it does not add or modify production Neon tables. No Neon credential is embedded in either app.
 
 ## Install from GitHub Releases
 
-1. On the Redmi 14C, open the repository's [latest Releases page](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest).
+1. On the Redmi 14C, open the public [MUKUYU JS Releases page](https://github.com/ian-tech1/mukuyujs/releases) and choose the latest release tagged `android-*`. The native app repository also keeps its signed build in its [private Android Releases page](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest) for users who have repository access.
 2. Download **Mukuyu-Junior-School.apk**.
 3. Open the downloaded APK. If Android asks, allow your browser or file manager to install apps from this source, then choose **Install**.
 4. Open **MUKUYU JUNIOR SCHOOL**. Portal features require internet; the separate Offline screen becomes useful after the first successful sync.
