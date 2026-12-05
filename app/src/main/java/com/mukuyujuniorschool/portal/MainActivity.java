@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
     private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest";
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
+    private static final int REQUEST_STORAGE_PERMISSION = 4103;
     private static final int MAX_BLOB_BYTES = 30 * 1024 * 1024;
     private static final String PREFS = "mukuyu_portal_preferences";
     private static final String PREF_DESKTOP = "desktop_mode";
@@ -103,6 +104,10 @@ public class MainActivity extends Activity {
     private long lastPdfDownloadId = -1L;
     private ConnectivityManager.NetworkCallback networkCallback;
     private BroadcastReceiver downloadReceiver;
+    private String pendingDownloadUrl;
+    private String pendingDownloadUserAgent;
+    private String pendingDownloadDisposition;
+    private String pendingDownloadMimeType;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -224,9 +229,11 @@ public class MainActivity extends Activity {
                     intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                     startActivityForResult(intent, REQUEST_PICK_FILES);
                 } catch (Exception exception) {
+                    ValueCallback<Uri[]> failedCallback = filePathCallback;
                     filePathCallback = null;
+                    if (failedCallback != null) failedCallback.onReceiveValue(null);
                     Toast.makeText(MainActivity.this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
-                    return false;
+                    return true;
                 }
                 return true;
             }
@@ -392,6 +399,19 @@ public class MainActivity extends Activity {
     }
 
     private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType) {
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P
+            && checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            pendingDownloadUrl = url;
+            pendingDownloadUserAgent = userAgent;
+            pendingDownloadDisposition = contentDisposition;
+            pendingDownloadMimeType = mimeType;
+            requestPermissions(new String[]{android.Manifest.permission.WRITE_EXTERNAL_STORAGE}, REQUEST_STORAGE_PERMISSION);
+            return;
+        }
+        enqueueDownloadWithPermission(url, userAgent, contentDisposition, mimeType);
+    }
+
+    private void enqueueDownloadWithPermission(String url, String userAgent, String contentDisposition, String mimeType) {
         try {
             String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
             fileName = sanitizeFilename(fileName);
@@ -563,6 +583,28 @@ public class MainActivity extends Activity {
             } catch (Exception exception) {
                 Toast.makeText(this, "Could not save the selected file.", Toast.LENGTH_LONG).show();
             }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_STORAGE_PERMISSION) return;
+
+        String url = pendingDownloadUrl;
+        String userAgent = pendingDownloadUserAgent;
+        String contentDisposition = pendingDownloadDisposition;
+        String mimeType = pendingDownloadMimeType;
+        pendingDownloadUrl = null;
+        pendingDownloadUserAgent = null;
+        pendingDownloadDisposition = null;
+        pendingDownloadMimeType = null;
+
+        if (url == null) return;
+        if (grantResults.length > 0 && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            enqueueDownloadWithPermission(url, userAgent, contentDisposition, mimeType);
+        } else {
+            Toast.makeText(this, "Storage permission was denied. To save downloads on Android 6–9, enable Storage permission for Mukuyu in app settings, then retry.", Toast.LENGTH_LONG).show();
         }
     }
 
