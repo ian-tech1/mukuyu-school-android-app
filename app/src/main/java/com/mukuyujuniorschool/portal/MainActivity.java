@@ -127,7 +127,9 @@ public class MainActivity extends Activity {
         settings.setSupportMultipleWindows(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setUseWideViewPort(desktopMode);
+        // Respect the portal's width=device-width viewport in both modes so
+        // mobile layouts use the phone width instead of a desktop-sized canvas.
+        settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(desktopMode);
         settings.setBuiltInZoomControls(desktopMode);
         settings.setDisplayZoomControls(false);
@@ -502,7 +504,7 @@ public class MainActivity extends Activity {
         if (view == null) return;
         WebSettings settings = view.getSettings();
         settings.setUserAgentString(desktopMode ? DESKTOP_USER_AGENT : null);
-        settings.setUseWideViewPort(desktopMode);
+        settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(desktopMode);
         settings.setBuiltInZoomControls(desktopMode);
         settings.setDisplayZoomControls(false);
