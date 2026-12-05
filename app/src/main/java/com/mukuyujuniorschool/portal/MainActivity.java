@@ -855,12 +855,25 @@ public class MainActivity extends Activity {
             try (OutputStream output = connection.getOutputStream()) { output.write(request); }
             int status = connection.getResponseCode();
             InputStream stream = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
-            String responseText = readBoundedResponse(stream, 8 * 1024 * 1024);
-            JSONObject response = new JSONObject(responseText);
-            if (status < 200 || status >= 300) {
-                throw new SyncHttpException(status, response.optString("error", "School sync failed (HTTP " + status + ")."));
+            String responseText;
+            try {
+                responseText = stream == null ? "" : readBoundedResponse(stream, 8 * 1024 * 1024);
+            } catch (java.io.IOException error) {
+                if (status >= 200 && status < 300) throw error;
+                responseText = "";
             }
-            return response;
+            if (status < 200 || status >= 300) {
+                String message = "School sync failed (HTTP " + status + ").";
+                if (!responseText.trim().isEmpty()) {
+                    try {
+                        message = new JSONObject(responseText).optString("error", message);
+                    } catch (org.json.JSONException ignored) {
+                        // Proxies may return HTML or plain text; preserve the HTTP status for recovery.
+                    }
+                }
+                throw new SyncHttpException(status, message);
+            }
+            return new JSONObject(responseText);
         } finally {
             if (connection != null) connection.disconnect();
         }
