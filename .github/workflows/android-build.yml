@@ -55,11 +55,18 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_KEYSTORE_SHA256: 2adda013d2fb2497fcd26623aee75fa804608c27cdffad5ed62410f38819d903
         run: |
           set -euo pipefail
+          actual_hash=$(sha256sum "$ANDROID_KEYSTORE_PATH" | cut -d' ' -f1)
+          echo "Decoded keystore SHA-256: $actual_hash"
+          if [[ "$actual_hash" != "$EXPECTED_KEYSTORE_SHA256" ]]; then
+            echo 'Decoded keystore does not match the locally verified release key.'
+            exit 1
+          fi
           keytool -list -keystore "$ANDROID_KEYSTORE_PATH" \
             -storepass:env ANDROID_KEYSTORE_PASSWORD \
-            -alias "$ANDROID_KEY_ALIAS" >/dev/null
+            -alias "$ANDROID_KEY_ALIAS"
           echo 'Keystore password and alias validated.'
           keytool -certreq -alias "$ANDROID_KEY_ALIAS" \
             -keystore "$ANDROID_KEYSTORE_PATH" \
