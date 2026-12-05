@@ -73,8 +73,8 @@ public class MainActivity extends Activity {
     private static final int REQUEST_SAVE_FILE = 4102;
     private static final int REQUEST_STORAGE_PERMISSION = 4103;
     private static final int MAX_BLOB_BYTES = 30 * 1024 * 1024;
-    private static final String PREFS = "mukuyu_portal_preferences";
-    private static final String PREF_DESKTOP = "desktop_mode";
+    private static final long SNAPSHOT_AUTO_REFRESH_MS = 30L * 60L * 1000L;
+    private static final long AUTO_REFRESH_CHECK_COOLDOWN_MS = 60L * 1000L;
     private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private WebView portalWebView;
@@ -89,7 +89,7 @@ public class MainActivity extends Activity {
     private TextView offlineMessage;
     private TextView connectionStatus;
     private ProgressBar loadingProgress;
-    private Button displayModeButton;
+    private TextView displayModeButton;
     private OfflineCacheStore offlineCacheStore;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private boolean syncInProgress;
@@ -98,7 +98,7 @@ public class MainActivity extends Activity {
     private byte[] pendingBlobBytes;
     private String pendingBlobMime;
     private String pendingBlobName;
-    private boolean desktopMode;
+    private final boolean desktopMode = true;
     private boolean fullscreen;
     private boolean networkCallbackRegistered;
     private long lastPdfDownloadId = -1L;
@@ -108,6 +108,7 @@ public class MainActivity extends Activity {
     private String pendingDownloadUserAgent;
     private String pendingDownloadDisposition;
     private String pendingDownloadMimeType;
+    private long lastAutoSnapshotCheckAt;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -129,20 +130,19 @@ public class MainActivity extends Activity {
         loadingProgress = findViewById(R.id.loading_progress);
         displayModeButton = findViewById(R.id.display_mode_button);
         offlineCacheStore = new OfflineCacheStore(this);
-        desktopMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_DESKTOP, false);
 
         configureSystemBars();
         configureWebView(portalWebView, true);
         updateDisplayModeButton();
         setupDownloadReceiver();
 
-        displayModeButton.setOnClickListener(v -> toggleDisplayMode());
         findViewById(R.id.fullscreen_button).setOnClickListener(v -> setFullscreen(!fullscreen));
         findViewById(R.id.back_button).setOnClickListener(v -> goBack());
         findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
         findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
         findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
         findViewById(R.id.offline_button).setOnClickListener(v -> openOfflineData());
+        findViewById(R.id.offline_open_data_button).setOnClickListener(v -> openOfflineData());
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
 
@@ -608,30 +608,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void toggleDisplayMode() {
-        desktopMode = !desktopMode;
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_DESKTOP, desktopMode).apply();
-        updateDisplayModeButton();
-        applyDisplayMode(portalWebView);
-        if (popupWebView != null) applyDisplayMode(popupWebView);
-        WebView current = popupWebView != null ? popupWebView : portalWebView;
-        if (current != null) current.reload();
-        Toast.makeText(this, desktopMode ? "Desktop website view enabled." : "Mobile website view enabled.", Toast.LENGTH_SHORT).show();
-    }
-
-    private void applyDisplayMode(WebView view) {
-        if (view == null) return;
-        WebSettings settings = view.getSettings();
-        settings.setUserAgentString(desktopMode ? DESKTOP_USER_AGENT : null);
-        settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(desktopMode);
-        settings.setBuiltInZoomControls(desktopMode);
-        settings.setDisplayZoomControls(false);
-    }
-
     private void updateDisplayModeButton() {
-        displayModeButton.setText(desktopMode ? "Desktop ✓" : "Mobile");
-        displayModeButton.setContentDescription(desktopMode ? "Switch to mobile website view" : "Switch to desktop website view");
+        displayModeButton.setText("Desktop ✓");
+        displayModeButton.setContentDescription("Desktop website mode is always enabled");
     }
 
     private void setFullscreen(boolean enabled) {
@@ -740,9 +719,15 @@ public class MainActivity extends Activity {
     }
 
     private void performOfflineSync(String pairingCode) {
+        performOfflineSync(pairingCode, false);
+    }
+
+    private void performOfflineSync(String pairingCode, boolean backgroundRefresh) {
         if (syncInProgress) return;
         syncInProgress = true;
-        syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Downloading the approved offline records securely…", true, false);
+        if (!backgroundRefresh) {
+            syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Downloading the approved offline records securely…", true, false);
+        }
         syncExecutor.execute(() -> {
             String errorMessage = null;
             int learnerCount = 0;
@@ -787,9 +772,11 @@ public class MainActivity extends Activity {
                     syncProgressDialog = null;
                 }
                 if (finalError == null) {
-                    Toast.makeText(this, "Offline snapshot updated: " + finalLearnerCount + " learners. The Windows app can pull the same supported records using Refresh from school.", Toast.LENGTH_LONG).show();
+                    if (!backgroundRefresh) {
+                        Toast.makeText(this, "Offline snapshot updated: " + finalLearnerCount + " learners. The Windows app can pull the same supported records using Refresh from school.", Toast.LENGTH_LONG).show();
+                    }
                     refreshConnectionStatus();
-                } else {
+                } else if (!backgroundRefresh) {
                     Toast.makeText(this, finalError, Toast.LENGTH_LONG).show();
                 }
             });
@@ -872,6 +859,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     refreshConnectionStatus();
                     if (offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
+                    maybeAutoRefreshSnapshot();
                 });
             }
 
@@ -885,6 +873,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     refreshConnectionStatus();
                     if (isNetworkAvailable() && offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
+                    maybeAutoRefreshSnapshot();
                 });
             }
         };
@@ -909,6 +898,26 @@ public class MainActivity extends Activity {
         connectionStatus.setText(online ? "● Online" : "● Offline");
         connectionStatus.setTextColor(getColorCompat(online ? R.color.connection_online : R.color.connection_offline));
         connectionStatus.setContentDescription(online ? "Internet connection available" : "No internet connection");
+    }
+
+    private void maybeAutoRefreshSnapshot() {
+        if (syncInProgress || !isNetworkAvailable()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastAutoSnapshotCheckAt < AUTO_REFRESH_CHECK_COOLDOWN_MS) return;
+        lastAutoSnapshotCheckAt = now;
+        try {
+            String token = offlineCacheStore.getToken();
+            if (token == null || token.isEmpty()) return;
+            String savedAt = offlineCacheStore.getSavedAt();
+            boolean stale = savedAt == null || savedAt.trim().isEmpty();
+            if (!stale) {
+                SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+                format.setTimeZone(TimeZone.getTimeZone("UTC"));
+                Date downloadedAt = format.parse(savedAt);
+                stale = downloadedAt == null || now - downloadedAt.getTime() >= SNAPSHOT_AUTO_REFRESH_MS;
+            }
+            if (stale) performOfflineSync(null, true);
+        } catch (Exception ignored) { }
     }
 
     private int dp(int value) {
@@ -954,6 +963,7 @@ public class MainActivity extends Activity {
         super.onStart();
         registerNetworkCallback();
         refreshConnectionStatus();
+        maybeAutoRefreshSnapshot();
     }
 
     @Override

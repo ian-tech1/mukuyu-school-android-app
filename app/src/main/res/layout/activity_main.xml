@@ -50,16 +50,19 @@
             android:textSize="10sp"
             android:textStyle="bold" />
 
-        <Button
+        <TextView
             android:id="@+id/display_mode_button"
             android:layout_width="wrap_content"
-            android:layout_height="42dp"
-            android:minWidth="0dp"
-            android:paddingStart="7dp"
-            android:paddingEnd="7dp"
-            android:text="Mobile"
-            android:textAllCaps="false"
-            android:textSize="11sp" />
+            android:layout_height="36dp"
+            android:background="@color/school_navy_light"
+            android:contentDescription="Desktop website mode is always enabled"
+            android:gravity="center"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="Desktop ✓"
+            android:textColor="@color/school_white"
+            android:textSize="11sp"
+            android:textStyle="bold" />
 
         <ImageButton
             android:id="@+id/fullscreen_button"
@@ -178,6 +181,16 @@
                 android:layout_marginTop="18dp"
                 android:text="@string/retry"
                 android:textAllCaps="false" />
+
+            <Button
+                android:id="@+id/offline_open_data_button"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="@color/school_navy"
+                android:text="View saved offline data"
+                android:textAllCaps="false"
+                android:textColor="@color/school_white" />
         </LinearLayout>
     </FrameLayout>
 

@@ -4,7 +4,10 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.os.Bundle;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.TextView;
+import android.text.Editable;
+import android.text.TextWatcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -25,6 +28,9 @@ public final class OfflineDataActivity extends Activity {
     private TextView learnerPreview;
     private TextView marksPreview;
     private TextView attendancePreview;
+    private TextView notesPreview;
+    private EditText searchInput;
+    private JSONObject cachedSnapshot;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,11 +41,20 @@ public final class OfflineDataActivity extends Activity {
         learnerPreview = findViewById(R.id.offline_learners_preview);
         marksPreview = findViewById(R.id.offline_marks_preview);
         attendancePreview = findViewById(R.id.offline_attendance_preview);
+        notesPreview = findViewById(R.id.offline_notes_preview);
+        searchInput = findViewById(R.id.offline_search);
         store = new OfflineCacheStore(this);
         findViewById(R.id.offline_close_button).setOnClickListener(view -> finish());
         findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
         Button clear = findViewById(R.id.offline_clear_button);
         clear.setOnClickListener(view -> confirmClear());
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable text) {
+                if (cachedSnapshot != null) renderRecords(cachedSnapshot, text.toString());
+            }
+        });
         renderSnapshot();
     }
 
@@ -47,14 +62,19 @@ public final class OfflineDataActivity extends Activity {
         try {
             String raw = store.getSnapshot();
             if (raw == null || raw.trim().isEmpty()) {
+                cachedSnapshot = null;
+                searchInput.setEnabled(false);
                 savedAtView.setText("No offline snapshot is stored on this phone yet.");
                 countsView.setText("Connect to the internet, pair this phone using a Super Admin one-use code, then tap Sync.");
                 learnerPreview.setText("No cached learner records.");
                 marksPreview.setText("No cached marks.");
                 attendancePreview.setText("No cached attendance.");
+                notesPreview.setText("No cached learner term notes.");
                 return;
             }
             JSONObject snapshot = new JSONObject(raw);
+            cachedSnapshot = snapshot;
+            searchInput.setEnabled(true);
             savedAtView.setText("Last downloaded: " + formatTimestamp(store.getSavedAt())
                 + "\nThis is the phone's saved copy and may be out of date. Connect to the internet and tap Sync before relying on current records.");
             String[] entities = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
@@ -64,43 +84,69 @@ public final class OfflineDataActivity extends Activity {
                 counts.append(label(entity)).append(": ").append(rows == null ? 0 : rows.length()).append('\n');
             }
             countsView.setText(counts.toString().trim());
-            renderLearners(snapshot);
-            renderMarks(snapshot);
-            renderAttendance(snapshot);
+            renderRecords(snapshot, searchInput.getText().toString());
         } catch (Exception exception) {
+            cachedSnapshot = null;
+            searchInput.setEnabled(false);
             savedAtView.setText("The saved offline snapshot could not be opened securely.");
             countsView.setText("Try syncing again while online. If the issue continues, clear the damaged local cache and pair the phone again.");
             learnerPreview.setText("Cached learner data unavailable.");
             marksPreview.setText("Cached marks unavailable.");
             attendancePreview.setText("Cached attendance unavailable.");
+            notesPreview.setText("Cached term notes unavailable.");
         }
     }
 
-    private void renderLearners(JSONObject snapshot) {
+    private void renderRecords(JSONObject snapshot, String searchText) {
+        String query = searchText == null ? "" : searchText.trim().toLowerCase(Locale.ROOT);
+        renderLearners(snapshot, query);
+        renderMarks(snapshot, query);
+        renderAttendance(snapshot, query);
+        renderNotes(snapshot, query);
+    }
+
+    private boolean matchesSearch(String query, String... values) {
+        if (query.isEmpty()) return true;
+        for (String value : values) {
+            if (value != null && value.toLowerCase(Locale.ROOT).contains(query)) return true;
+        }
+        return false;
+    }
+
+    private String sectionHeading(String name, String query) {
+        return query.isEmpty() ? name + " (first 200)\n" : name + " matching \"" + query + "\" (up to 200)\n";
+    }
+
+    private void renderLearners(JSONObject snapshot, String query) {
         JSONArray rows = snapshot.optJSONArray("learners");
         Map<String, String> grades = nameMap(snapshot.optJSONArray("grades"));
         Map<String, String> streams = nameMap(snapshot.optJSONArray("streams"));
-        StringBuilder text = new StringBuilder("Learners (first 200)\n");
+        StringBuilder text = new StringBuilder(sectionHeading("Learners", query));
         int count = 0;
-        for (int index = 0; rows != null && index < rows.length() && count < 200; index++) {
+        boolean hasMore = false;
+        for (int index = 0; rows != null && index < rows.length(); index++) {
             JSONObject row = rows.optJSONObject(index);
             if (row == null) continue;
             String fullName = row.optString("fullName", "").trim();
             if (fullName.isEmpty()) continue;
+            String gradeName = lookupName(grades, row.optString("gradeId"));
+            String streamName = lookupName(streams, row.optString("streamId"));
+            if (!matchesSearch(query, fullName, gradeName, streamName, row.optString("status"))) continue;
+            if (count == 200) { hasMore = true; break; }
             text.append("• ").append(fullName)
-                .append(" — ").append(lookupName(grades, row.optString("gradeId")));
+                .append(" — ").append(gradeName);
             String streamId = row.optString("streamId", "");
-            if (!streamId.isEmpty()) text.append(" / ").append(lookupName(streams, streamId));
+            if (!streamId.isEmpty()) text.append(" / ").append(streamName);
             if ("archived".equals(row.optString("status"))) text.append(" (archived)");
             text.append('\n');
             count++;
         }
         if (count == 0) text.append("No learner rows in the cached snapshot.");
-        else if (rows != null && rows.length() > count) text.append("… more learners are saved in the encrypted database.");
+        else if (hasMore) text.append("… additional matching learners are saved; refine your search to narrow the list.");
         learnerPreview.setText(text.toString().trim());
     }
 
-    private void renderMarks(JSONObject snapshot) {
+    private void renderMarks(JSONObject snapshot, String query) {
         JSONArray rows = snapshot.optJSONArray("marks");
         Map<String, String> learners = new HashMap<>();
         Map<String, String> subjects = nameMap(snapshot.optJSONArray("subjects"));
@@ -113,29 +159,43 @@ public final class OfflineDataActivity extends Activity {
         JSONArray examRows = snapshot.optJSONArray("exams");
         for (int index = 0; examRows != null && index < examRows.length(); index++) {
             JSONObject row = examRows.optJSONObject(index);
-            if (row != null) exams.put(row.optString("code"), row.optString("name", row.optString("code")));
+            if (row != null) {
+                String name = row.optString("name", row.optString("code"));
+                String id = row.optString("id", "");
+                String code = row.optString("code", "");
+                if (!id.isEmpty()) exams.put(id, name);
+                if (!code.isEmpty()) exams.put(code, name);
+            }
         }
-        StringBuilder text = new StringBuilder("Marks (first 200)\n");
+        StringBuilder text = new StringBuilder(sectionHeading("Marks", query));
         int count = 0;
-        for (int index = 0; rows != null && index < rows.length() && count < 200; index++) {
+        boolean hasMore = false;
+        for (int index = 0; rows != null && index < rows.length(); index++) {
             JSONObject row = rows.optJSONObject(index);
             if (row == null) continue;
             String learnerId = row.optString("learnerId");
             String subjectId = row.optString("subjectId");
             String examId = row.optString("examId");
+            String learnerName = lookupName(learners, learnerId);
+            String subjectName = lookupName(subjects, subjectId);
+            String examName = lookupName(exams, examId);
+            String score = row.has("score") ? row.optString("score") : "—";
+            String status = row.optString("status", "unknown");
+            if (!matchesSearch(query, learnerName, subjectName, examName, score, status)) continue;
+            if (count == 200) { hasMore = true; break; }
             text.append("• ").append(lookupName(learners, learnerId))
-                .append(" — ").append(lookupName(subjects, subjectId))
-                .append(" / ").append(lookupName(exams, examId))
-                .append(": ").append(row.has("score") ? row.optString("score") : "—")
-                .append(" (").append(row.optString("status", "unknown")).append(")\n");
+                .append(" — ").append(subjectName)
+                .append(" / ").append(examName)
+                .append(": ").append(score)
+                .append(" (").append(status).append(")\n");
             count++;
         }
         if (count == 0) text.append("No mark rows in the cached snapshot.");
-        else if (rows != null && rows.length() > count) text.append("… more marks are saved in the encrypted database.");
+        else if (hasMore) text.append("… additional matching marks are saved; refine your search to narrow the list.");
         marksPreview.setText(text.toString().trim());
     }
 
-    private void renderAttendance(JSONObject snapshot) {
+    private void renderAttendance(JSONObject snapshot, String query) {
         JSONArray rows = snapshot.optJSONArray("dailyAttendance");
         Map<String, String> learners = new HashMap<>();
         JSONArray learnerRows = snapshot.optJSONArray("learners");
@@ -143,20 +203,62 @@ public final class OfflineDataActivity extends Activity {
             JSONObject row = learnerRows.optJSONObject(index);
             if (row != null) learners.put(row.optString("id"), row.optString("fullName", row.optString("id")));
         }
-        StringBuilder text = new StringBuilder("Attendance (first 200)\n");
+        StringBuilder text = new StringBuilder(sectionHeading("Attendance", query));
         int count = 0;
-        for (int index = 0; rows != null && index < rows.length() && count < 200; index++) {
+        boolean hasMore = false;
+        for (int index = 0; rows != null && index < rows.length(); index++) {
             JSONObject row = rows.optJSONObject(index);
             if (row == null) continue;
             String learnerId = row.optString("learnerId");
+            String learnerName = lookupName(learners, learnerId);
+            String date = row.optString("attendanceDate", "");
+            String status = row.optString("status", "unknown");
+            if (!matchesSearch(query, date, learnerName, status)) continue;
+            if (count == 200) { hasMore = true; break; }
             text.append("• ").append(row.optString("attendanceDate", ""))
-                .append(" — ").append(lookupName(learners, learnerId))
-                .append(": ").append(row.optString("status", "unknown")).append('\n');
+                .append(" — ").append(learnerName)
+                .append(": ").append(status).append('\n');
             count++;
         }
         if (count == 0) text.append("No attendance rows in the cached snapshot.");
-        else if (rows != null && rows.length() > count) text.append("… more attendance rows are saved in the encrypted database.");
+        else if (hasMore) text.append("… additional matching attendance records are saved; refine your search to narrow the list.");
         attendancePreview.setText(text.toString().trim());
+    }
+
+    private void renderNotes(JSONObject snapshot, String query) {
+        JSONArray rows = snapshot.optJSONArray("learnerTermNotes");
+        Map<String, String> learners = new HashMap<>();
+        JSONArray learnerRows = snapshot.optJSONArray("learners");
+        for (int index = 0; learnerRows != null && index < learnerRows.length(); index++) {
+            JSONObject row = learnerRows.optJSONObject(index);
+            if (row != null) learners.put(row.optString("id"), row.optString("fullName", row.optString("id")));
+        }
+        Map<String, String> years = nameMap(snapshot.optJSONArray("academicYears"));
+        Map<String, String> terms = nameMap(snapshot.optJSONArray("terms"));
+        StringBuilder text = new StringBuilder(sectionHeading("Learner term notes", query));
+        int count = 0;
+        boolean hasMore = false;
+        for (int index = 0; rows != null && index < rows.length(); index++) {
+            JSONObject row = rows.optJSONObject(index);
+            if (row == null) continue;
+            String learner = lookupName(learners, row.optString("learnerId"));
+            String year = lookupName(years, row.optString("yearId"));
+            String term = lookupName(terms, row.optString("termId"));
+            String conduct = row.optString("conduct", "");
+            String comment = row.optString("comment", "");
+            String days = row.optString("daysPresent", "—") + "/" + row.optString("daysExpected", "—") + " days present";
+            if (!matchesSearch(query, learner, year, term, conduct, comment, days)) continue;
+            if (count == 200) { hasMore = true; break; }
+            text.append("• ").append(learner).append(" — ").append(year).append(" / ").append(term)
+                .append("\n  ").append(days);
+            if (!conduct.isEmpty()) text.append("\n  Conduct: ").append(conduct);
+            if (!comment.isEmpty()) text.append("\n  Comment: ").append(comment);
+            text.append('\n');
+            count++;
+        }
+        if (count == 0) text.append("No learner term notes in the cached snapshot.");
+        else if (hasMore) text.append("… additional matching notes are saved; refine your search to narrow the list.");
+        notesPreview.setText(text.toString().trim());
     }
 
     private Map<String, String> nameMap(JSONArray rows) {
