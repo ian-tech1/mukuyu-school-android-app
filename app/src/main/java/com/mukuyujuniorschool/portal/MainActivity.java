@@ -110,6 +110,15 @@ public class MainActivity extends Activity {
     private String pendingDownloadMimeType;
     private long lastAutoSnapshotCheckAt;
 
+    private static final class SyncHttpException extends java.io.IOException {
+        final int statusCode;
+
+        SyncHttpException(int statusCode, String message) {
+            super(message);
+            this.statusCode = statusCode;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -357,8 +366,12 @@ public class MainActivity extends Activity {
 
         @Override
         public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
-            if (view == portalWebView && request.isForMainFrame() && response.getStatusCode() >= 500) {
-                showOfflineError("The school portal is temporarily unavailable. Please retry shortly.");
+            if (view == portalWebView && request.isForMainFrame() && response.getStatusCode() >= 400) {
+                int status = response.getStatusCode();
+                String message = status >= 500
+                    ? "The school portal is temporarily unavailable. Please retry shortly."
+                    : "The school portal returned an error (HTTP " + status + "). Check the address or your access, then retry.";
+                showOfflineError(message);
             }
         }
 
@@ -373,7 +386,11 @@ public class MainActivity extends Activity {
     private boolean isTrustedUrl(String value) {
         try {
             Uri uri = Uri.parse(value);
-            return "https".equalsIgnoreCase(uri.getScheme()) && PORTAL_HOST.equalsIgnoreCase(uri.getHost());
+            int port = uri.getPort();
+            return "https".equalsIgnoreCase(uri.getScheme())
+                && PORTAL_HOST.equalsIgnoreCase(uri.getHost())
+                && (port == -1 || port == 443)
+                && uri.getUserInfo() == null;
         } catch (Exception ignored) {
             return false;
         }
@@ -518,13 +535,17 @@ public class MainActivity extends Activity {
     private final class BlobDownloadBridge {
         @JavascriptInterface
         public void saveBase64(String fileName, String mimeType, String base64) {
-            if (!isTrustedUrl(portalWebView.getUrl())) return;
+            long maxBase64Length = ((long) MAX_BLOB_BYTES * 4L / 3L) + 8L;
+            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
+                || base64 == null || base64.length() > maxBase64Length) return;
             runOnUiThread(() -> saveBlobFromPage(fileName, mimeType, base64));
         }
 
         @JavascriptInterface
         public void showMessage(String message) {
-            runOnUiThread(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_LONG).show());
+            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl()) || message == null) return;
+            String safeMessage = message.length() > 240 ? message.substring(0, 240) : message;
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, safeMessage, Toast.LENGTH_LONG).show());
         }
     }
 
@@ -745,7 +766,16 @@ public class MainActivity extends Activity {
                 if (token == null || token.isEmpty()) throw new java.io.IOException("Pair this phone with a Super Admin one-use code before syncing.");
                 JSONObject syncRequest = new JSONObject();
                 syncRequest.put("changes", new JSONArray());
-                JSONObject syncResponse = postSyncJson("/api/offline-sync", syncRequest, token);
+                JSONObject syncResponse;
+                try {
+                    syncResponse = postSyncJson("/api/offline-sync", syncRequest, token);
+                } catch (SyncHttpException exception) {
+                    if (exception.statusCode == 401) {
+                        offlineCacheStore.clearToken();
+                        throw new java.io.IOException("This phone's pairing is no longer valid. Its saved offline snapshot was kept. Tap Sync and pair again with a new Super Admin code.", exception);
+                    }
+                    throw exception;
+                }
                 JSONObject snapshot = syncResponse.optJSONObject("snapshot");
                 if (snapshot == null) throw new java.io.IOException("The school server returned no offline data snapshot.");
                 String[] expectedGroups = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
@@ -805,7 +835,7 @@ public class MainActivity extends Activity {
             String responseText = readBoundedResponse(stream, 8 * 1024 * 1024);
             JSONObject response = new JSONObject(responseText);
             if (status < 200 || status >= 300) {
-                throw new java.io.IOException(response.optString("error", "School sync failed (HTTP " + status + ")."));
+                throw new SyncHttpException(status, response.optString("error", "School sync failed (HTTP " + status + ")."));
             }
             return response;
         } finally {

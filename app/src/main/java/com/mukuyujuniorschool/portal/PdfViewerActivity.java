@@ -17,6 +17,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 public class PdfViewerActivity extends Activity {
+    private static final long MAX_PAGE_BITMAP_PIXELS = 6_000_000L;
     private ParcelFileDescriptor fileDescriptor;
     private PdfRenderer renderer;
     private Bitmap currentBitmap;
@@ -74,6 +75,11 @@ public class PdfViewerActivity extends Activity {
             page = renderer.openPage(pageIndex);
             int availableWidth = Math.max(320, getResources().getDisplayMetrics().widthPixels - 24);
             float scale = Math.min(2.0f, (float) availableWidth / page.getWidth());
+            double sourcePixels = (double) page.getWidth() * page.getHeight();
+            double renderedPixels = sourcePixels * scale * scale;
+            if (renderedPixels > MAX_PAGE_BITMAP_PIXELS) {
+                scale *= (float) Math.sqrt(MAX_PAGE_BITMAP_PIXELS / renderedPixels);
+            }
             int width = Math.max(1, Math.round(page.getWidth() * scale));
             int height = Math.max(1, Math.round(page.getHeight() * scale));
             Bitmap nextBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);

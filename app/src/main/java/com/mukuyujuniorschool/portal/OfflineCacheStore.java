@@ -51,6 +51,13 @@ public final class OfflineCacheStore extends SQLiteOpenHelper {
         return encrypted == null ? null : decrypt(encrypted);
     }
 
+    /** Remove only the server pairing token; preserve the last downloaded snapshot and timestamp. */
+    public synchronized void clearToken() {
+        ContentValues values = new ContentValues();
+        values.putNull("token_cipher");
+        writeState(values);
+    }
+
     public synchronized void saveSnapshot(String json, String savedAt) throws GeneralSecurityException {
         ContentValues values = new ContentValues();
         values.put("snapshot_cipher", encrypt(json));

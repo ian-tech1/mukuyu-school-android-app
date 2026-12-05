@@ -13,7 +13,7 @@ A native Android application written in Java and XML. It opens the existing Muku
 ## Features
 
 - Branded animated splash screen using the school's app artwork.
-- Persistent mobile/desktop website-view switch, immersive full-screen control, and Android back navigation.
+- Always-on desktop website view, immersive full-screen control, and Android back navigation.
 - HTTPS-only portal navigation, mixed-content blocking, SSL-error cancellation, and Android Safe Browsing defaults.
 - Portal file uploads through Android's document picker; HTTPS and client-generated Blob downloads; built-in page-by-page PDF viewing.
 - A **Sync** action that pairs through a short-lived, one-use Super Admin code and downloads the existing approved offline-sync snapshot over HTTPS. The pairing token and snapshot are encrypted with an Android Keystore AES-GCM key and stored in the app-private SQLite database.
@@ -25,7 +25,7 @@ A native Android application written in Java and XML. It opens the existing Muku
 ## Pair and synchronize
 
 1. **Admin creates a code:** while online, the Super Admin signs in to the school portal and opens **Settings → Device synchronization → Create device pairing code**. The code is displayed once, can be used once, expires after 10 minutes, and authorizes one device. Create a separate code for every approved phone or laptop and send it privately. It is not a staff password.
-2. **Pair this phone online:** connect the phone to Wi-Fi, mobile data, or an internet-enabled hotspot. In the Android app tap **Sync**, enter this phone's code, and choose **Pair and sync**. The phone connects to the school service over HTTPS. It does not receive Neon/database credentials and does not pair directly with Windows, another phone, Bluetooth, or a hotspot.
+2. **Pair this phone online:** connect the phone to Wi-Fi, mobile data, or an internet-enabled hotspot. In the Android app tap **Sync**, enter this phone's code, and choose **Pair and sync**. The phone connects to the school service over HTTPS. It does not receive Neon/database credentials and does not pair directly with Windows, another phone, Bluetooth, or a hotspot. If a later sync reports that the phone is unpaired or access was revoked, the app clears only its saved pairing token and keeps the encrypted offline snapshot; pair again with a fresh Super Admin code.
 3. **Read offline:** after the first successful download, tap **Offline** to view the encrypted snapshot saved on this phone. It includes supported academic setup, learners, marks, daily attendance, and term notes. Check the **Last downloaded** time; sync again online before relying on records that may have changed.
 4. **Refresh Android:** whenever online, tap **Sync** to download a fresh snapshot from the school service. Android sends no local changes; the offline view is strictly read-only and there is no offline edit queue.
 5. **Synchronize Windows separately:** pair the laptop with its own Super Admin code. In Windows, **Refresh from school (download only)** downloads server records to its local database; **Sync now (two-way)** is a separate manual transfer of supported laptop changes and server updates. Both devices connect separately to the school HTTPS service. A phone hotspot supplies internet only; it does not copy data between devices.
