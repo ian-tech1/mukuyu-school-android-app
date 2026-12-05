@@ -4,7 +4,7 @@
     <string name="school_name">MUKUYU JUNIOR SCHOOL</string>
     <string name="portal_url">https://mukuyujs.vercel.app/</string>
     <string name="offline_title">You are offline</string>
-    <string name="offline_message">Tap Offline in the bottom bar to view this phone's previously downloaded, read-only school snapshot. If this is your first time, reconnect to the internet, ask the Super Admin to pair this phone with its own one-use code, then tap Sync. Website sign-in and server features require internet.</string>
+    <string name="offline_message">Tap Offline in the bottom bar to view the read-only school snapshot saved on this phone. For first-time setup, reconnect to the internet, ask the Super Admin for a separate one-use code for this device, pair, and tap Sync. Website sign-in and server features require internet.</string>
     <string name="retry">Try again</string>
     <string name="desktop_mode">Desktop view</string>
     <string name="fullscreen">Full screen</string>
