@@ -52,6 +52,7 @@ import java.util.Locale;
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
     private static final String PORTAL_HOST = "mukuyujs.vercel.app";
+    private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest";
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
     private static final int MAX_BLOB_BYTES = 30 * 1024 * 1024;
@@ -114,6 +115,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.back_button).setOnClickListener(v -> goBack());
         findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
         findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
+        findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
 
         if (savedInstanceState != null) {
@@ -590,6 +592,21 @@ public class MainActivity extends Activity {
         } else {
             showOfflineError("No internet connection is available. Connect to Wi-Fi or mobile data and retry.");
         }
+    }
+
+    private void openUpdatePage() {
+        new AlertDialog.Builder(this)
+            .setTitle("Check for Android app updates")
+            .setMessage("The Android release repository is private, so this app cannot automatically read the latest version. Open the official Releases page and sign in to GitHub with repository access to check for and download Mukuyu-Junior-School.apk. Android will ask you to confirm installation; the app will not install updates silently.")
+            .setNegativeButton("Later", (dialog, which) -> dialog.dismiss())
+            .setPositiveButton("Open Releases", (dialog, which) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)));
+                } catch (Exception exception) {
+                    Toast.makeText(this, "No browser can open the GitHub Releases page.", Toast.LENGTH_LONG).show();
+                }
+            })
+            .show();
     }
 
     private void showOfflineError(String message) {

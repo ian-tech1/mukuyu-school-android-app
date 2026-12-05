@@ -227,5 +227,18 @@
             android:text="Refresh"
             android:textAllCaps="false"
             android:textColor="@color/school_white" />
+
+        <Button
+            android:id="@+id/updates_button"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:text="Updates"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

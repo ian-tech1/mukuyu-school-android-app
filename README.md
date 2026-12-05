@@ -20,6 +20,7 @@ A native Android application written in Java and XML. It opens the existing Muku
 - Portal file uploads through Android's document picker.
 - HTTPS downloads use Android Download Manager. Client-generated Blob downloads (including many report PDFs) use Android's Save As sheet.
 - Built-in page-by-page PDF viewing. Other downloaded document formats open in a compatible installed Android app.
+- An **Updates** button opens the official Android Releases page. Because this repository is private, the app cannot anonymously compare release versions; sign in to GitHub in your browser with repository access. Android always asks the user to confirm APK installation.
 
 ## Install from GitHub Releases
 
