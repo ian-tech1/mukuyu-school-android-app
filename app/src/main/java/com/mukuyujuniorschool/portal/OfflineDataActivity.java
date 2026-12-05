@@ -37,6 +37,7 @@ public final class OfflineDataActivity extends Activity {
         attendancePreview = findViewById(R.id.offline_attendance_preview);
         store = new OfflineCacheStore(this);
         findViewById(R.id.offline_close_button).setOnClickListener(view -> finish());
+        findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
         Button clear = findViewById(R.id.offline_clear_button);
         clear.setOnClickListener(view -> confirmClear());
         renderSnapshot();

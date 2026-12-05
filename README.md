@@ -18,12 +18,13 @@ A native Android application written in Java and XML. It opens the existing Muku
 - Portal file uploads through Android's document picker; HTTPS and client-generated Blob downloads; built-in page-by-page PDF viewing.
 - A **Sync** action that pairs through a short-lived, one-use Super Admin code and downloads the existing approved offline-sync snapshot over HTTPS. The pairing token and snapshot are encrypted with an Android Keystore AES-GCM key and stored in the app-private SQLite database.
 - An **Offline** screen that can show cached record totals and limited learner, mark, and attendance previews after the first successful sync. The phone's offline snapshot is read-only; it does not queue or upload edits.
+- A five-step illustrated **How syncing works** guide covering pairing, encrypted download, offline reading, Windows refresh, and device security. Its original high-resolution artwork is bundled and shown inside the app.
 - The offline screen can delete its local snapshot and pairing token without deleting school records from the website.
 - An **Updates** button opens the official Android Releases page. Because this repository is private, the app cannot anonymously compare release versions; sign in to GitHub in your browser with repository access. Android always asks the user to confirm APK installation.
 
 ## Pair and synchronize
 
-1. While online, a Super Admin signs in to the school website and opens **Settings → Laptop synchronization** to create a one-use pairing code. It expires after 10 minutes and pairs only one device. Treat it as a credential; do not share it publicly.
+1. While online, a Super Admin signs in to the school website and opens **Settings → Device synchronization** to create a one-use pairing code. It expires after 10 minutes and pairs only one device. Treat it as a credential; do not share it publicly. Each approved phone or laptop needs its own code.
 2. On the Android app, tap **Sync**, enter the code, and let the first snapshot download. The endpoint accepts the existing paired-device authorization; the phone does not connect directly to Neon.
 3. Tap **Offline** to view the most recently downloaded snapshot without internet. It contains only the shared sync scope: academic setup, learners, marks, daily attendance, and term notes. Parent contact details, messages, learner-support records, and other portal sections are excluded.
 4. To refresh Android, tap **Sync** while online. Changes made through the normal online website are handled by its existing backend and Neon database.
