@@ -163,9 +163,17 @@ jobs:
           export PATH="$SDK_ROOT/platform-tools:$PATH"
           "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd --force --name mukuyu-release-api23 --package 'system-images;android-23;default;x86_64' --device pixel_2
           test -s "$ANDROID_AVD_HOME/mukuyu-release-api23.ini"
+          avd_config="$ANDROID_AVD_HOME/mukuyu-release-api23.avd/config.ini"
+          test -s "$avd_config"
+          if grep -q '^disk.dataPartition.size=' "$avd_config"; then
+            sed -i 's/^disk.dataPartition.size=.*/disk.dataPartition.size=2048M/' "$avd_config"
+          else
+            echo 'disk.dataPartition.size=2048M' >> "$avd_config"
+          fi
+          grep -F 'disk.dataPartition.size=2048M' "$avd_config"
           "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" list avd
           "$SDK_ROOT/emulator/emulator" -list-avds | grep -Fx 'mukuyu-release-api23'
-          "$SDK_ROOT/emulator/emulator" -avd mukuyu-release-api23 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
+          "$SDK_ROOT/emulator/emulator" -avd mukuyu-release-api23 -partition-size 2048 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/android-emulator.pid"
           if ! timeout 180s "$ADB" wait-for-device; then
             echo 'Timed out waiting for the Android emulator to connect.'
