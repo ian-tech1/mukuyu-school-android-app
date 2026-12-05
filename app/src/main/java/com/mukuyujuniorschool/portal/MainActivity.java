@@ -7,6 +7,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -401,6 +402,10 @@ public class MainActivity extends Activity {
                 long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
                 if (id == lastPdfDownloadId) {
                     lastPdfDownloadId = -1L;
+                    if (!isDownloadSuccessful(id)) {
+                        Toast.makeText(MainActivity.this, "The PDF download failed. Check your connection or available storage, then try again.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
                     openDownloadedDocument(id, true);
                 }
             }
@@ -429,6 +434,22 @@ public class MainActivity extends Activity {
             } catch (Exception exception) {
                 Toast.makeText(this, "The file is saved in Downloads. Install a compatible document viewer to open it.", Toast.LENGTH_LONG).show();
             }
+        }
+    }
+
+    private boolean isDownloadSuccessful(long id) {
+        DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+        if (manager == null) return false;
+        Cursor cursor = null;
+        try {
+            cursor = manager.query(new DownloadManager.Query().setFilterById(id));
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            int statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+            return statusIndex >= 0 && cursor.getInt(statusIndex) == DownloadManager.STATUS_SUCCESSFUL;
+        } catch (Exception exception) {
+            return false;
+        } finally {
+            if (cursor != null) cursor.close();
         }
     }
 
@@ -623,7 +644,9 @@ public class MainActivity extends Activity {
             Network network = manager.getActiveNetwork();
             if (network == null) return false;
             android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
-            return capabilities != null && capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            return capabilities != null
+                && capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         }
         android.net.NetworkInfo info = manager.getActiveNetworkInfo();
         return info != null && info.isConnected();
@@ -648,7 +671,10 @@ public class MainActivity extends Activity {
 
             @Override
             public void onCapabilitiesChanged(Network network, android.net.NetworkCapabilities capabilities) {
-                runOnUiThread(MainActivity.this::refreshConnectionStatus);
+                runOnUiThread(() -> {
+                    refreshConnectionStatus();
+                    if (isNetworkAvailable() && offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
+                });
             }
         };
         try {
