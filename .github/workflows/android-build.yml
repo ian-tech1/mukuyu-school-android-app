@@ -158,8 +158,13 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           ADB="$SDK_ROOT/platform-tools/adb"
           test -x "$ADB"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/android-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           export PATH="$SDK_ROOT/platform-tools:$PATH"
-          printf 'no\n' | "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd --force --name mukuyu-release-api23 --package 'system-images;android-23;default;x86_64'
+          "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd --force --name mukuyu-release-api23 --package 'system-images;android-23;default;x86_64' --device pixel_2
+          test -s "$ANDROID_AVD_HOME/mukuyu-release-api23.ini"
+          "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" list avd
+          "$SDK_ROOT/emulator/emulator" -list-avds | grep -Fx 'mukuyu-release-api23'
           "$SDK_ROOT/emulator/emulator" -avd mukuyu-release-api23 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/android-emulator.pid"
           if ! timeout 180s "$ADB" wait-for-device; then
