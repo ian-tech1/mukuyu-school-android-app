@@ -3,11 +3,14 @@ package com.mukuyujuniorschool.portal;
 import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.view.View;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -29,6 +32,19 @@ public class PdfViewerActivity extends Activity {
         getWindow().setStatusBarColor(getResources().getColor(R.color.school_navy));
         getWindow().setNavigationBarColor(getResources().getColor(R.color.school_navy));
         setContentView(R.layout.activity_pdf_viewer);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarContrastEnforced(false);
+            View root = findViewById(R.id.pdf_root);
+            root.setOnApplyWindowInsetsListener((view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return insets;
+            });
+            root.requestApplyInsets();
+        }
         pageImage = findViewById(R.id.pdf_page_image);
         pageLabel = findViewById(R.id.pdf_page_label);
         previousButton = findViewById(R.id.pdf_previous);

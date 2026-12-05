@@ -8,6 +8,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkRequest;
@@ -19,6 +21,8 @@ import android.os.Message;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
@@ -59,10 +63,13 @@ public class MainActivity extends Activity {
     private WebView popupWebView;
     private FrameLayout popupShell;
     private FrameLayout webContainer;
+    private View appRoot;
     private View topBar;
     private View bottomBar;
     private View offlinePanel;
+    private View loadingOverlay;
     private TextView offlineMessage;
+    private TextView connectionStatus;
     private ProgressBar loadingProgress;
     private Button displayModeButton;
     private ValueCallback<Uri[]> filePathCallback;
@@ -84,16 +91,20 @@ public class MainActivity extends Activity {
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setContentView(R.layout.activity_main);
 
+        appRoot = findViewById(R.id.app_root);
         webContainer = findViewById(R.id.web_container);
         portalWebView = findViewById(R.id.portal_webview);
         topBar = findViewById(R.id.top_bar);
         bottomBar = findViewById(R.id.bottom_bar);
         offlinePanel = findViewById(R.id.offline_panel);
+        loadingOverlay = findViewById(R.id.loading_overlay);
         offlineMessage = findViewById(R.id.offline_message);
+        connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
         displayModeButton = findViewById(R.id.display_mode_button);
         desktopMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_DESKTOP, false);
 
+        configureSystemBars();
         configureWebView(portalWebView, true);
         updateDisplayModeButton();
         setupDownloadReceiver();
@@ -114,6 +125,22 @@ public class MainActivity extends Activity {
 
     private int getColorCompat(int colorId) {
         return getResources().getColor(colorId);
+    }
+
+    private void configureSystemBars() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
+        getWindow().setDecorFitsSystemWindows(false);
+        getWindow().setStatusBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarColor(Color.TRANSPARENT);
+        getWindow().setNavigationBarContrastEnforced(false);
+        appRoot.setOnApplyWindowInsetsListener((view, insets) -> {
+            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            int top = fullscreen ? 0 : safe.top;
+            int bottom = fullscreen ? 0 : safe.bottom;
+            view.setPadding(safe.left, top, safe.right, bottom);
+            return insets;
+        });
+        appRoot.requestApplyInsets();
     }
 
     private void configureWebView(WebView view, boolean mainWindow) {
@@ -156,8 +183,8 @@ public class MainActivity extends Activity {
             @Override
             public void onProgressChanged(WebView view, int progress) {
                 if (!mainWindow) return;
-                loadingProgress.setVisibility(progress < 100 ? View.VISIBLE : View.GONE);
                 loadingProgress.setProgress(progress);
+                loadingProgress.setVisibility(progress < 100 ? View.VISIBLE : View.GONE);
             }
 
             @Override
@@ -275,6 +302,7 @@ public class MainActivity extends Activity {
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (view == portalWebView) {
                 loadingProgress.setVisibility(View.VISIBLE);
+                loadingOverlay.setVisibility(View.VISIBLE);
                 offlinePanel.setVisibility(View.GONE);
             }
         }
@@ -283,7 +311,9 @@ public class MainActivity extends Activity {
         public void onPageFinished(WebView view, String url) {
             if (view == portalWebView && isTrustedUrl(url)) {
                 loadingProgress.setVisibility(View.GONE);
+                loadingOverlay.setVisibility(View.GONE);
                 offlinePanel.setVisibility(View.GONE);
+                applyResponsiveViewport(view);
                 injectBlobDownloadHook(view);
             }
         }
@@ -291,12 +321,6 @@ public class MainActivity extends Activity {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (view == portalWebView && request.isForMainFrame()) showOfflineError("The school portal could not be reached. Check your connection and retry.");
-        }
-
-        @SuppressWarnings("deprecation")
-        @Override
-        public void onReceivedError(WebView view, int errorCode, String description, String failingUrl) {
-            if (view == portalWebView) showOfflineError("The school portal could not be reached. Check your connection and retry.");
         }
 
         @Override
@@ -418,6 +442,14 @@ public class MainActivity extends Activity {
         view.evaluateJavascript(script, null);
     }
 
+    private void applyResponsiveViewport(WebView view) {
+        if (view == null) return;
+        String script = desktopMode
+            ? "(function(){var m=document.querySelector('meta[name=\\\"viewport\\\"]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}if(!m.hasAttribute('data-mukuyu-original'))m.setAttribute('data-mukuyu-original',m.content||'');m.content='width=1024, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes';window.dispatchEvent(new Event('resize'));})();"
+            : "(function(){var m=document.querySelector('meta[name=\\\"viewport\\\"]');if(m&&m.hasAttribute('data-mukuyu-original')){var c=m.getAttribute('data-mukuyu-original');m.removeAttribute('data-mukuyu-original');if(c)m.content=c;else m.remove();window.dispatchEvent(new Event('resize'));}})();";
+        view.evaluateJavascript(script, null);
+    }
+
     private final class BlobDownloadBridge {
         @JavascriptInterface
         public void saveBase64(String fileName, String mimeType, String base64) {
@@ -519,7 +551,18 @@ public class MainActivity extends Activity {
         fullscreen = enabled;
         topBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
         bottomBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
-        if (enabled) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = getWindow().getInsetsController();
+            if (controller != null) {
+                if (enabled) {
+                    controller.hide(WindowInsets.Type.systemBars());
+                    controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    controller.show(WindowInsets.Type.systemBars());
+                }
+            }
+            appRoot.requestApplyInsets();
+        } else if (enabled) {
             getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
@@ -530,6 +573,8 @@ public class MainActivity extends Activity {
         } else {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         }
+        ImageButton button = findViewById(R.id.fullscreen_button);
+        button.setContentDescription(enabled ? "Exit full screen" : "Enter full screen");
     }
 
     private void loadPortalHome() {
@@ -549,6 +594,7 @@ public class MainActivity extends Activity {
 
     private void showOfflineError(String message) {
         loadingProgress.setVisibility(View.GONE);
+        loadingOverlay.setVisibility(View.GONE);
         offlineMessage.setText(message);
         offlinePanel.setVisibility(View.VISIBLE);
     }
@@ -573,8 +619,19 @@ public class MainActivity extends Activity {
             @Override
             public void onAvailable(Network network) {
                 runOnUiThread(() -> {
+                    refreshConnectionStatus();
                     if (offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
                 });
+            }
+
+            @Override
+            public void onLost(Network network) {
+                runOnUiThread(MainActivity.this::refreshConnectionStatus);
+            }
+
+            @Override
+            public void onCapabilitiesChanged(Network network, android.net.NetworkCapabilities capabilities) {
+                runOnUiThread(MainActivity.this::refreshConnectionStatus);
             }
         };
         try {
@@ -590,6 +647,14 @@ public class MainActivity extends Activity {
         try { if (manager != null && networkCallback != null) manager.unregisterNetworkCallback(networkCallback); }
         catch (Exception ignored) { }
         networkCallbackRegistered = false;
+    }
+
+    private void refreshConnectionStatus() {
+        if (connectionStatus == null) return;
+        boolean online = isNetworkAvailable();
+        connectionStatus.setText(online ? "● Online" : "● Offline");
+        connectionStatus.setTextColor(getColorCompat(online ? R.color.connection_online : R.color.connection_offline));
+        connectionStatus.setContentDescription(online ? "Internet connection available" : "No internet connection");
     }
 
     private int dp(int value) {
@@ -634,6 +699,7 @@ public class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         registerNetworkCallback();
+        refreshConnectionStatus();
     }
 
     @Override
