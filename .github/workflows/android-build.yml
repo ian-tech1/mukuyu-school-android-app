@@ -173,6 +173,8 @@ jobs:
           grep -F 'disk.dataPartition.size=2048M' "$avd_config"
           "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" list avd
           "$SDK_ROOT/emulator/emulator" -list-avds | grep -Fx 'mukuyu-release-api23'
+          sudo chown "$USER" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
           "$SDK_ROOT/emulator/emulator" -avd mukuyu-release-api23 -partition-size 2048 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/android-emulator.pid"
           if ! timeout 180s "$ADB" wait-for-device; then
