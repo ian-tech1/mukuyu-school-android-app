@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -37,6 +37,14 @@ jobs:
         run: |
           echo "ANDROID_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
           echo "ANDROID_VERSION_NAME=1.0.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+      - name: Install Android 6 emulator image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
+          "$SDKMANAGER" "emulator" "system-images;android-23;default;x86_64"
       - name: Decode release signing key
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
@@ -77,15 +85,104 @@ jobs:
           echo 'Private-key password validated.'
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
-      - name: Assemble signed release APK
+      - name: Assemble unsigned release APK
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          ./gradlew --no-daemon --stacktrace assembleRelease
+      - name: Zipalign, sign, and verify the final APK
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERTIFICATE_SHA256: da841eeb59fc2c97e032385e32783a16067298164ee2d4ee04c73c438277e362
         run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          BUILD_TOOLS="$SDK_ROOT/build-tools/35.0.0"
+          unsigned_apk='app/build/outputs/apk/release/app-release-unsigned.apk'
+          aligned_apk="$RUNNER_TEMP/Mukuyu-Junior-School-aligned.apk"
+          final_apk='release-assets/Mukuyu-Junior-School.apk'
+          test -s "$ANDROID_KEYSTORE_PATH"
+          test -s "$unsigned_apk"
           test -n "$ANDROID_KEYSTORE_PASSWORD" && test -n "$ANDROID_KEY_ALIAS" && test -n "$ANDROID_KEY_PASSWORD"
-          ./gradlew --no-daemon --stacktrace assembleRelease
+          mkdir -p release-assets
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$unsigned_apk" "$aligned_apk"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$ANDROID_KEYSTORE_PATH" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$final_apk" "$aligned_apk"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 23 "$final_apk" > "$RUNNER_TEMP/apksigner-verify.txt" 2>&1
+          cat "$RUNNER_TEMP/apksigner-verify.txt"
+          grep -F 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner-verify.txt"
+          grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner-verify.txt"
+          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/apksigner-verify.txt"
+          grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_CERTIFICATE_SHA256" "$RUNNER_TEMP/apksigner-verify.txt"
+          "$BUILD_TOOLS/zipalign" -c -v 4 "$final_apk"
+          "$BUILD_TOOLS/aapt" dump badging "$final_apk" > "$RUNNER_TEMP/release-badging.txt"
+          grep -F "package: name='com.mukuyujuniorschool.portal'" "$RUNNER_TEMP/release-badging.txt"
+          grep -F "sdkVersion:'23'" "$RUNNER_TEMP/release-badging.txt"
+          (cd release-assets && sha256sum Mukuyu-Junior-School.apk > SHA256SUMS.txt && sha256sum -c SHA256SUMS.txt)
+      - name: Fetch and verify the previous release for upgrade testing
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_CERTIFICATE_SHA256: da841eeb59fc2c97e032385e32783a16067298164ee2d4ee04c73c438277e362
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          previous_tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName')"
+          test -n "$previous_tag"
+          echo "ANDROID_PREVIOUS_RELEASE_TAG=$previous_tag" >> "$GITHUB_ENV"
+          previous_dir="$RUNNER_TEMP/previous-release"
+          mkdir -p "$previous_dir"
+          gh release download "$previous_tag" --repo "$GITHUB_REPOSITORY" --pattern 'Mukuyu-Junior-School.apk' --pattern 'SHA256SUMS.txt' --dir "$previous_dir"
+          (cd "$previous_dir" && sed 's#release-assets/##' SHA256SUMS.txt | sha256sum -c -)
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs "$previous_dir/Mukuyu-Junior-School.apk" > "$RUNNER_TEMP/previous-apksigner.txt" 2>&1
+          cat "$RUNNER_TEMP/previous-apksigner.txt"
+          grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/previous-apksigner.txt"
+          grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_CERTIFICATE_SHA256" "$RUNNER_TEMP/previous-apksigner.txt"
+          echo "ANDROID_PREVIOUS_RELEASE_APK=$previous_dir/Mukuyu-Junior-School.apk" >> "$GITHUB_ENV"
+      - name: Boot clean Android 6 emulator
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          printf 'no\n' | "$SDK_ROOT/cmdline-tools/latest/bin/avdmanager" create avd --force --name mukuyu-release-api23 --package 'system-images;android-23;default;x86_64'
+          "$SDK_ROOT/emulator/emulator" -avd mukuyu-release-api23 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/android-emulator.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/android-emulator.pid"
+          adb wait-for-device
+          for attempt in $(seq 1 90); do
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = '1' ]; then break; fi
+            sleep 5
+          done
+          if [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" != '1' ]; then cat "$RUNNER_TEMP/android-emulator.log"; exit 1; fi
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = '23'
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+      - name: Test clean install and same-certificate upgrade on Android 6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          package='com.mukuyujuniorschool.portal'
+          apk='release-assets/Mukuyu-Junior-School.apk'
+          adb install "$apk"
+          adb shell pm path "$package" | grep -F 'package:'
+          adb uninstall "$package"
+          adb install "$ANDROID_PREVIOUS_RELEASE_APK"
+          adb install -r "$apk"
+          adb shell pm path "$package" | grep -F 'package:'
+          adb shell dumpsys package "$package" | grep -F "versionName=$ANDROID_VERSION_NAME"
       - name: Assemble installable debug APK
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: ./gradlew --no-daemon --stacktrace assembleDebug
@@ -94,7 +191,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mukuyu-junior-school-android-release-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          path: |
+            release-assets/Mukuyu-Junior-School.apk
+            release-assets/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 30
       - name: Upload debug APK build artifact
@@ -112,14 +211,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p release-assets
-          cp app/build/outputs/apk/release/app-release.apk release-assets/Mukuyu-Junior-School.apk
-          sha256sum release-assets/Mukuyu-Junior-School.apk > release-assets/SHA256SUMS.txt
           tag="android-v${ANDROID_VERSION_NAME}"
           gh release create "$tag" \
             release-assets/Mukuyu-Junior-School.apk \
             release-assets/SHA256SUMS.txt \
+            --draft \
             --repo "$GITHUB_REPOSITORY" \
             --title "MUKUYU JUNIOR SCHOOL Android ${ANDROID_VERSION_NAME}" \
-            --notes "Release-signed Android APK for Android 6.0 and newer. Install Mukuyu-Junior-School.apk on the device. SHA-256 is included as SHA256SUMS.txt. This repository is private, so sign in to GitHub with repository access to download the files." \
-            --latest
+            --notes "Release-signed Android APK verified with APK Signature Schemes v1, v2 and v3. Zipalign, APK integrity, package ID, SHA-256, clean Android 6 installation and same-certificate upgrade were tested before publication. Install Mukuyu-Junior-School.apk on the device. This repository is private, so sign in to GitHub with repository access to download the files."
+          published_dir="$RUNNER_TEMP/published-release"
+          mkdir -p "$published_dir"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'Mukuyu-Junior-School.apk' --pattern 'SHA256SUMS.txt' --dir "$published_dir"
+          (cd "$published_dir" && sha256sum -c SHA256SUMS.txt)
+          cmp --silent release-assets/Mukuyu-Junior-School.apk "$published_dir/Mukuyu-Junior-School.apk"
+          cmp --silent release-assets/SHA256SUMS.txt "$published_dir/SHA256SUMS.txt"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs --min-sdk-version 23 "$published_dir/Mukuyu-Junior-School.apk" > "$RUNNER_TEMP/published-apksigner.txt" 2>&1
+          grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/published-apksigner.txt"
+          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/published-apksigner.txt"
+          "$SDK_ROOT/build-tools/35.0.0/zipalign" -c -v 4 "$published_dir/Mukuyu-Junior-School.apk"
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest

@@ -2,11 +2,6 @@ plugins {
     id 'com.android.application'
 }
 
-def releaseKeystorePath = System.getenv('ANDROID_KEYSTORE_PATH')
-def releaseKeyAlias = System.getenv('ANDROID_KEY_ALIAS')
-def releaseKeystorePassword = System.getenv('ANDROID_KEYSTORE_PASSWORD')
-def releaseKeyPassword = System.getenv('ANDROID_KEY_PASSWORD')
-
 def configuredVersionCode = System.getenv('ANDROID_VERSION_CODE') ?: '1'
 def configuredVersionName = System.getenv('ANDROID_VERSION_NAME') ?: '1.0.0'
 
@@ -27,24 +22,11 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
-    signingConfigs {
-        release {
-            if (releaseKeystorePath) {
-                storeFile file(releaseKeystorePath)
-                storePassword releaseKeystorePassword
-                keyAlias releaseKeyAlias
-                keyPassword releaseKeyPassword
-            }
-        }
-    }
-
     buildTypes {
         release {
+            // GitHub Actions zipaligns and signs this release APK with apksigner.
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            if (releaseKeystorePath) {
-                signingConfig signingConfigs.release
-            }
         }
     }
 }
