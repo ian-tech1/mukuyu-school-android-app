@@ -68,7 +68,7 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
     private static final String PORTAL_HOST = "mukuyujs.vercel.app";
-    private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest";
+    private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyujs/releases";
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
     private static final int REQUEST_STORAGE_PERMISSION = 4103;
@@ -661,7 +661,7 @@ public class MainActivity extends Activity {
     private void openUpdatePage() {
         new AlertDialog.Builder(this)
             .setTitle("Check for Android app updates")
-            .setMessage("The Android release repository is private, so this app cannot automatically read the latest version. Open the official Releases page and sign in to GitHub with repository access to check for and download Mukuyu-Junior-School.apk. Android will ask you to confirm installation; the app will not install updates silently.")
+            .setMessage("Open the public mukuyujs Releases page, then select the newest Android release to download Mukuyu-Junior-School.apk. Android will ask you to confirm installation; the app will not install updates silently.")
             .setNegativeButton("Later", (dialog, which) -> dialog.dismiss())
             .setPositiveButton("Open Releases", (dialog, which) -> {
                 try {
