@@ -17,6 +17,10 @@
             android:exported="false"
             android:screenOrientation="unspecified" />
         <activity
+            android:name=".OfflineDataActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified" />
+        <activity
             android:name=".MainActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />

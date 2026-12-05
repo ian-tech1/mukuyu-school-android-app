@@ -3,6 +3,7 @@ package com.mukuyujuniorschool.portal;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.ProgressDialog;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -39,6 +40,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.net.http.SslError;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.LinearLayout;
@@ -47,8 +49,21 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.util.Base64;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.Locale;
+import java.util.TimeZone;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
@@ -74,6 +89,10 @@ public class MainActivity extends Activity {
     private TextView connectionStatus;
     private ProgressBar loadingProgress;
     private Button displayModeButton;
+    private OfflineCacheStore offlineCacheStore;
+    private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
+    private boolean syncInProgress;
+    private ProgressDialog syncProgressDialog;
     private ValueCallback<Uri[]> filePathCallback;
     private byte[] pendingBlobBytes;
     private String pendingBlobMime;
@@ -104,6 +123,7 @@ public class MainActivity extends Activity {
         connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
         displayModeButton = findViewById(R.id.display_mode_button);
+        offlineCacheStore = new OfflineCacheStore(this);
         desktopMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_DESKTOP, false);
 
         configureSystemBars();
@@ -117,6 +137,8 @@ public class MainActivity extends Activity {
         findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
         findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
         findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
+        findViewById(R.id.offline_button).setOnClickListener(v -> openOfflineData());
+        findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
 
         if (savedInstanceState != null) {
@@ -630,6 +652,153 @@ public class MainActivity extends Activity {
             .show();
     }
 
+    private void openOfflineData() {
+        startActivity(new Intent(this, OfflineDataActivity.class));
+    }
+
+    private void beginOfflineSync() {
+        if (syncInProgress) return;
+        if (!isNetworkAvailable()) {
+            Toast.makeText(this, "Connect to the internet to refresh the offline snapshot. Previously saved records remain available offline.", Toast.LENGTH_LONG).show();
+            openOfflineData();
+            return;
+        }
+        String token;
+        try {
+            token = offlineCacheStore.getToken();
+        } catch (Exception exception) {
+            Toast.makeText(this, "Secure phone storage could not be opened. Clear the offline cache and pair this phone again.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (token == null || token.isEmpty()) promptForPairingCode();
+        else performOfflineSync(null);
+    }
+
+    private void promptForPairingCode() {
+        EditText codeInput = new EditText(this);
+        codeInput.setSingleLine(true);
+        codeInput.setHint("24-character one-use code");
+        codeInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        codeInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.AllCaps(), new android.text.InputFilter.LengthFilter(24)});
+        codeInput.setPadding(dp(16), dp(8), dp(16), dp(8));
+        new AlertDialog.Builder(this)
+            .setTitle("Pair this phone")
+            .setMessage("While online, ask the school Super Admin to create a one-use code in Settings → Device synchronization. The code expires after 10 minutes and can pair only one device; each approved phone or laptop needs its own code.")
+            .setView(codeInput)
+            .setNegativeButton("Cancel", (dialog, which) -> dialog.dismiss())
+            .setPositiveButton("Pair and sync", (dialog, which) -> {
+                String code = codeInput.getText().toString().trim().replaceAll("[^A-Fa-f0-9]", "").toUpperCase(Locale.ROOT);
+                if (!code.matches("[A-F0-9]{24}")) {
+                    Toast.makeText(this, "Enter the complete 24-character pairing code.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                performOfflineSync(code);
+            })
+            .show();
+    }
+
+    private void performOfflineSync(String pairingCode) {
+        if (syncInProgress) return;
+        syncInProgress = true;
+        syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Downloading the approved offline records securely…", true, false);
+        syncExecutor.execute(() -> {
+            String errorMessage = null;
+            int learnerCount = 0;
+            try {
+                String token = offlineCacheStore.getToken();
+                if ((token == null || token.isEmpty()) && pairingCode != null) {
+                    JSONObject pairRequest = new JSONObject();
+                    pairRequest.put("code", pairingCode);
+                    pairRequest.put("deviceName", "Mukuyu Android phone");
+                    JSONObject pairResponse = postSyncJson("/api/offline-sync/pair", pairRequest, null);
+                    token = pairResponse.optString("token", "");
+                    if (token.length() < 40) throw new java.io.IOException("The school server did not return a valid phone pairing token.");
+                    offlineCacheStore.saveToken(token);
+                }
+                if (token == null || token.isEmpty()) throw new java.io.IOException("Pair this phone with a Super Admin one-use code before syncing.");
+                JSONObject syncRequest = new JSONObject();
+                syncRequest.put("changes", new JSONArray());
+                JSONObject syncResponse = postSyncJson("/api/offline-sync", syncRequest, token);
+                JSONObject snapshot = syncResponse.optJSONObject("snapshot");
+                if (snapshot == null) throw new java.io.IOException("The school server returned no offline data snapshot.");
+                String[] expectedGroups = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
+                for (String group : expectedGroups) {
+                    if (snapshot.optJSONArray(group) == null) throw new java.io.IOException("The school server returned an incomplete offline snapshot. Please retry.");
+                }
+                SimpleDateFormat timestampFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+                timestampFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
+                String timestamp = timestampFormat.format(new Date());
+                offlineCacheStore.saveSnapshot(snapshot.toString(), timestamp);
+                learnerCount = snapshot.optJSONArray("learners").length();
+            } catch (Exception exception) {
+                errorMessage = exception.getMessage() == null ? "Synchronization failed. Check the connection and retry." : exception.getMessage();
+            } finally {
+                if (isFinishing() || isDestroyed()) offlineCacheStore.close();
+            }
+            final String finalError = errorMessage;
+            final int finalLearnerCount = learnerCount;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                syncInProgress = false;
+                if (syncProgressDialog != null) {
+                    syncProgressDialog.dismiss();
+                    syncProgressDialog = null;
+                }
+                if (finalError == null) {
+                    Toast.makeText(this, "Offline snapshot updated: " + finalLearnerCount + " learners. The Windows app can pull the same supported records using Refresh from school.", Toast.LENGTH_LONG).show();
+                    refreshConnectionStatus();
+                } else {
+                    Toast.makeText(this, finalError, Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private JSONObject postSyncJson(String path, JSONObject payload, String token) throws Exception {
+        HttpURLConnection connection = null;
+        try {
+            URL url = new URL(PORTAL_URL + path.substring(1));
+            connection = (HttpURLConnection) url.openConnection();
+            connection.setRequestMethod("POST");
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(15_000);
+            connection.setReadTimeout(75_000);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            connection.setRequestProperty("Cache-Control", "no-store");
+            if (token != null) connection.setRequestProperty("Authorization", "Bearer " + token);
+            byte[] request = payload.toString().getBytes(StandardCharsets.UTF_8);
+            connection.setFixedLengthStreamingMode(request.length);
+            try (OutputStream output = connection.getOutputStream()) { output.write(request); }
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 200 && status < 300 ? connection.getInputStream() : connection.getErrorStream();
+            String responseText = readBoundedResponse(stream, 8 * 1024 * 1024);
+            JSONObject response = new JSONObject(responseText);
+            if (status < 200 || status >= 300) {
+                throw new java.io.IOException(response.optString("error", "School sync failed (HTTP " + status + ")."));
+            }
+            return response;
+        } finally {
+            if (connection != null) connection.disconnect();
+        }
+    }
+
+    private String readBoundedResponse(InputStream input, int maxBytes) throws java.io.IOException {
+        if (input == null) throw new java.io.IOException("The school server returned an empty response.");
+        try (InputStream stream = input; ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = stream.read(buffer)) != -1) {
+                total += read;
+                if (total > maxBytes) throw new java.io.IOException("The offline snapshot exceeds the phone safety limit. Reduce the synced data set and retry.");
+                output.write(buffer, 0, read);
+            }
+            return new String(output.toByteArray(), StandardCharsets.UTF_8);
+        }
+    }
+
     private void showOfflineError(String message) {
         loadingProgress.setVisibility(View.GONE);
         loadingOverlay.setVisibility(View.GONE);
@@ -759,6 +928,11 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        syncExecutor.shutdownNow();
+        if (syncProgressDialog != null) {
+            syncProgressDialog.dismiss();
+            syncProgressDialog = null;
+        }
         closeLoginPopup();
         if (downloadReceiver != null) {
             try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) { }
@@ -773,6 +947,7 @@ public class MainActivity extends Activity {
             portalWebView.setWebViewClient(null);
             portalWebView.destroy();
         }
+        if (!syncInProgress && offlineCacheStore != null) offlineCacheStore.close();
         super.onDestroy();
     }
 }

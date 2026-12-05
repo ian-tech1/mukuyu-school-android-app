@@ -201,7 +201,8 @@
             android:backgroundTint="@color/school_navy_light"
             android:text="‹  Back"
             android:textAllCaps="false"
-            android:textColor="@color/school_white" />
+            android:textColor="@color/school_white"
+            android:textSize="10sp" />
 
         <Button
             android:id="@+id/home_button"
@@ -214,7 +215,8 @@
             android:backgroundTint="@color/school_navy_light"
             android:text="Home"
             android:textAllCaps="false"
-            android:textColor="@color/school_white" />
+            android:textColor="@color/school_white"
+            android:textSize="10sp" />
 
         <Button
             android:id="@+id/reload_button"
@@ -226,7 +228,34 @@
             android:backgroundTint="@color/school_navy_light"
             android:text="Refresh"
             android:textAllCaps="false"
-            android:textColor="@color/school_white" />
+            android:textColor="@color/school_white"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/offline_button"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:text="Offline"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/sync_button"
+            android:layout_width="0dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:text="Sync"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="10sp" />
 
         <Button
             android:id="@+id/updates_button"
@@ -239,6 +268,6 @@
             android:text="Updates"
             android:textAllCaps="false"
             android:textColor="@color/school_white"
-            android:textSize="12sp" />
+            android:textSize="10sp" />
     </LinearLayout>
 </LinearLayout>
