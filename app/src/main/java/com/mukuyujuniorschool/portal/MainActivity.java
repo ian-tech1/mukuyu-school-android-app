@@ -213,7 +213,7 @@ public class MainActivity extends Activity {
         popupHeader.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1f));
         Button close = new Button(this);
         close.setText("Close");
-        close.setTextAllCaps(false);
+        close.setAllCaps(false);
         popupHeader.addView(close, new LinearLayout.LayoutParams(dp(76), dp(44)));
         popupColumn.addView(popupHeader);
         popupWebView = new WebView(this);
