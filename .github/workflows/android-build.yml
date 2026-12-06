@@ -198,6 +198,17 @@ jobs:
           "$ADB" shell settings put global window_animation_scale 0
           "$ADB" shell settings put global transition_animation_scale 0
           "$ADB" shell settings put global animator_duration_scale 0
+      - name: Test encrypted offline backup on Android 6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
+          ADB="$SDK_ROOT/platform-tools/adb"
+          ./gradlew --no-daemon --stacktrace connectedDebugAndroidTest
+          # Remove the debug-signed test target so the following release install remains a clean install.
+          "$ADB" uninstall com.mukuyujuniorschool.portal || true
+          "$ADB" uninstall com.mukuyujuniorschool.portal.test || true
       - name: Test clean install and same-certificate upgrade on Android 6
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash

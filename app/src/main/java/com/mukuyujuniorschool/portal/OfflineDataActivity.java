@@ -2,9 +2,15 @@ package com.mukuyujuniorschool.portal;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ProgressDialog;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.text.InputType;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.Toast;
 import android.widget.TextView;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -16,13 +22,22 @@ import java.text.DateFormat;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Read-only view of the most recently synchronized, encrypted school-data snapshot. */
 public final class OfflineDataActivity extends Activity {
     private static final long SNAPSHOT_STALE_AFTER_MS = 30L * 60L * 1000L;
+    private static final int REQUEST_CREATE_BACKUP = 4104;
+    private static final int REQUEST_OPEN_BACKUP = 4105;
     private OfflineCacheStore store;
     private TextView savedAtView;
     private TextView countsView;
@@ -33,6 +48,8 @@ public final class OfflineDataActivity extends Activity {
     private TextView notesPreview;
     private EditText searchInput;
     private JSONObject cachedSnapshot;
+    private ExecutorService backupExecutor;
+    private ProgressDialog backupProgress;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -47,8 +64,11 @@ public final class OfflineDataActivity extends Activity {
         notesPreview = findViewById(R.id.offline_notes_preview);
         searchInput = findViewById(R.id.offline_search);
         store = new OfflineCacheStore(this);
+        backupExecutor = Executors.newSingleThreadExecutor();
         findViewById(R.id.offline_close_button).setOnClickListener(view -> finish());
         findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
+        findViewById(R.id.offline_backup_button).setOnClickListener(view -> createBackupDocument());
+        findViewById(R.id.offline_restore_button).setOnClickListener(view -> openBackupPicker());
         Button clear = findViewById(R.id.offline_clear_button);
         clear.setOnClickListener(view -> confirmClear());
         searchInput.addTextChangedListener(new TextWatcher() {
@@ -396,9 +416,233 @@ public final class OfflineDataActivity extends Activity {
             .show();
     }
 
+    private void promptExportPassphrase(Uri destination) {
+        if (cachedSnapshot == null) {
+            Toast.makeText(this, "There is no valid offline snapshot to back up.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int padding = (int) (20 * getResources().getDisplayMetrics().density);
+        form.setPadding(padding, padding, padding, 0);
+        EditText first = passwordField("Create a backup passphrase (12+ characters)");
+        EditText confirm = passwordField("Confirm the passphrase");
+        form.addView(first);
+        form.addView(confirm);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Protect offline backup")
+            .setMessage("The backup is encrypted and can be restored on another phone. Keep this passphrase safe; it cannot be recovered. The pairing token is not included.")
+            .setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue", null)
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String firstValue = first.getText().toString();
+            String confirmValue = confirm.getText().toString();
+            if (firstValue.length() < PortableSnapshotBackup.MIN_PASSPHRASE_CHARS || firstValue.length() > 256) {
+                first.setError("Use 12 to 256 characters.");
+                return;
+            }
+            if (!firstValue.equals(confirmValue)) {
+                confirm.setError("Passphrases do not match.");
+                return;
+            }
+            char[] passphrase = firstValue.toCharArray();
+            first.setText("");
+            confirm.setText("");
+            dialog.dismiss();
+            writeBackup(destination, passphrase);
+        }));
+        dialog.show();
+    }
+
+    private EditText passwordField(String hint) {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setHint(hint);
+        return input;
+    }
+
+    private void createBackupDocument() {
+        if (cachedSnapshot == null) {
+            Toast.makeText(this, "There is no valid offline snapshot to back up.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, "Mukuyu-Junior-School-offline-backup.mksbackup");
+        try {
+            startActivityForResult(intent, REQUEST_CREATE_BACKUP);
+        } catch (Exception exception) {
+            Toast.makeText(this, "No compatible file picker is available.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void openBackupPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        try {
+            startActivityForResult(intent, REQUEST_OPEN_BACKUP);
+        } catch (Exception exception) {
+            Toast.makeText(this, "No compatible file picker is available.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_CREATE_BACKUP) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) promptExportPassphrase(data.getData());
+        } else if (requestCode == REQUEST_OPEN_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            promptRestorePassphrase(data.getData());
+        }
+    }
+
+    private void writeBackup(Uri destination, char[] passphrase) {
+        showBackupProgress("Creating backup", "Encrypting the offline snapshot…");
+        backupExecutor.execute(() -> {
+            String error = null;
+            byte[] bytes = null;
+            try {
+                String raw = store.getSnapshot();
+                String savedAt = store.getSavedAt();
+                if (raw == null || raw.trim().isEmpty()) throw new IOException("No offline snapshot is stored on this phone.");
+                bytes = PortableSnapshotBackup.create(raw, savedAt, passphrase);
+                OutputStream output = getContentResolver().openOutputStream(destination, "w");
+                if (output == null) throw new IOException("The selected destination could not be opened.");
+                try (OutputStream stream = output) {
+                    stream.write(bytes);
+                    stream.flush();
+                }
+            } catch (Exception exception) {
+                error = exception.getMessage() == null ? "The encrypted backup could not be created." : exception.getMessage();
+            } finally {
+                if (bytes != null) Arrays.fill(bytes, (byte) 0);
+                Arrays.fill(passphrase, '\0');
+            }
+            final String result = error;
+            runOnUiThread(() -> {
+                dismissBackupProgress();
+                if (isFinishing() || isDestroyed()) return;
+                Toast.makeText(this, result == null ? "Encrypted offline backup saved." : result, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void promptRestorePassphrase(Uri source) {
+        EditText input = passwordField("Backup passphrase");
+        int padding = (int) (20 * getResources().getDisplayMetrics().density);
+        input.setPadding(padding, padding, padding, padding);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Unlock backup")
+            .setMessage("The backup is validated before use. The existing phone snapshot stays unchanged unless you confirm replacement.")
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Unlock", null)
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String value = input.getText().toString();
+            if (value.length() < PortableSnapshotBackup.MIN_PASSPHRASE_CHARS || value.length() > 256) {
+                input.setError("Use the 12+ character passphrase used when creating the backup.");
+                return;
+            }
+            char[] passphrase = value.toCharArray();
+            input.setText("");
+            dialog.dismiss();
+            readAndValidateBackup(source, passphrase);
+        }));
+        dialog.show();
+    }
+
+    private void readAndValidateBackup(Uri source, char[] passphrase) {
+        showBackupProgress("Checking backup", "Authenticating and validating the saved data…");
+        backupExecutor.execute(() -> {
+            PortableSnapshotBackup.RestoredSnapshot restored = null;
+            String error = null;
+            try (InputStream input = getContentResolver().openInputStream(source)) {
+                if (input == null) throw new IOException("The selected backup file could not be opened.");
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int total = 0;
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    total += count;
+                    if (total > PortableSnapshotBackup.MAX_BACKUP_BYTES) throw new IOException("The selected backup is larger than the supported safety limit.");
+                    output.write(buffer, 0, count);
+                }
+                restored = PortableSnapshotBackup.restore(output.toByteArray(), passphrase);
+            } catch (Exception exception) {
+                error = exception.getMessage() == null ? "The backup could not be opened or validated." : exception.getMessage();
+            } finally {
+                Arrays.fill(passphrase, '\0');
+            }
+            final PortableSnapshotBackup.RestoredSnapshot candidate = restored;
+            final String result = error;
+            runOnUiThread(() -> {
+                dismissBackupProgress();
+                if (isFinishing() || isDestroyed()) return;
+                if (candidate == null) {
+                    Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                new AlertDialog.Builder(this)
+                    .setTitle("Replace this phone's offline snapshot?")
+                    .setMessage("The encrypted backup was authenticated and its records passed validation. Replace only the saved offline snapshot from "
+                        + formatTimestamp(candidate.savedAt) + "? The current pairing token and any school website records will not be changed.")
+                    .setNegativeButton("Keep current snapshot", null)
+                    .setPositiveButton("Restore snapshot", (unused, which) -> saveRestoredSnapshot(candidate))
+                    .show();
+            });
+        });
+    }
+
+    private void saveRestoredSnapshot(PortableSnapshotBackup.RestoredSnapshot restored) {
+        showBackupProgress("Restoring backup", "Re-encrypting the validated snapshot for this phone…");
+        backupExecutor.execute(() -> {
+            String error = null;
+            try {
+                store.saveSnapshot(restored.snapshotJson, restored.savedAt);
+            } catch (Exception exception) {
+                error = exception.getMessage() == null ? "The restored snapshot could not be saved." : exception.getMessage();
+            }
+            final String result = error;
+            runOnUiThread(() -> {
+                dismissBackupProgress();
+                if (isFinishing() || isDestroyed()) return;
+                if (result == null) {
+                    renderSnapshot();
+                    Toast.makeText(this, "Offline snapshot restored. Sync online to refresh it; no pairing credential was restored.", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, result, Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private void showBackupProgress(String title, String message) {
+        dismissBackupProgress();
+        backupProgress = ProgressDialog.show(this, title, message, true, false);
+    }
+
+    private void dismissBackupProgress() {
+        if (backupProgress != null) {
+            if (backupProgress.isShowing()) backupProgress.dismiss();
+            backupProgress = null;
+        }
+    }
+
     @Override
     protected void onDestroy() {
-        if (store != null) store.close();
+        dismissBackupProgress();
+        if (backupExecutor != null) {
+            if (store != null) backupExecutor.execute(() -> store.close());
+            backupExecutor.shutdown();
+        } else if (store != null) {
+            store.close();
+        }
         super.onDestroy();
     }
 }

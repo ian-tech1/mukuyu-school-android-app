@@ -68,7 +68,6 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
-    private static final String PORTAL_HOST = "mukuyujs.vercel.app";
     private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyujs/releases";
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
@@ -252,7 +251,7 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                if (!mainWindow || popupWebView != null) return false;
+                if (!mainWindow || popupWebView != null || !isUserGesture) return false;
                 WebView popup = createLoginPopup();
                 WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
                 transport.setWebView(popup);
@@ -325,7 +324,8 @@ public class MainActivity extends Activity {
 
         private boolean routeNavigation(WebView view, Uri uri) {
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if ("https".equals(scheme) && PORTAL_HOST.equalsIgnoreCase(uri.getHost())) return false;
+            if (isTrustedUrl(uri.toString())
+                    || (view == popupWebView && PortalOriginPolicy.isTrustedPopupAuthUrl(uri.toString()))) return false;
             if ("mailto".equals(scheme) || "tel".equals(scheme) || "sms".equals(scheme)) {
                 openExternal(uri);
                 return true;
@@ -334,7 +334,6 @@ public class MainActivity extends Activity {
                 Toast.makeText(MainActivity.this, "An insecure HTTP link was blocked. Only HTTPS links are allowed.", Toast.LENGTH_LONG).show();
                 return true;
             }
-            if ("https".equals(scheme) && view == popupWebView) return false;
             if ("https".equals(scheme)) {
                 openExternal(uri);
                 return true;
@@ -387,16 +386,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isTrustedUrl(String value) {
-        try {
-            Uri uri = Uri.parse(value);
-            int port = uri.getPort();
-            return "https".equalsIgnoreCase(uri.getScheme())
-                && PORTAL_HOST.equalsIgnoreCase(uri.getHost())
-                && (port == -1 || port == 443)
-                && uri.getUserInfo() == null;
-        } catch (Exception ignored) {
-            return false;
-        }
+        return PortalOriginPolicy.isTrustedPortalUrl(value);
     }
 
     private void openExternal(Uri uri) {
