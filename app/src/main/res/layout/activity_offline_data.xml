@@ -52,6 +52,17 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/offline_database_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:background="#E8F0F8"
+                android:padding="10dp"
+                android:text="Initializing local Room/SQLite database…"
+                android:textColor="@color/text_dark"
+                android:textSize="12sp" />
+
+            <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"

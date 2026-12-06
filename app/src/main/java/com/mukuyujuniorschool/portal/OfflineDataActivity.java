@@ -45,6 +45,7 @@ public final class OfflineDataActivity extends Activity {
     private static final int REQUEST_CREATE_BACKUP = 4104;
     private static final int REQUEST_OPEN_BACKUP = 4105;
     private OfflineCacheStore store;
+    private TextView databaseStatusView;
     private TextView savedAtView;
     private TextView countsView;
     private TextView setupPreview;
@@ -61,6 +62,7 @@ public final class OfflineDataActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_offline_data);
+        databaseStatusView = findViewById(R.id.offline_database_status);
         savedAtView = findViewById(R.id.offline_saved_at);
         countsView = findViewById(R.id.offline_counts);
         setupPreview = findViewById(R.id.offline_setup_preview);
@@ -69,7 +71,13 @@ public final class OfflineDataActivity extends Activity {
         attendancePreview = findViewById(R.id.offline_attendance_preview);
         notesPreview = findViewById(R.id.offline_notes_preview);
         searchInput = findViewById(R.id.offline_search);
-        store = new OfflineCacheStore(this);
+        try {
+            store = new OfflineCacheStore(this);
+            databaseStatusView.setText(store.getDatabaseStatus());
+        } catch (Exception exception) {
+            store = null;
+            databaseStatusView.setText("Local Room/SQLite database unavailable. Existing local data was not erased; offline records cannot be opened.");
+        }
         backupExecutor = Executors.newSingleThreadExecutor();
         findViewById(R.id.offline_close_button).setOnClickListener(view -> finish());
         findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
@@ -88,6 +96,18 @@ public final class OfflineDataActivity extends Activity {
     }
 
     private void renderSnapshot() {
+        if (store == null) {
+            cachedSnapshot = null;
+            searchInput.setEnabled(false);
+            savedAtView.setText("Offline records could not be opened.");
+            countsView.setText("No local database changes were made. If the problem persists, contact the school administrator before clearing or reinstalling the app.");
+            setupPreview.setText("Cached academic setup unavailable.");
+            learnerPreview.setText("Cached learner data unavailable.");
+            marksPreview.setText("Cached marks unavailable.");
+            attendancePreview.setText("Cached attendance unavailable.");
+            notesPreview.setText("Cached term notes unavailable.");
+            return;
+        }
         try {
             String raw = store.getSnapshot();
             if (raw == null || raw.trim().isEmpty()) {
@@ -121,7 +141,7 @@ public final class OfflineDataActivity extends Activity {
             cachedSnapshot = null;
             searchInput.setEnabled(false);
             savedAtView.setText("The saved offline snapshot could not be opened securely.");
-            countsView.setText("Try syncing again while online. If the issue continues, clear the damaged local cache and pair the phone again.");
+            countsView.setText("Try syncing again while online. The saved data was not automatically cleared; contact the school administrator before deleting or reinstalling the app.");
             setupPreview.setText("Cached academic setup unavailable. Sync again while online.");
             learnerPreview.setText("Cached learner data unavailable.");
             marksPreview.setText("Cached marks unavailable.");

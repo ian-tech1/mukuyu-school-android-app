@@ -91,6 +91,7 @@ public class MainActivity extends Activity {
     private ProgressBar loadingProgress;
     private TextView displayModeButton;
     private OfflineCacheStore offlineCacheStore;
+    private String offlineDatabaseError;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private boolean syncInProgress;
     private ProgressDialog syncProgressDialog;
@@ -139,7 +140,13 @@ public class MainActivity extends Activity {
         loadingProgress = findViewById(R.id.loading_progress);
         displayModeButton = findViewById(R.id.display_mode_button);
         desktopMode = getPreferences(Context.MODE_PRIVATE).getBoolean("desktop_mode", true);
-        offlineCacheStore = new OfflineCacheStore(this);
+        offlineDatabaseError = getIntent() == null ? null : getIntent().getStringExtra("offline_database_error");
+        try {
+            offlineCacheStore = new OfflineCacheStore(this);
+            offlineDatabaseError = null;
+        } catch (Exception exception) {
+            offlineDatabaseError = "The local database could not be opened. Existing local data was not erased.";
+        }
 
         configureSystemBars();
         configureWebView(portalWebView, true);
@@ -732,6 +739,12 @@ public class MainActivity extends Activity {
 
     private void beginOfflineSync() {
         if (syncInProgress) return;
+        if (offlineCacheStore == null) {
+            Toast.makeText(this, offlineDatabaseError == null
+                ? "The local offline database is unavailable. No local records were deleted."
+                : offlineDatabaseError, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!isNetworkAvailable()) {
             Toast.makeText(this, "Connect to the internet to refresh the offline snapshot. Previously saved records remain available offline.", Toast.LENGTH_LONG).show();
             openOfflineData();
@@ -741,7 +754,7 @@ public class MainActivity extends Activity {
         try {
             token = offlineCacheStore.getToken();
         } catch (Exception exception) {
-            Toast.makeText(this, "Secure phone storage could not be opened. Clear the offline cache and pair this phone again.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Secure phone storage could not be opened. No local records were deleted; contact the school administrator before clearing or reinstalling the app.", Toast.LENGTH_LONG).show();
             return;
         }
         if (token == null || token.isEmpty()) promptForPairingCode(null);
@@ -778,6 +791,12 @@ public class MainActivity extends Activity {
 
     private void performOfflineSync(String pairingCode, boolean backgroundRefresh) {
         if (syncInProgress) return;
+        if (offlineCacheStore == null) {
+            if (!backgroundRefresh) Toast.makeText(this, offlineDatabaseError == null
+                ? "The local offline database is unavailable. No local records were deleted."
+                : offlineDatabaseError, Toast.LENGTH_LONG).show();
+            return;
+        }
         syncInProgress = true;
         if (!backgroundRefresh) {
             syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Downloading the approved offline records securely…", true, false);
@@ -974,7 +993,7 @@ public class MainActivity extends Activity {
     }
 
     private void maybeAutoRefreshSnapshot() {
-        if (syncInProgress || !isNetworkAvailable()) return;
+        if (offlineCacheStore == null || syncInProgress || !isNetworkAvailable()) return;
         long now = System.currentTimeMillis();
         if (now - lastAutoSnapshotCheckAt < AUTO_REFRESH_CHECK_COOLDOWN_MS) return;
         lastAutoSnapshotCheckAt = now;

@@ -1,87 +1,99 @@
 package com.mukuyujuniorschool.portal;
 
-import android.content.ContentValues;
 import android.content.Context;
-import android.database.Cursor;
-import android.database.sqlite.SQLiteDatabase;
-import android.database.sqlite.SQLiteOpenHelper;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import androidx.room.Room;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.util.Arrays;
-
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** Encrypted app-private cache for the paired sync token and last downloaded school snapshot. */
-public final class OfflineCacheStore extends SQLiteOpenHelper {
+/** Room-backed, app-private cache for the encrypted pairing token and school snapshot. */
+public final class OfflineCacheStore {
     private static final String DB_NAME = "mukuyu_offline_cache.db";
-    private static final int DB_VERSION = 1;
     private static final String KEY_ALIAS = "mukuyu.offline.cache.v1";
-    private static final String TABLE = "offline_state";
     private static final int IV_BYTES = 12;
+    private static volatile OfflineRoomDatabase databaseInstance;
+
+    private final OfflineCacheDao dao;
 
     public OfflineCacheStore(Context context) {
-        super(context, DB_NAME, null, DB_VERSION);
-        setWriteAheadLoggingEnabled(false);
+        dao = getDatabase(context.getApplicationContext()).cacheDao();
     }
 
-    @Override
-    public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE offline_state (id INTEGER PRIMARY KEY CHECK (id = 1), token_cipher BLOB, snapshot_cipher BLOB, saved_at TEXT)");
-    }
-
-    @Override
-    public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Keep existing encrypted user data across upgrades. Add future columns with ALTER TABLE migrations.
+    private static OfflineRoomDatabase getDatabase(Context context) {
+        OfflineRoomDatabase database = databaseInstance;
+        if (database != null && database.isOpen()) return database;
+        synchronized (OfflineCacheStore.class) {
+            database = databaseInstance;
+            if (database != null && database.isOpen()) return database;
+            OfflineRoomDatabase candidate = Room.databaseBuilder(
+                    context,
+                    OfflineRoomDatabase.class,
+                    DB_NAME)
+                .addMigrations(OfflineRoomDatabase.MIGRATION_1_2)
+                .addCallback(OfflineRoomDatabase.INITIALIZATION_CALLBACK)
+                // Retains the existing synchronous cache facade; legacy callers already
+                // read this small encrypted state from the UI thread. Large work stays on executors.
+                .allowMainThreadQueries()
+                .build();
+            try {
+                // Opening here creates the database/tables on first app launch and runs migrations
+                // before any offline record feature is offered.
+                candidate.getOpenHelper().getWritableDatabase();
+                databaseInstance = candidate;
+                return candidate;
+            } catch (RuntimeException exception) {
+                candidate.close();
+                throw exception;
+            }
+        }
     }
 
     public synchronized void saveToken(String token) throws GeneralSecurityException {
-        ContentValues values = new ContentValues();
-        values.put("token_cipher", encrypt(token));
-        writeState(values);
+        byte[] encrypted = encrypt(token);
+        dao.saveTokenCipher(encrypted);
     }
 
     public synchronized String getToken() throws GeneralSecurityException {
-        byte[] encrypted = readBlob("token_cipher");
-        return encrypted == null ? null : decrypt(encrypted);
+        OfflineStateEntity state = dao.getState();
+        return state == null || state.tokenCipher == null ? null : decrypt(state.tokenCipher);
     }
 
     /** Remove only the server pairing token; preserve the last downloaded snapshot and timestamp. */
     public synchronized void clearToken() {
-        ContentValues values = new ContentValues();
-        values.putNull("token_cipher");
-        writeState(values);
+        dao.updateToken(null);
     }
 
     public synchronized void saveSnapshot(String json, String savedAt) throws GeneralSecurityException {
-        ContentValues values = new ContentValues();
-        values.put("snapshot_cipher", encrypt(json));
-        values.put("saved_at", savedAt);
-        writeState(values);
+        byte[] encrypted = encrypt(json);
+        dao.saveSnapshotCipher(encrypted, savedAt);
     }
 
     public synchronized String getSnapshot() throws GeneralSecurityException {
-        byte[] encrypted = readBlob("snapshot_cipher");
-        return encrypted == null ? null : decrypt(encrypted);
+        OfflineStateEntity state = dao.getState();
+        return state == null || state.snapshotCipher == null ? null : decrypt(state.snapshotCipher);
     }
 
     public synchronized String getSavedAt() {
-        Cursor cursor = null;
-        try {
-            cursor = getReadableDatabase().query(TABLE, new String[]{"saved_at"}, "id = 1", null, null, null, null);
-            return cursor.moveToFirst() && !cursor.isNull(0) ? cursor.getString(0) : null;
-        } finally {
-            if (cursor != null) cursor.close();
-        }
+        OfflineStateEntity state = dao.getState();
+        return state == null ? null : state.savedAt;
+    }
+
+    public synchronized String getDatabaseStatus() {
+        String initializedAt = dao.getInitializedAt();
+        return initializedAt == null
+            ? "Local database opened; initialization details are unavailable."
+            : "Local Room/SQLite database ready · initialized " + initializedAt;
     }
 
     public synchronized void forgetAll() throws GeneralSecurityException {
-        getWritableDatabase().delete(TABLE, null, null);
+        dao.clearState();
         try {
             KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
             keyStore.load(null);
@@ -91,23 +103,9 @@ public final class OfflineCacheStore extends SQLiteOpenHelper {
         }
     }
 
-    private void writeState(ContentValues values) {
-        SQLiteDatabase db = getWritableDatabase();
-        if (db.update(TABLE, values, "id = 1", null) == 0) {
-            values.put("id", 1);
-            db.insertOrThrow(TABLE, null, values);
-        }
-    }
-
-    private byte[] readBlob(String column) {
-        Cursor cursor = null;
-        try {
-            cursor = getReadableDatabase().query(TABLE, new String[]{column}, "id = 1", null, null, null, null);
-            if (!cursor.moveToFirst() || cursor.isNull(0)) return null;
-            return cursor.getBlob(0);
-        } finally {
-            if (cursor != null) cursor.close();
-        }
+    /** The Room database is app-process scoped and remains open while activities use the cache. */
+    public void close() {
+        // Room owns the shared database for the life of the app process.
     }
 
     private static byte[] encrypt(String value) throws GeneralSecurityException {
