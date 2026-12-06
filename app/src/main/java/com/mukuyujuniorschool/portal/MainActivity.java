@@ -611,6 +611,38 @@ public class MainActivity extends Activity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void cacheAuthorizedModule(String nonce, String actorId, String moduleKey, String moduleJson) {
+            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
+                || nonce == null || !nonce.equals(workspaceCacheNonce)
+                || actorId == null || moduleKey == null || moduleJson == null
+                || moduleJson.getBytes(StandardCharsets.UTF_8).length > 4 * 1024 * 1024
+                || offlineCacheStore == null || syncExecutor.isShutdown()) return;
+            long cacheGeneration = workspaceCacheNonceGeneration;
+            syncExecutor.execute(() -> {
+                try {
+                    offlineCacheStore.saveAuthorizedModule(actorId, moduleKey, moduleJson, cacheGeneration);
+                } catch (Exception exception) {
+                    android.util.Log.w("MukuyuOffline", "Authorized module cache was rejected or not saved ("
+                        + exception.getClass().getSimpleName() + ").");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getAuthorizedModule(String nonce, String actorId, String moduleKey, long maxAgeMs) {
+            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
+                || nonce == null || !nonce.equals(workspaceCacheNonce)
+                || actorId == null || moduleKey == null || offlineCacheStore == null) return null;
+            try {
+                return offlineCacheStore.getAuthorizedModule(actorId, moduleKey, Math.min(maxAgeMs, 7L * 24L * 60L * 60L * 1000L));
+            } catch (Exception exception) {
+                android.util.Log.w("MukuyuOffline", "Authorized module cache could not be read ("
+                    + exception.getClass().getSimpleName() + ").");
+                return null;
+            }
+        }
     }
 
     private void saveBlobFromPage(String fileName, String mimeType, String base64) {

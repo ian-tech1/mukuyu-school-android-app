@@ -224,6 +224,39 @@
                 android:textColor="@color/text_dark"
                 android:textSize="13sp" />
 
+            <TextView
+                android:id="@+id/offline_newsletters_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@android:color/white"
+                android:padding="12dp"
+                android:text="Cached newsletters"
+                android:textColor="@color/text_dark"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/offline_school_services_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@android:color/white"
+                android:padding="12dp"
+                android:text="Cached School Services"
+                android:textColor="@color/text_dark"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/offline_parent_feedback_preview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@android:color/white"
+                android:padding="12dp"
+                android:text="Cached parent feedback"
+                android:textColor="@color/text_dark"
+                android:textSize="13sp" />
+
             <Button
                 android:id="@+id/offline_clear_button"
                 android:layout_width="match_parent"
