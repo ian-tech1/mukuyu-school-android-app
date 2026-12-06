@@ -7,8 +7,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 import android.database.Cursor;
 
 @Database(
-    entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class},
-    version = 4,
+    entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class, AuthorizedWorkspaceEntity.class},
+    version = 5,
     exportSchema = true
 )
 public abstract class OfflineRoomDatabase extends RoomDatabase {
@@ -68,8 +68,18 @@ public abstract class OfflineRoomDatabase extends RoomDatabase {
         }
     };
 
+    /** Add the normal signed-in portal cache as a separate table; do not rewrite paired data or queued edits. */
+    public static final Migration MIGRATION_4_5 = new Migration(4, 5) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("CREATE TABLE IF NOT EXISTS `authorized_workspace_cache` ("
+                + "`id` INTEGER NOT NULL, `actor_hash` TEXT NOT NULL, `payload_cipher` BLOB NOT NULL, `saved_at` TEXT NOT NULL, "
+                + "PRIMARY KEY(`id`))");
+        }
+    };
+
     public static final Migration[] ALL_MIGRATIONS = {
-        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5
     };
 
     public static final RoomDatabase.Callback INITIALIZATION_CALLBACK = new RoomDatabase.Callback() {

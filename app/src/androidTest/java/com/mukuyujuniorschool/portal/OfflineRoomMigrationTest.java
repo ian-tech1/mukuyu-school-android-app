@@ -33,7 +33,7 @@ public final class OfflineRoomMigrationTest {
             database.getOpenHelper().getWritableDatabase();
             assertNull(database.cacheDao().getState());
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(5, database.getOpenHelper().getReadableDatabase().getVersion());
             assertTrue(OfflineRoomDatabase.integrityCheckOk(database.getOpenHelper().getReadableDatabase()));
             assertEquals(0, database.cacheDao().getOperations().size());
             byte[] encryptedOperation = new byte[]{12, 77, 4, 19, 58, 11};
@@ -83,7 +83,7 @@ public final class OfflineRoomMigrationTest {
             assertArrayEquals(snapshotCipher, state.snapshotCipher);
             assertEquals(savedAt, state.savedAt);
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(5, database.getOpenHelper().getReadableDatabase().getVersion());
             assertEquals(0, database.cacheDao().getOperations().size());
         } finally {
             database.close();
@@ -122,7 +122,7 @@ public final class OfflineRoomMigrationTest {
             assertArrayEquals(tokenCipher, state.tokenCipher);
             assertArrayEquals(snapshotCipher, state.snapshotCipher);
             assertEquals(savedAt, state.savedAt);
-            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(5, database.getOpenHelper().getReadableDatabase().getVersion());
             assertNotNull(database.cacheDao().getInitializedAt());
             assertEquals(0, database.cacheDao().getOperations().size());
         } finally {
@@ -170,7 +170,7 @@ public final class OfflineRoomMigrationTest {
             assertEquals(downloadedAt, state.savedAt);
             assertEquals(9, dao.getOperations().get(0).id);
             assertArrayEquals(queueCipher, dao.getOperations().get(0).payloadCipher);
-            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(5, database.getOpenHelper().getReadableDatabase().getVersion());
             assertNull(dao.getLastSyncAttemptAt());
             assertNull(dao.getLastSuccessfulSyncAt());
             assertNull(dao.getLastSyncStatus());

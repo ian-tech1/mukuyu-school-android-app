@@ -12,6 +12,15 @@ public interface OfflineCacheDao {
     @Query("SELECT * FROM offline_state WHERE id = 1 LIMIT 1")
     OfflineStateEntity getState();
 
+    @Query("SELECT * FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
+    AuthorizedWorkspaceEntity getAuthorizedWorkspace();
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void saveAuthorizedWorkspace(AuthorizedWorkspaceEntity workspace);
+
+    @Query("DELETE FROM authorized_workspace_cache")
+    void clearAuthorizedWorkspace();
+
     @Insert(onConflict = OnConflictStrategy.ABORT)
     void insertState(OfflineStateEntity state);
 
