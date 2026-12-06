@@ -26,6 +26,7 @@ public final class OfflineDataActivity extends Activity {
     private OfflineCacheStore store;
     private TextView savedAtView;
     private TextView countsView;
+    private TextView setupPreview;
     private TextView learnerPreview;
     private TextView marksPreview;
     private TextView attendancePreview;
@@ -39,6 +40,7 @@ public final class OfflineDataActivity extends Activity {
         setContentView(R.layout.activity_offline_data);
         savedAtView = findViewById(R.id.offline_saved_at);
         countsView = findViewById(R.id.offline_counts);
+        setupPreview = findViewById(R.id.offline_setup_preview);
         learnerPreview = findViewById(R.id.offline_learners_preview);
         marksPreview = findViewById(R.id.offline_marks_preview);
         attendancePreview = findViewById(R.id.offline_attendance_preview);
@@ -67,6 +69,7 @@ public final class OfflineDataActivity extends Activity {
                 searchInput.setEnabled(false);
                 savedAtView.setText("No offline snapshot is stored on this phone yet.");
                 countsView.setText("Connect to the internet, pair this phone using a Super Admin one-use code, then tap Sync.");
+                setupPreview.setText("No cached academic setup records.");
                 learnerPreview.setText("No cached learner records.");
                 marksPreview.setText("No cached marks.");
                 attendancePreview.setText("No cached attendance.");
@@ -74,6 +77,7 @@ public final class OfflineDataActivity extends Activity {
                 return;
             }
             JSONObject snapshot = new JSONObject(raw);
+            OfflineSnapshotValidator.validate(snapshot);
             cachedSnapshot = snapshot;
             searchInput.setEnabled(true);
             String savedAt = store.getSavedAt();
@@ -92,6 +96,7 @@ public final class OfflineDataActivity extends Activity {
             searchInput.setEnabled(false);
             savedAtView.setText("The saved offline snapshot could not be opened securely.");
             countsView.setText("Try syncing again while online. If the issue continues, clear the damaged local cache and pair the phone again.");
+            setupPreview.setText("Cached academic setup unavailable. Sync again while online.");
             learnerPreview.setText("Cached learner data unavailable.");
             marksPreview.setText("Cached marks unavailable.");
             attendancePreview.setText("Cached attendance unavailable.");
@@ -101,10 +106,53 @@ public final class OfflineDataActivity extends Activity {
 
     private void renderRecords(JSONObject snapshot, String searchText) {
         String query = searchText == null ? "" : searchText.trim().toLowerCase(Locale.ROOT);
+        renderAcademicSetup(snapshot, query);
         renderLearners(snapshot, query);
         renderMarks(snapshot, query);
         renderAttendance(snapshot, query);
         renderNotes(snapshot, query);
+    }
+
+    private void renderAcademicSetup(JSONObject snapshot, String query) {
+        StringBuilder text = new StringBuilder("Academic setup (read-only)\n");
+        Map<String, String> grades = nameMap(snapshot.optJSONArray("grades"));
+        appendSetupRows(text, "Grades", snapshot.optJSONArray("grades"), query, row ->
+            row.optString("name") + " (level " + row.optString("level") + ") — " + row.optString("reportTitle"));
+        appendSetupRows(text, "Streams", snapshot.optJSONArray("streams"), query, row ->
+            row.optString("name") + " — " + lookupName(grades, row.optString("gradeId")) + " — " + row.optString("classTeacherLabel"));
+        appendSetupRows(text, "Subjects", snapshot.optJSONArray("subjects"), query, row ->
+            row.optString("name") + " (" + row.optString("shortName") + ")");
+        appendSetupRows(text, "Exams", snapshot.optJSONArray("exams"), query, row ->
+            row.optString("name") + " — " + row.optString("code"));
+        appendSetupRows(text, "Academic years", snapshot.optJSONArray("academicYears"), query, row -> row.optString("name"));
+        appendSetupRows(text, "Terms", snapshot.optJSONArray("terms"), query, row -> row.optString("name"));
+        appendSetupRows(text, "Term dates", snapshot.optJSONArray("termDates"), query, row ->
+            row.optString("yearId") + " / " + row.optString("termId") + " — " + row.optString("openingDate") + " to " + row.optString("closingDate") + " — " + row.optString("reportTitle"));
+        appendSetupRows(text, "Grading bands", snapshot.optJSONArray("gradingBands"), query, row ->
+            row.optString("minScore") + "% — " + row.optString("code") + " (" + row.optString("points") + " points): " + row.optString("subjectRemark"));
+        setupPreview.setText(text.toString().trim());
+    }
+
+    private interface SetupFormatter { String format(JSONObject row); }
+
+    private void appendSetupRows(StringBuilder output, String label, JSONArray rows, String query, SetupFormatter formatter) {
+        output.append("\n").append(label).append("\n");
+        int count = 0;
+        boolean hasMore = false;
+        for (int index = 0; rows != null && index < rows.length(); index++) {
+            JSONObject row = rows.optJSONObject(index);
+            if (row == null) continue;
+            String summary = formatter.format(row);
+            StringBuilder searchable = new StringBuilder(summary);
+            java.util.Iterator<String> keys = row.keys();
+            while (keys.hasNext()) searchable.append(' ').append(row.optString(keys.next(), ""));
+            if (!matchesSearch(query, searchable.toString())) continue;
+            if (count == 100) { hasMore = true; break; }
+            output.append("• ").append(summary).append('\n');
+            count++;
+        }
+        if (count == 0) output.append("No matching records.\n");
+        else if (hasMore) output.append("… more saved records; refine the search.\n");
     }
 
     private boolean matchesSearch(String query, String... values) {

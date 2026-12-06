@@ -85,6 +85,8 @@ jobs:
           echo 'Private-key password validated.'
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
+      - name: Run Android unit tests
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest
       - name: Assemble unsigned release APK
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |

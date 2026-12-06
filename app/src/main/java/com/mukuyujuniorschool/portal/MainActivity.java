@@ -801,10 +801,7 @@ public class MainActivity extends Activity {
                 }
                 JSONObject snapshot = syncResponse.optJSONObject("snapshot");
                 if (snapshot == null) throw new java.io.IOException("The school server returned no offline data snapshot.");
-                String[] expectedGroups = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
-                for (String group : expectedGroups) {
-                    if (snapshot.optJSONArray(group) == null) throw new java.io.IOException("The school server returned an incomplete offline snapshot. Please retry.");
-                }
+                OfflineSnapshotValidator.validate(snapshot);
                 SimpleDateFormat timestampFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
                 timestampFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
                 String timestamp = timestampFormat.format(new Date());
