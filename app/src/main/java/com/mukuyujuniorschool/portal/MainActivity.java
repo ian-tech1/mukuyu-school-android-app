@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
     private boolean desktopMode = true;
     private boolean fullscreen;
     private boolean networkCallbackRegistered;
+    private boolean offlineFallbackOpened;
     private long lastPdfDownloadId = -1L;
     private ConnectivityManager.NetworkCallback networkCallback;
     private BroadcastReceiver downloadReceiver;
@@ -164,7 +165,11 @@ public class MainActivity extends Activity {
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
 
-        if (savedInstanceState != null) {
+        if (!isNetworkAvailable()) {
+            offlineFallbackOpened = true;
+            showOfflineError("No validated internet connection. Opening the school records saved on this phone.");
+            openOfflineData();
+        } else if (savedInstanceState != null) {
             if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(PORTAL_URL);
         } else {
             portalWebView.loadUrl(PORTAL_URL);
@@ -370,6 +375,7 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (view == portalWebView) {
+                offlineFallbackOpened = false;
                 loadingProgress.setVisibility(View.VISIBLE);
                 loadingOverlay.setVisibility(View.VISIBLE);
                 offlinePanel.setVisibility(View.GONE);
@@ -389,7 +395,10 @@ public class MainActivity extends Activity {
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            if (view == portalWebView && request.isForMainFrame()) showOfflineError("The school portal could not be reached. Check your connection and retry.");
+            if (view == portalWebView && request.isForMainFrame()) {
+                showOfflineError("The school portal could not be reached. Opening the school records saved on this phone.");
+                openOfflineFallback();
+            }
         }
 
         @Override
@@ -400,13 +409,17 @@ public class MainActivity extends Activity {
                     ? "The school portal is temporarily unavailable. Please retry shortly."
                     : "The school portal returned an error (HTTP " + status + "). Check the address or your access, then retry.";
                 showOfflineError(message);
+                openOfflineFallback();
             }
         }
 
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             handler.cancel();
-            if (view == portalWebView) showOfflineError("A secure HTTPS connection could not be verified. The app stopped this connection for your protection.");
+            if (view == portalWebView) {
+                showOfflineError("A secure HTTPS connection could not be verified. The app stopped this connection and is opening saved school records.");
+                openOfflineFallback();
+            }
         }
 
     }
@@ -714,7 +727,8 @@ public class MainActivity extends Activity {
             offlinePanel.setVisibility(View.GONE);
             portalWebView.reload();
         } else {
-            showOfflineError("No internet connection is available. Connect to Wi-Fi or mobile data and retry.");
+            showOfflineError("No internet connection is available. Opening the school records saved on this phone.");
+            openOfflineData();
         }
     }
 
@@ -735,6 +749,12 @@ public class MainActivity extends Activity {
 
     private void openOfflineData() {
         startActivity(new Intent(this, OfflineDataActivity.class));
+    }
+
+    private void openOfflineFallback() {
+        if (offlineFallbackOpened || isFinishing() || isDestroyed()) return;
+        offlineFallbackOpened = true;
+        openOfflineData();
     }
 
     private void beginOfflineSync() {
