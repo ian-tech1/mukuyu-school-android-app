@@ -162,6 +162,25 @@ public class MainActivity extends Activity {
         } else {
             portalWebView.loadUrl(PORTAL_URL);
         }
+        handlePairingLink(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handlePairingLink(intent);
+    }
+
+    private void handlePairingLink(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        String code = PairingCodeLink.extractCode(intent.getDataString());
+        Intent consumedIntent = new Intent(intent);
+        consumedIntent.setAction(Intent.ACTION_MAIN);
+        consumedIntent.setData(null);
+        setIntent(consumedIntent);
+        if (code != null) promptForPairingCode(code);
+        else Toast.makeText(this, "This pairing QR link is invalid or incomplete. Ask the Super Admin for a new code.", Toast.LENGTH_LONG).show();
     }
 
     private int getColorCompat(int colorId) {
@@ -725,20 +744,21 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Secure phone storage could not be opened. Clear the offline cache and pair this phone again.", Toast.LENGTH_LONG).show();
             return;
         }
-        if (token == null || token.isEmpty()) promptForPairingCode();
+        if (token == null || token.isEmpty()) promptForPairingCode(null);
         else performOfflineSync(null);
     }
 
-    private void promptForPairingCode() {
+    private void promptForPairingCode(String initialCode) {
         EditText codeInput = new EditText(this);
         codeInput.setSingleLine(true);
         codeInput.setHint("24-character one-use code");
         codeInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         codeInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.AllCaps(), new android.text.InputFilter.LengthFilter(24)});
         codeInput.setPadding(dp(16), dp(8), dp(16), dp(8));
+        if (initialCode != null) codeInput.setText(initialCode);
         new AlertDialog.Builder(this)
-            .setTitle("Pair this phone")
-            .setMessage("While online, ask the school Super Admin to create a one-use code in Settings → Device synchronization. The code expires after 10 minutes and can pair only one device; each approved phone or laptop needs its own code.")
+            .setTitle(initialCode == null ? "Pair this phone" : "Confirm phone pairing")
+            .setMessage("This one-use code authorizes this phone with the school HTTPS service; it is not a direct Wi-Fi or hotspot link. It expires after 10 minutes. Pairing requires internet, and confirming a new code replaces this phone's previous pairing token.")
             .setView(codeInput)
             .setNegativeButton("Cancel", (dialog, which) -> dialog.dismiss())
             .setPositiveButton("Pair and sync", (dialog, which) -> {
@@ -766,8 +786,8 @@ public class MainActivity extends Activity {
             String errorMessage = null;
             int learnerCount = 0;
             try {
-                String token = offlineCacheStore.getToken();
-                if ((token == null || token.isEmpty()) && pairingCode != null) {
+                String token = pairingCode == null ? offlineCacheStore.getToken() : null;
+                if (pairingCode != null) {
                     JSONObject pairRequest = new JSONObject();
                     pairRequest.put("code", pairingCode);
                     pairRequest.put("deviceName", "Mukuyu Android phone");

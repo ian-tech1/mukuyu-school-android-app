@@ -20,7 +20,12 @@ import android.widget.TextView;
 public class SplashActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable openPortal = () -> {
-        startActivity(new Intent(SplashActivity.this, MainActivity.class));
+        Intent main = new Intent(SplashActivity.this, MainActivity.class);
+        if (getIntent() != null && Intent.ACTION_VIEW.equals(getIntent().getAction())) {
+            main.setAction(Intent.ACTION_VIEW);
+            main.setData(getIntent().getData());
+        }
+        startActivity(main);
         finish();
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     };
