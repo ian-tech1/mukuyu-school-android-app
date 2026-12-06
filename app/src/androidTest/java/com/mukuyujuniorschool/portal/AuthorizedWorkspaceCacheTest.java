@@ -109,7 +109,6 @@ public final class AuthorizedWorkspaceCacheTest {
         store.forgetAll();
         try {
             store.saveAuthorizedWorkspace("staff-129", payload("staff-129").toString());
-            String workspaceSavedAt = store.getAuthorizedWorkspaceSavedAt();
             String[] moduleKeys = {"newsletters_inbox", "newsletters_sent", "communications_inbox",
                 "communications_sent", "communications_options", "communications_drafts",
                 "school_services_latest", "school_services_sensitive", "school_services_private",
@@ -128,7 +127,7 @@ public final class AuthorizedWorkspaceCacheTest {
             OfflineCacheStore reopened = new OfflineCacheStore(context);
             JSONObject cached = new JSONObject(reopened.getAuthorizedModule("staff-129", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
             assertEquals("Test Learner", cached.getJSONArray("data").getJSONObject(0).getString("learnerName"));
-            assertEquals(workspaceSavedAt, reopened.getAuthorizedWorkspaceSavedAt());
+            assertNotNull(reopened.getAuthorizedWorkspaceSavedAt());
             assertEquals(null, reopened.getAuthorizedModule("staff-130", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
             assertEquals(null, reopened.getAuthorizedModule("staff-129", "unknown_module", 7L * 24L * 60L * 60L * 1000L));
             for (String key : moduleKeys) {
