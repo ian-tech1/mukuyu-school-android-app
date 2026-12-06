@@ -13,22 +13,19 @@ public final class OfflineHelpActivity extends Activity {
         R.drawable.offline_help_pairing,
         R.drawable.offline_help_sync,
         R.drawable.offline_help_offline,
-        R.drawable.offline_help_windows_refresh,
         R.drawable.offline_help_security
     };
     private final String[] titles = {
         "1. Admin creates a code",
         "2. Pair and sync this phone",
-        "3. Read the saved copy offline",
-        "4. Windows sync is separate",
-        "5. Protect and revoke access"
+        "3. Read and edit the saved copy offline",
+        "4. Protect and revoke access"
     };
     private final String[] descriptions = {
-        "The Super Admin signs in to the online school portal, opens Settings → Device synchronization, and selects Create device pairing code. The code is shown once, works once, expires after 10 minutes, and is for one device only. Ask for a separate code for every approved phone or laptop; keep each code private.",
-        "Connect this phone to the internet (Wi-Fi, mobile data, or a hotspot that has internet). In the app tap Sync, enter this phone's code, then tap Pair and sync. The phone securely connects to the school server over HTTPS; it does not pair directly with another phone or laptop and does not receive a website password or database credential.",
-        "After the first successful download, tap Offline school data to view this phone's last saved copy without internet. It is encrypted and read-only: you can search supported academic setup, learners, marks, attendance, and term notes, but Android does not save or upload edits made offline. When paired, the app quietly refreshes a copy older than 30 minutes when opened or when internet returns; tap Sync to refresh immediately. Check the last-downloaded time because a disconnected phone can still show an older copy.",
-        "The Windows laptop needs its own Super Admin code and its own online pairing. On Windows, Refresh from school downloads records only; Sync now (two-way) is a separate manual action for supported laptop changes and server updates. Both devices connect separately to the school server—hotspot provides internet but does not transfer records directly between devices.",
-        "Use only a school-approved phone with a screen lock. The Super Admin can revoke a lost phone to block future server sync, but cannot remotely erase records already cached on a disconnected phone. Before handing this phone over, use Delete this phone's offline data and pairing."
+        "The Super Admin signs in to the online school portal, opens Settings → Device synchronization, and selects Create device pairing code. The code is shown once, works once, expires after 10 minutes, and is for one Android phone only. Keep it private; it authorizes the paired device under that Super Admin account.",
+        "Connect this phone to Wi-Fi, mobile data, or a hotspot with internet. In the app tap Sync, enter the one-use code, then tap Pair and sync. The phone connects to the existing school server over HTTPS. It does not communicate directly with another phone or expose a website password or database credential.",
+        "After the first successful download, Offline school data works without internet. The saved copy is encrypted; you can search supported learners, marks, attendance and academic setup. Enter or edit a recorded mark from 0 to 100; it is saved locally in Room and shown as pending. Pending edits are sent when a connection returns or when you tap Sync. A mark is not official until the server accepts it. If another user changed the same mark, both versions are kept until you explicitly choose one. Other records remain read-only, and this is not a complete portal backup.",
+        "Use only a school-approved phone protected by a screen lock. Accepted mark edits are attributed to the Super Admin who issued the pairing code. The Super Admin can revoke a lost phone to block future server sync, but cannot remotely erase data already stored on a disconnected phone. Before handing this phone over, synchronize or resolve queued edits, then use Delete this phone's offline data and pairing."
     };
 
     private ImageView illustration;

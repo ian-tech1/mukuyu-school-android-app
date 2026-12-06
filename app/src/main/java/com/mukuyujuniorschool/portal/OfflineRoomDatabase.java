@@ -6,8 +6,8 @@ import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 
 @Database(
-    entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class},
-    version = 2,
+    entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class},
+    version = 3,
     exportSchema = true
 )
 public abstract class OfflineRoomDatabase extends RoomDatabase {
@@ -32,6 +32,18 @@ public abstract class OfflineRoomDatabase extends RoomDatabase {
                 + "`id` INTEGER NOT NULL, `initialized_at` TEXT NOT NULL, PRIMARY KEY(`id`))");
             database.execSQL("INSERT OR IGNORE INTO `offline_database_info` (`id`, `initialized_at`) "
                 + "VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))");
+        }
+    };
+
+    /** Add the encrypted local operation queue without modifying existing cache rows. */
+    public static final Migration MIGRATION_2_3 = new Migration(2, 3) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("CREATE TABLE IF NOT EXISTS `offline_pending_operations` ("
+                + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `payload_cipher` BLOB NOT NULL, "
+                + "`status` TEXT NOT NULL, `updated_at` TEXT NOT NULL)");
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_offline_pending_operations_status` "
+                + "ON `offline_pending_operations` (`status`)");
         }
     };
 

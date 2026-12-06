@@ -16,6 +16,9 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
+import android.widget.ArrayAdapter;
+import android.widget.AdapterView;
 import android.widget.Toast;
 import android.widget.TextView;
 import android.text.Editable;
@@ -29,6 +32,8 @@ import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -39,7 +44,7 @@ import java.io.OutputStream;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Read-only view of the most recently synchronized, encrypted school-data snapshot. */
+/** Encrypted offline school snapshot with local mark entry and conflict-aware pending edits. */
 public final class OfflineDataActivity extends Activity {
     private static final long SNAPSHOT_STALE_AFTER_MS = 30L * 60L * 1000L;
     private static final int REQUEST_CREATE_BACKUP = 4104;
@@ -53,6 +58,7 @@ public final class OfflineDataActivity extends Activity {
     private TextView marksPreview;
     private TextView attendancePreview;
     private TextView notesPreview;
+    private TextView pendingStatusView;
     private EditText searchInput;
     private JSONObject cachedSnapshot;
     private ExecutorService backupExecutor;
@@ -70,6 +76,7 @@ public final class OfflineDataActivity extends Activity {
         marksPreview = findViewById(R.id.offline_marks_preview);
         attendancePreview = findViewById(R.id.offline_attendance_preview);
         notesPreview = findViewById(R.id.offline_notes_preview);
+        pendingStatusView = findViewById(R.id.offline_pending_status);
         searchInput = findViewById(R.id.offline_search);
         try {
             store = new OfflineCacheStore(this);
@@ -81,6 +88,8 @@ public final class OfflineDataActivity extends Activity {
         backupExecutor = Executors.newSingleThreadExecutor();
         findViewById(R.id.offline_close_button).setOnClickListener(view -> finish());
         findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
+        findViewById(R.id.offline_mark_entry_button).setOnClickListener(view -> openMarkEditor());
+        findViewById(R.id.offline_pending_review_button).setOnClickListener(view -> reviewPendingOperations());
         findViewById(R.id.offline_backup_button).setOnClickListener(view -> createBackupDocument());
         findViewById(R.id.offline_restore_button).setOnClickListener(view -> openBackupPicker());
         Button clear = findViewById(R.id.offline_clear_button);
@@ -106,6 +115,9 @@ public final class OfflineDataActivity extends Activity {
             marksPreview.setText("Cached marks unavailable.");
             attendancePreview.setText("Cached attendance unavailable.");
             notesPreview.setText("Cached term notes unavailable.");
+            pendingStatusView.setText("Pending mark status is unavailable because the local database could not be opened. No local data was erased.");
+            findViewById(R.id.offline_mark_entry_button).setEnabled(false);
+            findViewById(R.id.offline_pending_review_button).setEnabled(false);
             return;
         }
         try {
@@ -114,6 +126,8 @@ public final class OfflineDataActivity extends Activity {
                 cachedSnapshot = null;
                 searchInput.setEnabled(false);
                 savedAtView.setText("No offline snapshot is stored on this phone yet.");
+                refreshPendingStatus();
+                findViewById(R.id.offline_mark_entry_button).setEnabled(false);
                 countsView.setText("Connect to the internet, pair this phone using a Super Admin one-use code, then tap Sync.");
                 setupPreview.setText("No cached academic setup records.");
                 learnerPreview.setText("No cached learner records.");
@@ -126,6 +140,8 @@ public final class OfflineDataActivity extends Activity {
             OfflineSnapshotValidator.validate(snapshot);
             cachedSnapshot = snapshot;
             searchInput.setEnabled(true);
+            String localPairingToken = store.getToken();
+            findViewById(R.id.offline_mark_entry_button).setEnabled(localPairingToken != null && !localPairingToken.isEmpty());
             String savedAt = store.getSavedAt();
             savedAtView.setText("Last downloaded: " + formatTimestamp(savedAt)
                 + "\n" + formatSnapshotFreshness(savedAt));
@@ -137,6 +153,7 @@ public final class OfflineDataActivity extends Activity {
             }
             countsView.setText(counts.toString().trim());
             renderRecords(snapshot, searchInput.getText().toString());
+            refreshPendingStatus();
         } catch (Exception exception) {
             cachedSnapshot = null;
             searchInput.setEnabled(false);
@@ -147,6 +164,8 @@ public final class OfflineDataActivity extends Activity {
             marksPreview.setText("Cached marks unavailable.");
             attendancePreview.setText("Cached attendance unavailable.");
             notesPreview.setText("Cached term notes unavailable.");
+            pendingStatusView.setText("Pending mark status could not be opened securely. The saved queue was not cleared.");
+            findViewById(R.id.offline_mark_entry_button).setEnabled(false);
         }
     }
 
@@ -157,6 +176,273 @@ public final class OfflineDataActivity extends Activity {
         renderMarks(snapshot, query);
         renderAttendance(snapshot, query);
         renderNotes(snapshot, query);
+    }
+
+    private static final class RecordChoice {
+        final String id;
+        final String label;
+        RecordChoice(String id, String label) { this.id = id; this.label = label; }
+        @Override public String toString() { return label; }
+    }
+
+    private void refreshPendingStatus() {
+        if (store == null || pendingStatusView == null) return;
+        try {
+            List<OfflineCacheStore.PendingOperation> operations = store.getPendingOperations();
+            int conflicts = 0;
+            for (OfflineCacheStore.PendingOperation operation : operations) {
+                if (OfflineCacheStore.OP_CONFLICT.equals(operation.status)) conflicts++;
+            }
+            int pending = operations.size() - conflicts;
+            if (operations.isEmpty()) pendingStatusView.setText("No local mark changes are pending. Tap Sync on the main screen to check for newer school records.");
+            else pendingStatusView.setText("" + operations.size() + " mark change(s) are saved on this phone · " + pending
+                + " awaiting server acceptance · " + conflicts + " conflict(s) need your choice. These are not yet confirmed by the school database.");
+            findViewById(R.id.offline_pending_review_button).setEnabled(!operations.isEmpty());
+            String token = store.getToken();
+            findViewById(R.id.offline_mark_entry_button).setEnabled(cachedSnapshot != null && token != null && !token.isEmpty());
+        } catch (Exception exception) {
+            pendingStatusView.setText("Pending mark status could not be decrypted. Do not clear or reinstall the app; contact the school administrator.");
+            findViewById(R.id.offline_pending_review_button).setEnabled(false);
+            findViewById(R.id.offline_mark_entry_button).setEnabled(false);
+        }
+    }
+
+    private List<RecordChoice> recordChoices(JSONArray rows, String idField, String labelField, boolean activeOnly) {
+        List<RecordChoice> choices = new ArrayList<>();
+        for (int index = 0; rows != null && index < rows.length(); index++) {
+            JSONObject row = rows.optJSONObject(index);
+            if (row == null || (activeOnly && !"active".equals(row.optString("status")))) continue;
+            String id = row.optString(idField, "");
+            String label = row.optString(labelField, id);
+            if (!id.isEmpty()) choices.add(new RecordChoice(id, label));
+        }
+        return choices;
+    }
+
+    private Spinner addRecordSpinner(LinearLayout form, String label, List<RecordChoice> choices) {
+        TextView title = new TextView(this);
+        title.setText(label);
+        title.setTextColor(0xff174b78);
+        title.setTextSize(14);
+        title.setPadding(0, dp(8), 0, 0);
+        form.addView(title);
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<RecordChoice> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, choices);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        form.addView(spinner);
+        return spinner;
+    }
+
+    private RecordChoice selected(Spinner spinner) {
+        Object choice = spinner.getSelectedItem();
+        return choice instanceof RecordChoice ? (RecordChoice) choice : null;
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private void openMarkEditor() {
+        if (store == null || cachedSnapshot == null) {
+            Toast.makeText(this, "Sync and save an approved school snapshot before entering marks.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            String token = store.getToken();
+            if (token == null || token.isEmpty()) {
+                Toast.makeText(this, "A valid Super Admin-issued phone pairing is required before marks can be queued.", Toast.LENGTH_LONG).show();
+                return;
+            }
+        } catch (Exception exception) {
+            Toast.makeText(this, "Secure pairing storage is unavailable. No local change was made.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        List<RecordChoice> learners = recordChoices(cachedSnapshot.optJSONArray("learners"), "id", "fullName", true);
+        List<RecordChoice> subjects = recordChoices(cachedSnapshot.optJSONArray("subjects"), "id", "name", false);
+        List<RecordChoice> exams = recordChoices(cachedSnapshot.optJSONArray("exams"), "id", "name", false);
+        List<RecordChoice> years = recordChoices(cachedSnapshot.optJSONArray("academicYears"), "id", "name", false);
+        List<RecordChoice> terms = recordChoices(cachedSnapshot.optJSONArray("terms"), "id", "name", false);
+        if (learners.isEmpty() || subjects.isEmpty() || exams.isEmpty() || years.isEmpty() || terms.isEmpty()) {
+            Toast.makeText(this, "The cached snapshot needs active learners, subjects, exams, years and terms before marks can be entered.", Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int padding = dp(20);
+        form.setPadding(padding, dp(8), padding, 0);
+        Spinner learnerSpinner = addRecordSpinner(form, "Active learner", learners);
+        Spinner subjectSpinner = addRecordSpinner(form, "Subject", subjects);
+        Spinner examSpinner = addRecordSpinner(form, "Examination", exams);
+        Spinner yearSpinner = addRecordSpinner(form, "Academic year", years);
+        Spinner termSpinner = addRecordSpinner(form, "Term", terms);
+        TextView help = new TextView(this);
+        help.setText("Only numeric marks from 0 to 100 with status ‘recorded’ are entered here. The saved change is local and pending until the server confirms it.");
+        help.setTextColor(0xff5a4b26);
+        help.setPadding(0, dp(10), 0, dp(6));
+        form.addView(help);
+        EditText scoreInput = new EditText(this);
+        scoreInput.setSingleLine(true);
+        scoreInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        scoreInput.setHint("Mark (0–100)");
+        form.addView(scoreInput);
+        TextView currentMarkHint = new TextView(this);
+        currentMarkHint.setTextColor(0xff4d5b66);
+        form.addView(currentMarkHint);
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+            .setTitle("Offline examination mark")
+            .setMessage("This device uses a Super Admin-issued pairing. Changes are attributed to that paired Super Admin when the server accepts them.")
+            .setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save locally", null)
+            .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            RecordChoice learner = selected(learnerSpinner);
+            RecordChoice subject = selected(subjectSpinner);
+            RecordChoice exam = selected(examSpinner);
+            RecordChoice year = selected(yearSpinner);
+            RecordChoice term = selected(termSpinner);
+            String scoreText = scoreInput.getText().toString().trim();
+            if (learner == null || subject == null || exam == null || year == null || term == null) {
+                Toast.makeText(this, "Select the learner, subject, examination, year and term.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (!scoreText.matches("\\d{1,3}")) {
+                scoreInput.setError("Enter a whole number from 0 to 100.");
+                return;
+            }
+            try {
+                JSONObject mark = OfflineMarkChange.buildRecordedMark(cachedSnapshot, learner.id, subject.id,
+                    exam.id, year.id, term.id, Integer.parseInt(scoreText));
+                JSONObject old = OfflineMarkChange.findByKey(cachedSnapshot.optJSONArray("marks"), OfflineMarkChange.recordKey(mark));
+                if (old != null && !"recorded".equals(old.optString("status"))) {
+                    Toast.makeText(this, "This mark has status ‘" + old.optString("status") + "’. Only recorded marks may be changed in this editor.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                store.saveOfflineMark(mark);
+                dialog.dismiss();
+                renderSnapshot();
+                Toast.makeText(this, "Mark saved in encrypted Room storage. It is pending and is not yet accepted by the school server.", Toast.LENGTH_LONG).show();
+            } catch (Exception exception) {
+                String message = exception.getMessage() == null ? "The mark could not be saved. No local data was erased." : exception.getMessage();
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+            }
+        }));
+        AdapterView.OnItemSelectedListener selectionListener = new AdapterView.OnItemSelectedListener() {
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                updateSelectedMark(scoreInput, currentMarkHint, learnerSpinner, subjectSpinner, examSpinner, yearSpinner, termSpinner);
+            }
+        };
+        learnerSpinner.setOnItemSelectedListener(selectionListener);
+        subjectSpinner.setOnItemSelectedListener(selectionListener);
+        examSpinner.setOnItemSelectedListener(selectionListener);
+        yearSpinner.setOnItemSelectedListener(selectionListener);
+        termSpinner.setOnItemSelectedListener(selectionListener);
+        dialog.show();
+        updateSelectedMark(scoreInput, currentMarkHint, learnerSpinner, subjectSpinner, examSpinner, yearSpinner, termSpinner);
+    }
+
+    private void updateSelectedMark(EditText scoreInput, TextView hint, Spinner learnerSpinner,
+                                   Spinner subjectSpinner, Spinner examSpinner, Spinner yearSpinner,
+                                   Spinner termSpinner) {
+        RecordChoice learner = selected(learnerSpinner);
+        RecordChoice subject = selected(subjectSpinner);
+        RecordChoice exam = selected(examSpinner);
+        RecordChoice year = selected(yearSpinner);
+        RecordChoice term = selected(termSpinner);
+        if (learner == null || subject == null || exam == null || year == null || term == null || cachedSnapshot == null) return;
+        try {
+            JSONObject keyRow = OfflineMarkChange.buildRecordedMark(cachedSnapshot, learner.id, subject.id,
+                exam.id, year.id, term.id, 0);
+            JSONObject existing = OfflineMarkChange.findByKey(cachedSnapshot.optJSONArray("marks"), OfflineMarkChange.recordKey(keyRow));
+            if (existing == null) {
+                scoreInput.setText("");
+                hint.setText("No mark exists for this combination; saving creates a local pending mark.");
+            } else if ("recorded".equals(existing.optString("status"))) {
+                scoreInput.setText(existing.optString("score", ""));
+                hint.setText("Editing the saved recorded mark. The new local value remains pending until the server accepts it.");
+            } else {
+                scoreInput.setText("");
+                hint.setText("A mark exists with status ‘" + existing.optString("status") + "’; this editor will not change that status.");
+            }
+        } catch (Exception exception) {
+            hint.setText("This combination cannot be edited from the saved data.");
+        }
+    }
+
+    private void reviewPendingOperations() {
+        if (store == null) return;
+        try {
+            List<OfflineCacheStore.PendingOperation> operations = store.getPendingOperations();
+            if (operations.isEmpty()) {
+                Toast.makeText(this, "No mark changes are pending.", Toast.LENGTH_SHORT).show();
+                refreshPendingStatus();
+                return;
+            }
+            String[] labels = new String[operations.size()];
+            for (int index = 0; index < operations.size(); index++) {
+                OfflineCacheStore.PendingOperation operation = operations.get(index);
+                JSONObject row = operation.payload.optJSONObject("data");
+                String learnerName = row == null ? "Mark" : learnerName(row.optString("learnerId"));
+                labels[index] = (OfflineCacheStore.OP_CONFLICT.equals(operation.status) ? "CONFLICT · " : "PENDING · ")
+                    + learnerName + " · " + (row == null ? "—" : row.optString("score")) + "/100";
+            }
+            new AlertDialog.Builder(this).setTitle("Queued mark changes")
+                .setMessage("Pending entries are not yet confirmed. Conflicts require an explicit choice.")
+                .setItems(labels, (unused, which) -> showPendingOperation(operations.get(which)))
+                .setPositiveButton("Close", null).show();
+        } catch (Exception exception) {
+            Toast.makeText(this, "The encrypted pending queue could not be opened. It was not cleared.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private String learnerName(String learnerId) {
+        JSONArray learners = cachedSnapshot == null ? null : cachedSnapshot.optJSONArray("learners");
+        for (int index = 0; learners != null && index < learners.length(); index++) {
+            JSONObject learner = learners.optJSONObject(index);
+            if (learner != null && learnerId.equals(learner.optString("id"))) return learner.optString("fullName", learnerId);
+        }
+        return learnerId;
+    }
+
+    private void showPendingOperation(OfflineCacheStore.PendingOperation operation) {
+        JSONObject row = operation.payload.optJSONObject("data");
+        StringBuilder details = new StringBuilder("Learner: ").append(row == null ? "unknown" : learnerName(row.optString("learnerId")))
+            .append("\nScore: ").append(row == null ? "unknown" : row.optString("score"))
+            .append("\nStatus: ").append(OfflineCacheStore.OP_CONFLICT.equals(operation.status)
+                ? "Conflict — not synchronized" : "Pending — not yet accepted by the server");
+        if (OfflineCacheStore.OP_CONFLICT.equals(operation.status)) {
+            Object remote = operation.payload.opt("remote");
+            details.append("\nWebsite value: ").append(remote instanceof JSONObject ? ((JSONObject) remote).optString("score", "—") : "mark absent/deleted");
+            new AlertDialog.Builder(this).setTitle("Resolve mark conflict").setMessage(details.toString()
+                + "\n\nChoose carefully. Keeping the phone value will explicitly submit it against the latest website version; using the website value discards this queued local mark.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Keep phone value", (unused, which) -> confirmConflictChoice(operation, true))
+                .setNeutralButton("Use website value", (unused, which) -> confirmConflictChoice(operation, false))
+                .show();
+        } else {
+            new AlertDialog.Builder(this).setTitle("Pending mark change").setMessage(details.toString()
+                + "\n\nTap Sync on the main screen when this phone is online. The change remains local until server acceptance.")
+                .setPositiveButton("Close", null).show();
+        }
+    }
+
+    private void confirmConflictChoice(OfflineCacheStore.PendingOperation operation, boolean keepPhone) {
+        String choice = keepPhone ? "Keep the phone mark and submit it against the latest website version?" : "Discard this phone's queued mark and use the website value (or delete it locally if the website deleted it)?";
+        new AlertDialog.Builder(this).setTitle("Confirm conflict choice").setMessage(choice + " This choice does not modify the website until a later successful sync.")
+            .setNegativeButton("Go back", null)
+            .setPositiveButton("Confirm choice", (unused, which) -> {
+                try {
+                    store.resolveMarkConflict(operation.id, keepPhone);
+                    renderSnapshot();
+                    Toast.makeText(this, keepPhone ? "Phone version queued against the latest server value. Sync to submit." : "Website version adopted locally.", Toast.LENGTH_LONG).show();
+                } catch (Exception exception) {
+                    Toast.makeText(this, "Conflict was not changed. The saved local version remains available.", Toast.LENGTH_LONG).show();
+                }
+            }).show();
     }
 
     private void renderAcademicSetup(JSONObject snapshot, String query) {
@@ -264,7 +550,7 @@ public final class OfflineDataActivity extends Activity {
         Map<String, String> exams = nameMap(cachedSnapshot.optJSONArray("exams"));
         Map<String, String> years = nameMap(cachedSnapshot.optJSONArray("academicYears"));
         Map<String, String> terms = nameMap(cachedSnapshot.optJSONArray("terms"));
-        StringBuilder detail = new StringBuilder("CACHED OFFLINE DETAIL · READ ONLY\nNot an official or published report card. Sync online to check for newer records.\n\n");
+        StringBuilder detail = new StringBuilder("CACHED OFFLINE DETAIL\nNot an official or published report card. Marks can be edited from the mark-entry control; sync online to check newer records.\n\n");
         detail.append("Grade: ").append(lookupName(grades, learner.optString("gradeId")))
             .append("\nStream: ").append(lookupName(streams, learner.optString("streamId")))
             .append("\nStatus: ").append(learner.optString("status", "unknown"));
@@ -314,6 +600,16 @@ public final class OfflineDataActivity extends Activity {
         Map<String, String> learners = new HashMap<>();
         Map<String, String> subjects = nameMap(snapshot.optJSONArray("subjects"));
         Map<String, String> exams = new HashMap<>();
+        Map<String, String> pendingStates = new HashMap<>();
+        try {
+            if (store != null) for (OfflineCacheStore.PendingOperation operation : store.getPendingOperations()) {
+                JSONObject local = operation.payload.optJSONObject("data");
+                if (local != null) pendingStates.put(OfflineMarkChange.recordKey(local),
+                    OfflineCacheStore.OP_CONFLICT.equals(operation.status) ? "CONFLICT" : "PENDING");
+            }
+        } catch (Exception ignored) {
+            pendingStates.clear();
+        }
         JSONArray learnerRows = snapshot.optJSONArray("learners");
         for (int index = 0; learnerRows != null && index < learnerRows.length(); index++) {
             JSONObject row = learnerRows.optJSONObject(index);
@@ -344,13 +640,21 @@ public final class OfflineDataActivity extends Activity {
             String examName = lookupName(exams, examId);
             String score = row.has("score") ? row.optString("score") : "—";
             String status = row.optString("status", "unknown");
-            if (!matchesSearch(query, learnerName, subjectName, examName, score, status)) continue;
+            String localState = "";
+            try {
+                String savedState = pendingStates.get(OfflineMarkChange.recordKey(row));
+                localState = savedState == null ? "" : savedState;
+            }
+            catch (Exception ignored) { /* Invalid cached mark remains subject to snapshot validation. */ }
+            if (!matchesSearch(query, learnerName, subjectName, examName, score, status, localState)) continue;
             if (count == 200) { hasMore = true; break; }
             text.append("• ").append(lookupName(learners, learnerId))
                 .append(" — ").append(subjectName)
                 .append(" / ").append(examName)
                 .append(": ").append(score)
-                .append(" (").append(status).append(")\n");
+                .append(" (").append(status).append(")")
+                .append(localState.isEmpty() ? "" : " · " + localState)
+                .append('\n');
             count++;
         }
         if (count == 0) text.append("No mark rows in the cached snapshot.");
@@ -496,7 +800,7 @@ public final class OfflineDataActivity extends Activity {
     private void confirmClear() {
         new AlertDialog.Builder(this)
             .setTitle("Delete offline school data?")
-            .setMessage("This removes the encrypted snapshot and Android pairing token from this phone. It does not delete anything from the school website or Neon.")
+            .setMessage("This removes the encrypted snapshot, Android pairing token, and any unsynchronized mark changes from this phone. Unsynchronized edits will be lost and cannot be recovered from the school website. This does not delete website or Neon records.")
             .setNegativeButton("Cancel", (dialog, which) -> dialog.dismiss())
             .setPositiveButton("Delete local data", (dialog, which) -> {
                 try {
@@ -558,6 +862,10 @@ public final class OfflineDataActivity extends Activity {
     }
 
     private void createBackupDocument() {
+        if (store != null && store.hasPendingOperations()) {
+            Toast.makeText(this, "Resolve or synchronize pending mark changes first. This snapshot-only backup cannot carry an unaccepted edit queue.", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (cachedSnapshot == null) {
             Toast.makeText(this, "There is no valid offline snapshot to back up.", Toast.LENGTH_LONG).show();
             return;
@@ -574,6 +882,10 @@ public final class OfflineDataActivity extends Activity {
     }
 
     private void openBackupPicker() {
+        if (store != null && store.hasPendingOperations()) {
+            Toast.makeText(this, "Resolve or synchronize pending mark changes before restoring a snapshot. Your queued edits were not changed.", Toast.LENGTH_LONG).show();
+            return;
+        }
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/octet-stream");
@@ -693,6 +1005,10 @@ public final class OfflineDataActivity extends Activity {
     }
 
     private void saveRestoredSnapshot(PortableSnapshotBackup.RestoredSnapshot restored) {
+        if (store != null && store.hasPendingOperations()) {
+            Toast.makeText(this, "Restore cancelled: pending mark changes must be resolved first. Your local queue was preserved.", Toast.LENGTH_LONG).show();
+            return;
+        }
         showBackupProgress("Restoring backup", "Re-encrypting the validated snapshot for this phone…");
         backupExecutor.execute(() -> {
             String error = null;
@@ -737,5 +1053,11 @@ public final class OfflineDataActivity extends Activity {
             store.close();
         }
         super.onDestroy();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (store != null) renderSnapshot();
     }
 }

@@ -18,12 +18,12 @@ public final class OfflineRoomMigrationTest {
     private static final String LEGACY_CREATE = "CREATE TABLE offline_state (id INTEGER PRIMARY KEY CHECK (id = 1), token_cipher BLOB, snapshot_cipher BLOB, saved_at TEXT)";
 
     @Test
-    public void newInstallCreatesRoomTablesAndInitializationStatus() {
+    public void newInstallCreatesRoomTablesAndQueueSurvivesDatabaseRestart() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String name = "room_first_launch_test.db";
         context.deleteDatabase(name);
         OfflineRoomDatabase database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
-            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2)
+            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
             .addCallback(OfflineRoomDatabase.INITIALIZATION_CALLBACK)
             .allowMainThreadQueries()
             .build();
@@ -31,7 +31,18 @@ public final class OfflineRoomMigrationTest {
             database.getOpenHelper().getWritableDatabase();
             assertNull(database.cacheDao().getState());
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(2, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(3, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(0, database.cacheDao().getOperations().size());
+            byte[] encryptedOperation = new byte[]{12, 77, 4, 19, 58, 11};
+            long operationId = database.cacheDao().saveOperation(new OfflinePendingOperationEntity(
+                0, encryptedOperation, OfflineCacheStore.OP_PENDING, "2026-11-04T10:15:00Z"));
+            database.close();
+            database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
+                .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
+                .allowMainThreadQueries().build();
+            assertEquals(1, database.cacheDao().getOperations().size());
+            assertEquals(operationId, database.cacheDao().getOperations().get(0).id);
+            assertArrayEquals(encryptedOperation, database.cacheDao().getOperations().get(0).payloadCipher);
         } finally {
             database.close();
             context.deleteDatabase(name);
@@ -39,7 +50,7 @@ public final class OfflineRoomMigrationTest {
     }
 
     @Test
-    public void migrationCopiesEncryptedStateWithoutChangingBytesOrTimestamp() {
+    public void migrationFromVersionOnePreservesEncryptedStateAndTimestamp() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         String name = "room_legacy_migration_test.db";
         context.deleteDatabase(name);
@@ -58,7 +69,7 @@ public final class OfflineRoomMigrationTest {
         legacy.close();
 
         OfflineRoomDatabase database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
-            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2)
+            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
             .addCallback(OfflineRoomDatabase.INITIALIZATION_CALLBACK)
             .allowMainThreadQueries()
             .build();
@@ -69,7 +80,48 @@ public final class OfflineRoomMigrationTest {
             assertArrayEquals(snapshotCipher, state.snapshotCipher);
             assertEquals(savedAt, state.savedAt);
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(2, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(3, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(0, database.cacheDao().getOperations().size());
+        } finally {
+            database.close();
+            context.deleteDatabase(name);
+        }
+    }
+
+    @Test
+    public void versionTwoUpgradeAddsQueueWithoutChangingCachedCiphertext() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String name = "room_v2_to_v3_test.db";
+        context.deleteDatabase(name);
+        File path = context.getDatabasePath(name);
+        File parent = path.getParentFile();
+        if (parent != null) parent.mkdirs();
+        byte[] tokenCipher = new byte[]{12, 3, 7, 21, 44, 91};
+        byte[] snapshotCipher = new byte[]{12, 81, 16, 29, 88, 2, 54};
+        String savedAt = "2026-11-04T10:15:00Z";
+        SQLiteDatabase v2 = SQLiteDatabase.openOrCreateDatabase(path, null);
+        v2.execSQL("CREATE TABLE offline_state (id INTEGER NOT NULL PRIMARY KEY, token_cipher BLOB, snapshot_cipher BLOB, saved_at TEXT)");
+        v2.execSQL("CREATE TABLE offline_database_info (id INTEGER NOT NULL PRIMARY KEY, initialized_at TEXT NOT NULL)");
+        v2.execSQL("CREATE TABLE room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)");
+        v2.execSQL("INSERT INTO room_master_table (id, identity_hash) VALUES (42, '3fdab90d6410d342d6a92c24d481ba1a')");
+        v2.execSQL("INSERT INTO offline_state (id, token_cipher, snapshot_cipher, saved_at) VALUES (1, ?, ?, ?)",
+            new Object[]{tokenCipher, snapshotCipher, savedAt});
+        v2.execSQL("INSERT INTO offline_database_info (id, initialized_at) VALUES (1, '2026-11-04T10:00:00Z')");
+        v2.setVersion(2);
+        v2.close();
+
+        OfflineRoomDatabase database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
+            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
+            .allowMainThreadQueries().build();
+        try {
+            OfflineStateEntity state = database.cacheDao().getState();
+            assertNotNull(state);
+            assertArrayEquals(tokenCipher, state.tokenCipher);
+            assertArrayEquals(snapshotCipher, state.snapshotCipher);
+            assertEquals(savedAt, state.savedAt);
+            assertEquals(3, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertNotNull(database.cacheDao().getInitializedAt());
+            assertEquals(0, database.cacheDao().getOperations().size());
         } finally {
             database.close();
             context.deleteDatabase(name);

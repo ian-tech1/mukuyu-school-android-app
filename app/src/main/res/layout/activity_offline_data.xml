@@ -68,9 +68,36 @@
                 android:layout_marginTop="8dp"
                 android:background="#FFF3D7"
                 android:padding="12dp"
-                android:text="Read-only offline snapshot. This phone does not queue edits. Pair each phone and laptop separately with its own one-use Super Admin code while online. Both sync through the school's HTTPS server; a Wi-Fi hotspot only provides internet and does not copy records directly between devices. Tap Sync on this phone to download the latest supported records. Windows must separately use Refresh from school (download only) or Sync now (manual two-way). Parent contacts, messaging, confidential learner-support records, and other portal sections are not included; this is not a full backup."
+                android:text="Offline marks can be entered or edited on this phone after it has a valid Super Admin-issued pairing and a saved school snapshot. Local mark changes are encrypted and remain marked pending until the school server accepts them. Pairing authorizes this device as its issuing Super Admin; keep the phone private. Conflicting server edits are retained for an explicit choice, never silently overwritten. Other school records remain read-only. Parent contacts, messaging and learner-support records are not included; this is not a full backup."
                 android:textColor="@color/text_dark"
                 android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/offline_mark_entry_button"
+                android:layout_width="match_parent"
+                android:layout_height="52dp"
+                android:layout_marginTop="12dp"
+                android:text="Enter or edit an examination mark"
+                android:textAllCaps="false" />
+
+            <TextView
+                android:id="@+id/offline_pending_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="#FFF3D7"
+                android:padding="12dp"
+                android:text="No local mark changes are pending."
+                android:textColor="@color/text_dark"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/offline_pending_review_button"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:text="Review pending mark changes"
+                android:textAllCaps="false" />
 
             <Button
                 android:id="@+id/offline_help_button"

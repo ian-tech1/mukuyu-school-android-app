@@ -4,21 +4,45 @@ import android.content.Context;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import androidx.room.Room;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TimeZone;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-/** Room-backed, app-private cache for the encrypted pairing token and school snapshot. */
+/** Room-backed encrypted snapshot, pairing token and durable offline mark queue. */
 public final class OfflineCacheStore {
     private static final String DB_NAME = "mukuyu_offline_cache.db";
     private static final String KEY_ALIAS = "mukuyu.offline.cache.v1";
     private static final int IV_BYTES = 12;
+    public static final String OP_PENDING = "pending";
+    public static final String OP_CONFLICT = "conflict";
     private static volatile OfflineRoomDatabase databaseInstance;
+
+    public static final class PendingOperation {
+        public final long id;
+        public final String status;
+        public final JSONObject payload;
+        PendingOperation(long id, String status, JSONObject payload) {
+            this.id = id;
+            this.status = status;
+            this.payload = payload;
+        }
+    }
 
     private final OfflineCacheDao dao;
 
@@ -36,15 +60,12 @@ public final class OfflineCacheStore {
                     context,
                     OfflineRoomDatabase.class,
                     DB_NAME)
-                .addMigrations(OfflineRoomDatabase.MIGRATION_1_2)
+                .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
                 .addCallback(OfflineRoomDatabase.INITIALIZATION_CALLBACK)
-                // Retains the existing synchronous cache facade; legacy callers already
-                // read this small encrypted state from the UI thread. Large work stays on executors.
+                // Existing cache callers use this compatibility facade; network and bulk work run off-thread.
                 .allowMainThreadQueries()
                 .build();
             try {
-                // Opening here creates the database/tables on first app launch and runs migrations
-                // before any offline record feature is offered.
                 candidate.getOpenHelper().getWritableDatabase();
                 databaseInstance = candidate;
                 return candidate;
@@ -56,8 +77,7 @@ public final class OfflineCacheStore {
     }
 
     public synchronized void saveToken(String token) throws GeneralSecurityException {
-        byte[] encrypted = encrypt(token);
-        dao.saveTokenCipher(encrypted);
+        dao.saveTokenCipher(encrypt(token));
     }
 
     public synchronized String getToken() throws GeneralSecurityException {
@@ -65,14 +85,13 @@ public final class OfflineCacheStore {
         return state == null || state.tokenCipher == null ? null : decrypt(state.tokenCipher);
     }
 
-    /** Remove only the server pairing token; preserve the last downloaded snapshot and timestamp. */
+    /** Remove only the server pairing token; preserve cached data and queued edits. */
     public synchronized void clearToken() {
         dao.updateToken(null);
     }
 
     public synchronized void saveSnapshot(String json, String savedAt) throws GeneralSecurityException {
-        byte[] encrypted = encrypt(json);
-        dao.saveSnapshotCipher(encrypted, savedAt);
+        dao.saveSnapshotCipher(encrypt(json), savedAt);
     }
 
     public synchronized String getSnapshot() throws GeneralSecurityException {
@@ -88,11 +107,166 @@ public final class OfflineCacheStore {
     public synchronized String getDatabaseStatus() {
         String initializedAt = dao.getInitializedAt();
         return initializedAt == null
-            ? "Local database opened; initialization details are unavailable."
+            ? "Local Room/SQLite database opened; initialization details are unavailable."
             : "Local Room/SQLite database ready · initialized " + initializedAt;
     }
 
+    /** Validate, optimistically apply, and encrypt a mark plus its original server base in one Room transaction. */
+    public synchronized void saveOfflineMark(JSONObject mark) throws Exception {
+        String token = getToken();
+        if (token == null || token.isEmpty()) throw new GeneralSecurityException("Pair this phone with an authorized Super Admin code before editing offline marks.");
+        OfflineMarkChange.validateRow(mark);
+        String raw = getSnapshot();
+        if (raw == null || raw.trim().isEmpty()) throw new JSONException("Sync an approved school snapshot before entering offline marks.");
+        JSONObject snapshot = new JSONObject(raw);
+        OfflineSnapshotValidator.validate(snapshot);
+        String key = OfflineMarkChange.recordKey(mark);
+        String baseHash = null;
+        long operationId = 0;
+        for (OfflinePendingOperationEntity entity : dao.getOperations()) {
+            JSONObject payload = new JSONObject(decrypt(entity.payloadCipher));
+            if (!"marks".equals(payload.optString("entity")) || !key.equals(payload.optString("key"))) continue;
+            if (OP_CONFLICT.equals(entity.status)) throw new JSONException("Resolve this mark conflict before editing the same mark again.");
+            operationId = entity.id;
+            Object base = payload.opt("baseHash");
+            baseHash = base == null || base == JSONObject.NULL ? null : String.valueOf(base);
+            break;
+        }
+        if (operationId == 0) {
+            JSONObject baseRow = OfflineMarkChange.findByKey(snapshot.optJSONArray("marks"), key);
+            if (baseRow != null) baseHash = OfflineMarkChange.rowHash(baseRow);
+        }
+        JSONObject operation = new JSONObject();
+        operation.put("entity", "marks");
+        operation.put("key", key);
+        operation.put("baseHash", baseHash == null ? JSONObject.NULL : baseHash);
+        operation.put("data", mark);
+        OfflineMarkChange.upsertSnapshot(snapshot, mark);
+        OfflineSnapshotValidator.validate(snapshot);
+        String timestamp = currentTimestamp();
+        OfflinePendingOperationEntity queued = new OfflinePendingOperationEntity(
+            operationId, encrypt(operation.toString()), OP_PENDING, timestamp);
+        dao.saveOfflineMark(encrypt(snapshot.toString()), timestamp, queued);
+    }
+
+    /** Return pending changes; conflicts require explicit resolution and are not automatically resent. */
+    public synchronized JSONArray getSyncChanges() throws Exception {
+        JSONArray changes = new JSONArray();
+        for (OfflinePendingOperationEntity entity : dao.getOperations()) {
+            if (OP_PENDING.equals(entity.status)) changes.put(new JSONObject(decrypt(entity.payloadCipher)));
+        }
+        return changes;
+    }
+
+    public synchronized List<PendingOperation> getPendingOperations() throws Exception {
+        List<PendingOperation> result = new ArrayList<>();
+        for (OfflinePendingOperationEntity entity : dao.getOperations()) {
+            result.add(new PendingOperation(entity.id, entity.status, new JSONObject(decrypt(entity.payloadCipher))));
+        }
+        return result;
+    }
+
+    /** Apply server results atomically; only explicitly applied records leave the queue. Local edits overlay the downloaded copy. */
+    public synchronized void applySyncResult(JSONObject remoteSnapshot, JSONArray applied,
+                                             JSONArray conflicts, String savedAt) throws Exception {
+        OfflineSnapshotValidator.validate(remoteSnapshot);
+        if (applied == null || conflicts == null) throw new JSONException("The server sync result is incomplete.");
+        Map<String, String> appliedHashes = new HashMap<>();
+        for (int index = 0; index < applied.length(); index++) {
+            JSONObject item = applied.optJSONObject(index);
+            if (item != null && !item.optString("hash").isEmpty()) {
+                appliedHashes.put(combinedKey(item.optString("entity"), item.optString("key")), item.optString("hash"));
+            }
+        }
+        Map<String, JSONObject> conflictByKey = new HashMap<>();
+        for (int index = 0; index < conflicts.length(); index++) {
+            JSONObject item = conflicts.optJSONObject(index);
+            if (item == null || !"marks".equals(item.optString("entity"))) continue;
+            JSONObject local = item.optJSONObject("local");
+            JSONObject remote = item.optJSONObject("remote");
+            if (local != null) OfflineMarkChange.validateRow(local);
+            if (remote != null) OfflineMarkChange.validateRow(remote);
+            conflictByKey.put(combinedKey(item.optString("entity"), item.optString("key")), item);
+        }
+
+        JSONObject merged = new JSONObject(remoteSnapshot.toString());
+        List<Long> removeIds = new ArrayList<>();
+        List<OfflinePendingOperationEntity> updateEntities = new ArrayList<>();
+        for (OfflinePendingOperationEntity entity : dao.getOperations()) {
+            JSONObject payload = new JSONObject(decrypt(entity.payloadCipher));
+            String entityName = payload.optString("entity");
+            String key = payload.optString("key");
+            String combined = combinedKey(entityName, key);
+            JSONObject conflict = conflictByKey.get(combined);
+            String acknowledgedHash = appliedHashes.get(combined);
+            String currentQueuedHash = OfflineMarkChange.rowHash(payload.getJSONObject("data"));
+            if (OP_PENDING.equals(entity.status) && acknowledgedHash != null && acknowledgedHash.equals(currentQueuedHash)) {
+                removeIds.add(entity.id);
+                continue;
+            }
+            if (conflict != null) {
+                payload.put("remote", conflict.isNull("remote") ? JSONObject.NULL : conflict.optJSONObject("remote"));
+                Object remoteHash = conflict.opt("remoteHash");
+                payload.put("remoteHash", remoteHash == null || remoteHash == JSONObject.NULL ? JSONObject.NULL : remoteHash);
+                entity.status = OP_CONFLICT;
+                entity.updatedAt = savedAt;
+                entity.payloadCipher = encrypt(payload.toString());
+                updateEntities.add(entity);
+            }
+            if (!"marks".equals(entityName)) throw new JSONException("The local operation queue contains an unsupported record type.");
+            OfflineMarkChange.validateRow(payload.getJSONObject("data"));
+            OfflineMarkChange.upsertSnapshot(merged, payload.getJSONObject("data"));
+        }
+        OfflineSnapshotValidator.validate(merged);
+        dao.saveSyncResult(encrypt(merged.toString()), savedAt, removeIds, updateEntities);
+    }
+
+    /** Resolve a conflict only after an explicit choice: keep the phone value against the latest base, or adopt website data. */
+    public synchronized void resolveMarkConflict(long operationId, boolean keepPhoneValue) throws Exception {
+        String raw = getSnapshot();
+        if (raw == null) throw new JSONException("The local snapshot is unavailable; the conflict was not changed.");
+        JSONObject snapshot = new JSONObject(raw);
+        OfflineSnapshotValidator.validate(snapshot);
+        OfflinePendingOperationEntity found = null;
+        JSONObject payload = null;
+        for (OfflinePendingOperationEntity entity : dao.getOperations()) {
+            if (entity.id == operationId) {
+                found = entity;
+                payload = new JSONObject(decrypt(entity.payloadCipher));
+                break;
+            }
+        }
+        if (found == null || !OP_CONFLICT.equals(found.status) || payload == null) throw new JSONException("This mark no longer has an unresolved conflict.");
+        String key = payload.optString("key");
+        if (keepPhoneValue) {
+            Object remoteHash = payload.opt("remoteHash");
+            payload.put("baseHash", remoteHash == null || remoteHash == JSONObject.NULL ? JSONObject.NULL : remoteHash);
+            payload.remove("remote");
+            payload.remove("remoteHash");
+            found.status = OP_PENDING;
+            found.updatedAt = currentTimestamp();
+            found.payloadCipher = encrypt(payload.toString());
+            String timestamp = currentTimestamp();
+            dao.resolveConflict(encrypt(snapshot.toString()), timestamp, operationId, found, false);
+        } else {
+            Object remoteValue = payload.opt("remote");
+            OfflineMarkChange.removeSnapshotMark(snapshot, key);
+            if (remoteValue instanceof JSONObject) OfflineMarkChange.upsertSnapshot(snapshot, (JSONObject) remoteValue);
+            String timestamp = currentTimestamp();
+            dao.resolveConflict(encrypt(snapshot.toString()), timestamp, operationId, null, true);
+        }
+    }
+
+    public synchronized int pendingOperationCount() {
+        return dao.getOperations().size();
+    }
+
+    public synchronized boolean hasPendingOperations() {
+        return pendingOperationCount() > 0;
+    }
+
     public synchronized void forgetAll() throws GeneralSecurityException {
+        dao.clearOperations();
         dao.clearState();
         try {
             KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
@@ -104,8 +278,14 @@ public final class OfflineCacheStore {
     }
 
     /** The Room database is app-process scoped and remains open while activities use the cache. */
-    public void close() {
-        // Room owns the shared database for the life of the app process.
+    public void close() { }
+
+    private static String combinedKey(String entity, String key) { return entity + "\u0000" + key; }
+
+    private static String currentTimestamp() {
+        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        format.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return format.format(new Date());
     }
 
     private static byte[] encrypt(String value) throws GeneralSecurityException {

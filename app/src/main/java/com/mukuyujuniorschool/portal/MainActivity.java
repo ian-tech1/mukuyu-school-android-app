@@ -799,11 +799,12 @@ public class MainActivity extends Activity {
         }
         syncInProgress = true;
         if (!backgroundRefresh) {
-            syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Downloading the approved offline records securely…", true, false);
+            syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Checking pending mark edits and downloading the approved records securely…", true, false);
         }
         syncExecutor.execute(() -> {
             String errorMessage = null;
             int learnerCount = 0;
+            int unresolvedCount = 0;
             try {
                 String token = pairingCode == null ? offlineCacheStore.getToken() : null;
                 if (pairingCode != null) {
@@ -817,7 +818,8 @@ public class MainActivity extends Activity {
                 }
                 if (token == null || token.isEmpty()) throw new java.io.IOException("Pair this phone with a Super Admin one-use code before syncing.");
                 JSONObject syncRequest = new JSONObject();
-                syncRequest.put("changes", new JSONArray());
+                JSONArray queuedChanges = offlineCacheStore.getSyncChanges();
+                syncRequest.put("changes", queuedChanges);
                 JSONObject syncResponse;
                 try {
                     syncResponse = postSyncJson("/api/offline-sync", syncRequest, token);
@@ -831,11 +833,15 @@ public class MainActivity extends Activity {
                 JSONObject snapshot = syncResponse.optJSONObject("snapshot");
                 if (snapshot == null) throw new java.io.IOException("The school server returned no offline data snapshot.");
                 OfflineSnapshotValidator.validate(snapshot);
+                JSONArray applied = syncResponse.optJSONArray("applied");
+                JSONArray conflicts = syncResponse.optJSONArray("conflicts");
+                if (applied == null || conflicts == null) throw new java.io.IOException("The school server returned an incomplete sync result. Local edits were preserved.");
                 SimpleDateFormat timestampFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
                 timestampFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
                 String timestamp = timestampFormat.format(new Date());
-                offlineCacheStore.saveSnapshot(snapshot.toString(), timestamp);
+                offlineCacheStore.applySyncResult(snapshot, applied, conflicts, timestamp);
                 learnerCount = snapshot.optJSONArray("learners").length();
+                unresolvedCount = offlineCacheStore.pendingOperationCount();
             } catch (Exception exception) {
                 errorMessage = exception.getMessage() == null ? "Synchronization failed. Check the connection and retry." : exception.getMessage();
             } finally {
@@ -843,6 +849,7 @@ public class MainActivity extends Activity {
             }
             final String finalError = errorMessage;
             final int finalLearnerCount = learnerCount;
+            final int finalUnresolvedCount = unresolvedCount;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 syncInProgress = false;
@@ -852,7 +859,11 @@ public class MainActivity extends Activity {
                 }
                 if (finalError == null) {
                     if (!backgroundRefresh) {
-                        Toast.makeText(this, "Offline snapshot updated: " + finalLearnerCount + " learners. The Windows app can pull the same supported records using Refresh from school.", Toast.LENGTH_LONG).show();
+                        if (finalUnresolvedCount > 0) {
+                            Toast.makeText(this, "School snapshot checked. " + finalUnresolvedCount + " mark change(s) remain pending or conflicted; review them in Offline school data. No unresolved edit was treated as accepted.", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(this, "School snapshot updated; sync queue is clear. " + finalLearnerCount + " learners cached.", Toast.LENGTH_LONG).show();
+                        }
                     }
                     refreshConnectionStatus();
                 } else if (!backgroundRefresh) {
@@ -1008,7 +1019,8 @@ public class MainActivity extends Activity {
                 Date downloadedAt = format.parse(savedAt);
                 stale = downloadedAt == null || now - downloadedAt.getTime() >= SNAPSHOT_AUTO_REFRESH_MS;
             }
-            if (stale) performOfflineSync(null, true);
+            boolean hasQueuedEdits = offlineCacheStore.getSyncChanges().length() > 0;
+            if (hasQueuedEdits || stale) performOfflineSync(null, true);
         } catch (Exception ignored) { }
     }
 
