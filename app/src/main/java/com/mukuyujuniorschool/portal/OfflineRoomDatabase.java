@@ -1,0 +1,83 @@
+package com.mukuyujuniorschool.portal;
+
+import androidx.room.Database;
+import androidx.room.RoomDatabase;
+import androidx.room.migration.Migration;
+import androidx.sqlite.db.SupportSQLiteDatabase;
+import android.database.Cursor;
+
+@Database(
+    entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class},
+    version = 4,
+    exportSchema = true
+)
+public abstract class OfflineRoomDatabase extends RoomDatabase {
+    public abstract OfflineCacheDao cacheDao();
+
+    /** Read-only integrity probe. A failed check is reported; this method never repairs or deletes data. */
+    public static boolean integrityCheckOk(SupportSQLiteDatabase database) {
+        Cursor cursor = database.query("PRAGMA quick_check(1)");
+        try {
+            return cursor.moveToFirst() && "ok".equalsIgnoreCase(cursor.getString(0));
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
+     * Version 1 was created by SQLiteOpenHelper with the same private database name.
+     * Rebuild the one cache table to Room's NOT NULL primary-key schema while copying
+     * all encrypted bytes and timestamps verbatim inside Room's migration transaction.
+     */
+    public static final Migration MIGRATION_1_2 = new Migration(1, 2) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("CREATE TABLE IF NOT EXISTS `offline_state_room_new` ("
+                + "`id` INTEGER NOT NULL, `token_cipher` BLOB, `snapshot_cipher` BLOB, `saved_at` TEXT, "
+                + "PRIMARY KEY(`id`))");
+            database.execSQL("INSERT INTO `offline_state_room_new` (`id`, `token_cipher`, `snapshot_cipher`, `saved_at`) "
+                + "SELECT `id`, `token_cipher`, `snapshot_cipher`, `saved_at` FROM `offline_state`");
+            database.execSQL("DROP TABLE `offline_state`");
+            database.execSQL("ALTER TABLE `offline_state_room_new` RENAME TO `offline_state`");
+            database.execSQL("CREATE TABLE IF NOT EXISTS `offline_database_info` ("
+                + "`id` INTEGER NOT NULL, `initialized_at` TEXT NOT NULL, PRIMARY KEY(`id`))");
+            database.execSQL("INSERT OR IGNORE INTO `offline_database_info` (`id`, `initialized_at`) "
+                + "VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))");
+        }
+    };
+
+    /** Add the encrypted local operation queue without modifying existing cache rows. */
+    public static final Migration MIGRATION_2_3 = new Migration(2, 3) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("CREATE TABLE IF NOT EXISTS `offline_pending_operations` ("
+                + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `payload_cipher` BLOB NOT NULL, "
+                + "`status` TEXT NOT NULL, `updated_at` TEXT NOT NULL)");
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_offline_pending_operations_status` "
+                + "ON `offline_pending_operations` (`status`)");
+        }
+    };
+
+    /** Add nullable sync metadata without rewriting or discarding any existing rows. */
+    public static final Migration MIGRATION_3_4 = new Migration(3, 4) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE `offline_database_info` ADD COLUMN `last_sync_attempt_at` TEXT");
+            database.execSQL("ALTER TABLE `offline_database_info` ADD COLUMN `last_successful_sync_at` TEXT");
+            database.execSQL("ALTER TABLE `offline_database_info` ADD COLUMN `last_sync_status` TEXT");
+        }
+    };
+
+    public static final Migration[] ALL_MIGRATIONS = {
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4
+    };
+
+    public static final RoomDatabase.Callback INITIALIZATION_CALLBACK = new RoomDatabase.Callback() {
+        @Override
+        public void onCreate(SupportSQLiteDatabase database) {
+            super.onCreate(database);
+            database.execSQL("INSERT OR IGNORE INTO `offline_database_info` (`id`, `initialized_at`) "
+                + "VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))");
+        }
+    };
+}

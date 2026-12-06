@@ -37,6 +37,16 @@
         android:textColor="@color/school_gold"
         android:textSize="14sp" />
 
+    <TextView
+        android:id="@+id/splash_database_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="18dp"
+        android:gravity="center"
+        android:text="Preparing the on-device database…"
+        android:textColor="@color/school_white"
+        android:textSize="12sp" />
+
     <ProgressBar
         android:id="@+id/splash_progress"
         style="?android:attr/progressBarStyleSmall"

@@ -36,9 +36,8 @@ jobs:
         shell: bash
         run: |
           echo "ANDROID_VERSION_CODE=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))" >> "$GITHUB_ENV"
-          echo "ANDROID_VERSION_NAME=1.0.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+          echo "ANDROID_VERSION_NAME=2.0.${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
       - name: Install Android 6 emulator image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
@@ -153,7 +152,6 @@ jobs:
           grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_CERTIFICATE_SHA256" "$RUNNER_TEMP/previous-apksigner.txt"
           echo "ANDROID_PREVIOUS_RELEASE_APK=$previous_dir/Mukuyu-Junior-School.apk" >> "$GITHUB_ENV"
       - name: Boot clean Android 6 emulator
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         shell: bash
         run: |
           set -euo pipefail
@@ -198,8 +196,7 @@ jobs:
           "$ADB" shell settings put global window_animation_scale 0
           "$ADB" shell settings put global transition_animation_scale 0
           "$ADB" shell settings put global animator_duration_scale 0
-      - name: Test encrypted offline backup on Android 6
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: Test Room initialization, legacy migration, and encrypted backup on Android 6
         shell: bash
         run: |
           set -euo pipefail
@@ -249,7 +246,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mukuyu-junior-school-android-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/schemas/**/*.json
           if-no-files-found: error
           retention-days: 30
       - name: Publish permanent APK release

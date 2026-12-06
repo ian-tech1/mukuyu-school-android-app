@@ -91,6 +91,7 @@ public class MainActivity extends Activity {
     private ProgressBar loadingProgress;
     private TextView displayModeButton;
     private OfflineCacheStore offlineCacheStore;
+    private String offlineDatabaseError;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private boolean syncInProgress;
     private ProgressDialog syncProgressDialog;
@@ -139,7 +140,13 @@ public class MainActivity extends Activity {
         loadingProgress = findViewById(R.id.loading_progress);
         displayModeButton = findViewById(R.id.display_mode_button);
         desktopMode = getPreferences(Context.MODE_PRIVATE).getBoolean("desktop_mode", true);
-        offlineCacheStore = new OfflineCacheStore(this);
+        offlineDatabaseError = getIntent() == null ? null : getIntent().getStringExtra("offline_database_error");
+        try {
+            offlineCacheStore = new OfflineCacheStore(this);
+            offlineDatabaseError = null;
+        } catch (Exception exception) {
+            offlineDatabaseError = "The local database could not be opened. Existing local data was not erased.";
+        }
 
         configureSystemBars();
         configureWebView(portalWebView, true);
@@ -162,6 +169,25 @@ public class MainActivity extends Activity {
         } else {
             portalWebView.loadUrl(PORTAL_URL);
         }
+        handlePairingLink(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handlePairingLink(intent);
+    }
+
+    private void handlePairingLink(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
+        String code = PairingCodeLink.extractCode(intent.getDataString());
+        Intent consumedIntent = new Intent(intent);
+        consumedIntent.setAction(Intent.ACTION_MAIN);
+        consumedIntent.setData(null);
+        setIntent(consumedIntent);
+        if (code != null) promptForPairingCode(code);
+        else Toast.makeText(this, "This pairing QR link is invalid or incomplete. Ask the Super Admin for a new code.", Toast.LENGTH_LONG).show();
     }
 
     private int getColorCompat(int colorId) {
@@ -713,6 +739,12 @@ public class MainActivity extends Activity {
 
     private void beginOfflineSync() {
         if (syncInProgress) return;
+        if (offlineCacheStore == null) {
+            Toast.makeText(this, offlineDatabaseError == null
+                ? "The local offline database is unavailable. No local records were deleted."
+                : offlineDatabaseError, Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!isNetworkAvailable()) {
             Toast.makeText(this, "Connect to the internet to refresh the offline snapshot. Previously saved records remain available offline.", Toast.LENGTH_LONG).show();
             openOfflineData();
@@ -722,23 +754,24 @@ public class MainActivity extends Activity {
         try {
             token = offlineCacheStore.getToken();
         } catch (Exception exception) {
-            Toast.makeText(this, "Secure phone storage could not be opened. Clear the offline cache and pair this phone again.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Secure phone storage could not be opened. No local records were deleted; contact the school administrator before clearing or reinstalling the app.", Toast.LENGTH_LONG).show();
             return;
         }
-        if (token == null || token.isEmpty()) promptForPairingCode();
+        if (token == null || token.isEmpty()) promptForPairingCode(null);
         else performOfflineSync(null);
     }
 
-    private void promptForPairingCode() {
+    private void promptForPairingCode(String initialCode) {
         EditText codeInput = new EditText(this);
         codeInput.setSingleLine(true);
         codeInput.setHint("24-character one-use code");
         codeInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
         codeInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.AllCaps(), new android.text.InputFilter.LengthFilter(24)});
         codeInput.setPadding(dp(16), dp(8), dp(16), dp(8));
+        if (initialCode != null) codeInput.setText(initialCode);
         new AlertDialog.Builder(this)
-            .setTitle("Pair this phone")
-            .setMessage("While online, ask the school Super Admin to create a one-use code in Settings → Device synchronization. The code expires after 10 minutes and can pair only one device; each approved phone or laptop needs its own code.")
+            .setTitle(initialCode == null ? "Pair this phone" : "Confirm phone pairing")
+            .setMessage("This one-use code authorizes this phone with the school HTTPS service; it is not a direct Wi-Fi or hotspot link. It expires after 10 minutes. Pairing requires internet, and confirming a new code replaces this phone's previous pairing token.")
             .setView(codeInput)
             .setNegativeButton("Cancel", (dialog, which) -> dialog.dismiss())
             .setPositiveButton("Pair and sync", (dialog, which) -> {
@@ -758,16 +791,26 @@ public class MainActivity extends Activity {
 
     private void performOfflineSync(String pairingCode, boolean backgroundRefresh) {
         if (syncInProgress) return;
+        if (offlineCacheStore == null) {
+            if (!backgroundRefresh) Toast.makeText(this, offlineDatabaseError == null
+                ? "The local offline database is unavailable. No local records were deleted."
+                : offlineDatabaseError, Toast.LENGTH_LONG).show();
+            return;
+        }
         syncInProgress = true;
         if (!backgroundRefresh) {
-            syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Downloading the approved offline records securely…", true, false);
+            syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Checking pending mark edits and downloading the approved records securely…", true, false);
         }
         syncExecutor.execute(() -> {
             String errorMessage = null;
             int learnerCount = 0;
+            int unresolvedCount = 0;
+            String syncAttemptAt = null;
+            boolean syncResultCommitted = false;
             try {
-                String token = offlineCacheStore.getToken();
-                if ((token == null || token.isEmpty()) && pairingCode != null) {
+                syncAttemptAt = offlineCacheStore.recordSyncStarted();
+                String token = pairingCode == null ? offlineCacheStore.getToken() : null;
+                if (pairingCode != null) {
                     JSONObject pairRequest = new JSONObject();
                     pairRequest.put("code", pairingCode);
                     pairRequest.put("deviceName", "Mukuyu Android phone");
@@ -778,7 +821,8 @@ public class MainActivity extends Activity {
                 }
                 if (token == null || token.isEmpty()) throw new java.io.IOException("Pair this phone with a Super Admin one-use code before syncing.");
                 JSONObject syncRequest = new JSONObject();
-                syncRequest.put("changes", new JSONArray());
+                JSONArray queuedChanges = offlineCacheStore.getSyncChanges();
+                syncRequest.put("changes", queuedChanges);
                 JSONObject syncResponse;
                 try {
                     syncResponse = postSyncJson("/api/offline-sync", syncRequest, token);
@@ -792,18 +836,25 @@ public class MainActivity extends Activity {
                 JSONObject snapshot = syncResponse.optJSONObject("snapshot");
                 if (snapshot == null) throw new java.io.IOException("The school server returned no offline data snapshot.");
                 OfflineSnapshotValidator.validate(snapshot);
+                JSONArray applied = syncResponse.optJSONArray("applied");
+                JSONArray conflicts = syncResponse.optJSONArray("conflicts");
+                if (applied == null || conflicts == null) throw new java.io.IOException("The school server returned an incomplete sync result. Local edits were preserved.");
                 SimpleDateFormat timestampFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
                 timestampFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
                 String timestamp = timestampFormat.format(new Date());
-                offlineCacheStore.saveSnapshot(snapshot.toString(), timestamp);
+                offlineCacheStore.applySyncResult(snapshot, applied, conflicts, timestamp);
+                syncResultCommitted = true;
                 learnerCount = snapshot.optJSONArray("learners").length();
+                unresolvedCount = offlineCacheStore.pendingOperationCount();
             } catch (Exception exception) {
+                if (syncAttemptAt != null && !syncResultCommitted) offlineCacheStore.recordSyncFailure(syncAttemptAt);
                 errorMessage = exception.getMessage() == null ? "Synchronization failed. Check the connection and retry." : exception.getMessage();
             } finally {
                 if (isFinishing() || isDestroyed()) offlineCacheStore.close();
             }
             final String finalError = errorMessage;
             final int finalLearnerCount = learnerCount;
+            final int finalUnresolvedCount = unresolvedCount;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 syncInProgress = false;
@@ -813,7 +864,11 @@ public class MainActivity extends Activity {
                 }
                 if (finalError == null) {
                     if (!backgroundRefresh) {
-                        Toast.makeText(this, "Offline snapshot updated: " + finalLearnerCount + " learners. The Windows app can pull the same supported records using Refresh from school.", Toast.LENGTH_LONG).show();
+                        if (finalUnresolvedCount > 0) {
+                            Toast.makeText(this, "School snapshot checked. " + finalUnresolvedCount + " mark change(s) remain pending or conflicted; review them in Offline school data. No unresolved edit was treated as accepted.", Toast.LENGTH_LONG).show();
+                        } else {
+                            Toast.makeText(this, "School snapshot updated; sync queue is clear. " + finalLearnerCount + " learners cached.", Toast.LENGTH_LONG).show();
+                        }
                     }
                     refreshConnectionStatus();
                 } else if (!backgroundRefresh) {
@@ -954,7 +1009,7 @@ public class MainActivity extends Activity {
     }
 
     private void maybeAutoRefreshSnapshot() {
-        if (syncInProgress || !isNetworkAvailable()) return;
+        if (offlineCacheStore == null || syncInProgress || !isNetworkAvailable()) return;
         long now = System.currentTimeMillis();
         if (now - lastAutoSnapshotCheckAt < AUTO_REFRESH_CHECK_COOLDOWN_MS) return;
         lastAutoSnapshotCheckAt = now;
@@ -969,7 +1024,8 @@ public class MainActivity extends Activity {
                 Date downloadedAt = format.parse(savedAt);
                 stale = downloadedAt == null || now - downloadedAt.getTime() >= SNAPSHOT_AUTO_REFRESH_MS;
             }
-            if (stale) performOfflineSync(null, true);
+            boolean hasQueuedEdits = offlineCacheStore.getSyncChanges().length() > 0;
+            if (hasQueuedEdits || stale) performOfflineSync(null, true);
         } catch (Exception ignored) { }
     }
 

@@ -24,8 +24,8 @@ A native Android application written in Java and XML. It opens the existing Muku
 
 ## Pair and synchronize
 
-1. **Admin creates a code:** while online, the Super Admin signs in to the school portal and opens **Settings → Device synchronization → Create device pairing code**. The code is displayed once, can be used once, expires after 10 minutes, and authorizes one device. Create a separate code for every approved phone or laptop and send it privately. It is not a staff password.
-2. **Pair this phone online:** connect the phone to Wi-Fi, mobile data, or an internet-enabled hotspot. In the Android app tap **Sync**, enter this phone's code, and choose **Pair and sync**. The phone connects to the school service over HTTPS. It does not receive Neon/database credentials and does not pair directly with Windows, another phone, Bluetooth, or a hotspot. If a later sync reports that the phone is unpaired or access was revoked, the app clears only its saved pairing token and keeps the encrypted offline snapshot; pair again with a fresh Super Admin code.
+1. **Admin creates a code:** while online, the Super Admin signs in to the school portal and opens **Settings → Offline Pairing & Sync → Create device pairing code**. The code is displayed once, can be used once, expires after 10 minutes, and authorizes one device. Create a separate code for every approved phone or laptop; it is not a staff password.
+2. **Pair this phone online by QR or code:** connect the phone to Wi-Fi, mobile data, or an internet-enabled hotspot. Scan the pairing QR with the phone's camera/QR reader and open MUKUYU JUNIOR SCHOOL; the app validates the short-lived link and asks you to confirm. If QR opening is unavailable, tap **Sync**, enter the displayed 24-character code, and choose **Pair and sync**. The phone connects to the school service over HTTPS. It does not receive Neon/database credentials and does not pair directly with Windows, another phone, Bluetooth, or a hotspot. If a later sync reports that the phone is unpaired or access was revoked, the app clears only its saved pairing token and keeps the encrypted offline snapshot; pair again with a fresh Super Admin code.
 3. **Read offline:** after the first successful download, tap **Offline** to view the encrypted snapshot saved on this phone. It includes supported academic setup, learners, marks, daily attendance, and term notes. Check the **Last downloaded** time; sync again online before relying on records that may have changed.
 4. **Refresh Android:** whenever online, tap **Sync** to download a fresh snapshot from the school service. Android sends no local changes; the offline view is strictly read-only and there is no offline edit queue.
 5. **Synchronize Windows separately:** pair the laptop with its own Super Admin code. In Windows, **Refresh from school (download only)** downloads server records to its local database; **Sync now (two-way)** is a separate manual transfer of supported laptop changes and server updates. Both devices connect separately to the school HTTPS service. A phone hotspot supplies internet only; it does not copy data between devices.
@@ -39,12 +39,12 @@ A native Android application written in Java and XML. It opens the existing Muku
 
 ## Install from GitHub Releases
 
-1. On the Redmi 14C, open the public [MUKUYU JS Releases page](https://github.com/ian-tech1/mukuyujs/releases) and choose the latest release tagged `android-*`. The native app repository also keeps its signed build in its [private Android Releases page](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest) for users who have repository access.
-2. Download **Mukuyu-Junior-School.apk**.
+1. On the Redmi 14C, sign in to GitHub with access to this private repository and open the [latest signed Android release](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest). Choose the latest release titled **MUKUYU JUNIOR SCHOOL Android 2.0…** (tag format `android-v2.0.<run>.<attempt>`).
+2. Download **Mukuyu-Junior-School.apk** from that release. The filename remains stable; the Android version code and `2.0…` version name distinguish it from earlier builds and allow an in-place upgrade under the existing package ID.
 3. Open the downloaded APK. If Android asks, allow your browser or file manager to install apps from this source, then choose **Install**.
 4. Open **MUKUYU JUNIOR SCHOOL**. Portal features require internet; the separate Offline screen becomes useful after the first successful sync.
 
-Each successful push to `main` is built as a release-signed APK and published to GitHub Releases. Pull requests and manual debug builds remain available as temporary Actions artifacts.
+Each successful push to `main` is built as a release-signed APK and published to GitHub Releases after signature, integrity, Android 6 clean-install, and same-certificate upgrade checks. GitHub Actions assigns a new version code and a `2.0.<run>.<attempt>` version name to each build; pull requests and manual feature-branch builds remain temporary debug artifacts, not the signed release.
 
 ## Build in Android Studio
 

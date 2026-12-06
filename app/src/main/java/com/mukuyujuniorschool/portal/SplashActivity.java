@@ -16,11 +16,24 @@ import android.view.animation.Animation;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class SplashActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService databaseExecutor = Executors.newSingleThreadExecutor();
+    private boolean databaseInitializationComplete;
+    private boolean minimumSplashTimeComplete;
+    private String databaseInitializationError;
     private final Runnable openPortal = () -> {
-        startActivity(new Intent(SplashActivity.this, MainActivity.class));
+        if (!databaseInitializationComplete || !minimumSplashTimeComplete || isFinishing() || isDestroyed()) return;
+        Intent main = new Intent(SplashActivity.this, MainActivity.class);
+        if (databaseInitializationError != null) main.putExtra("offline_database_error", databaseInitializationError);
+        if (getIntent() != null && Intent.ACTION_VIEW.equals(getIntent().getAction())) {
+            main.setAction(Intent.ACTION_VIEW);
+            main.setData(getIntent().getData());
+        }
+        startActivity(main);
         finish();
         overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
     };
@@ -74,7 +87,30 @@ public class SplashActivity extends Activity {
         fade.setRepeatCount(1);
         logo.startAnimation(fade);
         findViewById(R.id.splash_content).setVisibility(View.VISIBLE);
-        handler.postDelayed(openPortal, 1500L);
+        TextView databaseStatus = findViewById(R.id.splash_database_status);
+        databaseStatus.setText("Preparing the on-device Room/SQLite database…");
+        databaseExecutor.execute(() -> {
+            String readyStatus = null;
+            String initializationError = null;
+            try {
+                OfflineCacheStore store = new OfflineCacheStore(getApplicationContext());
+                readyStatus = store.getDatabaseStatus();
+            } catch (Exception exception) {
+                initializationError = "The local database could not be opened. Existing local data was not erased.";
+            }
+            final String status = readyStatus;
+            final String error = initializationError;
+            runOnUiThread(() -> {
+                databaseInitializationComplete = true;
+                databaseInitializationError = error;
+                databaseStatus.setText(error == null ? status : error + " Offline records are unavailable until it is repaired.");
+                openPortal.run();
+            });
+        });
+        handler.postDelayed(() -> {
+            minimumSplashTimeComplete = true;
+            openPortal.run();
+        }, 1500L);
     }
 
     private int dp(int value) {
@@ -84,6 +120,7 @@ public class SplashActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(openPortal);
+        databaseExecutor.shutdown();
         super.onDestroy();
     }
 }

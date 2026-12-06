@@ -3,7 +3,7 @@ plugins {
 }
 
 def configuredVersionCode = System.getenv('ANDROID_VERSION_CODE') ?: '1'
-def configuredVersionName = System.getenv('ANDROID_VERSION_NAME') ?: '1.0.0'
+def configuredVersionName = System.getenv('ANDROID_VERSION_NAME') ?: '2.0.0'
 
 android {
     namespace 'com.mukuyujuniorschool.portal'
@@ -16,6 +16,11 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         versionCode = configuredVersionCode.toInteger()
         versionName = configuredVersionName
+        javaCompileOptions {
+            annotationProcessorOptions {
+                arguments += ["room.schemaLocation": "$projectDir/schemas".toString()]
+            }
+        }
     }
 
     compileOptions {
@@ -33,6 +38,8 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.room:room-runtime:2.7.2'
+    annotationProcessor 'androidx.room:room-compiler:2.7.2'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
     androidTestImplementation 'androidx.test:runner:1.6.2'
