@@ -216,6 +216,10 @@ jobs:
           timeout 120s "$ADB" install -r "$apk"
           "$ADB" shell pm path "$package" | grep -F 'package:'
           "$ADB" shell dumpsys package "$package" | grep -F "versionName=$ANDROID_VERSION_NAME"
+          launch_output="$(timeout 30s "$ADB" shell am start -W -n "$package/.MainActivity" | tr -d '\r')"
+          printf '%s\n' "$launch_output"
+          grep -F 'Status: ok' <<< "$launch_output"
+          timeout 20s "$ADB" shell pidof "$package"
       - name: Assemble installable debug APK
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: ./gradlew --no-daemon --stacktrace assembleDebug
