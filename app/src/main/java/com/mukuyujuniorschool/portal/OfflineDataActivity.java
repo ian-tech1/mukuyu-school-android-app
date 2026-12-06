@@ -140,7 +140,7 @@ public final class OfflineDataActivity extends Activity {
             if (raw == null || raw.trim().isEmpty()) {
                 cachedSnapshot = null;
                 searchInput.setEnabled(false);
-                savedAtView.setText("No offline snapshot is stored on this phone yet.");
+                savedAtView.setText("No offline snapshot is stored on this phone yet." + syncMetadataSummary());
                 refreshPendingStatus();
                 findViewById(R.id.offline_mark_entry_button).setEnabled(false);
                 countsView.setText("Connect to the internet, pair this phone using a Super Admin one-use code, then tap Sync.");
@@ -159,7 +159,8 @@ public final class OfflineDataActivity extends Activity {
             findViewById(R.id.offline_mark_entry_button).setEnabled(localPairingToken != null && !localPairingToken.isEmpty());
             String savedAt = store.getSavedAt();
             savedAtView.setText("Last downloaded: " + formatTimestamp(savedAt)
-                + "\n" + formatSnapshotFreshness(savedAt));
+                + "\n" + formatSnapshotFreshness(savedAt)
+                + syncMetadataSummary());
             String[] entities = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
             StringBuilder counts = new StringBuilder("Cached record totals\n");
             for (String entity : entities) {
@@ -182,6 +183,21 @@ public final class OfflineDataActivity extends Activity {
             pendingStatusView.setText("Pending mark status could not be opened securely. The saved queue was not cleared.");
             findViewById(R.id.offline_mark_entry_button).setEnabled(false);
         }
+    }
+
+    private String syncMetadataSummary() {
+        String successfulAt = store.getLastSuccessfulSyncAt();
+        String attemptAt = store.getLastSyncAttemptAt();
+        String status = store.getLastSyncStatus();
+        String statusText;
+        if ("in_progress".equals(status)) statusText = "Most recent attempt was interrupted or is still in progress.";
+        else if ("failed".equals(status)) statusText = "Most recent sync attempt failed; saved records and earlier successful-sync time were kept.";
+        else if ("completed_with_pending".equals(status)) statusText = "Server response was saved, but local changes remain pending or conflicted; this is not a fully synchronized state.";
+        else if ("completed".equals(status)) statusText = "Most recent sync completed with no pending local changes.";
+        else statusText = "No sync attempt has been recorded.";
+        return "\nLast fully successful sync: " + (successfulAt == null ? "none recorded" : formatTimestamp(successfulAt))
+            + "\nLatest sync attempt: " + (attemptAt == null ? "none recorded" : formatTimestamp(attemptAt))
+            + "\n" + statusText;
     }
 
     private void renderRecords(JSONObject snapshot, String searchText) {

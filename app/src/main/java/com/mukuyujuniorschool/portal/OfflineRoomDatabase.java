@@ -8,7 +8,7 @@ import android.database.Cursor;
 
 @Database(
     entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class},
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 public abstract class OfflineRoomDatabase extends RoomDatabase {
@@ -56,6 +56,20 @@ public abstract class OfflineRoomDatabase extends RoomDatabase {
             database.execSQL("CREATE INDEX IF NOT EXISTS `index_offline_pending_operations_status` "
                 + "ON `offline_pending_operations` (`status`)");
         }
+    };
+
+    /** Add nullable sync metadata without rewriting or discarding any existing rows. */
+    public static final Migration MIGRATION_3_4 = new Migration(3, 4) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE `offline_database_info` ADD COLUMN `last_sync_attempt_at` TEXT");
+            database.execSQL("ALTER TABLE `offline_database_info` ADD COLUMN `last_successful_sync_at` TEXT");
+            database.execSQL("ALTER TABLE `offline_database_info` ADD COLUMN `last_sync_status` TEXT");
+        }
+    };
+
+    public static final Migration[] ALL_MIGRATIONS = {
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4
     };
 
     public static final RoomDatabase.Callback INITIALIZATION_CALLBACK = new RoomDatabase.Callback() {

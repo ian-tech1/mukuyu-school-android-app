@@ -37,6 +37,9 @@ public interface OfflineCacheDao {
     @Query("SELECT * FROM offline_pending_operations ORDER BY id")
     List<OfflinePendingOperationEntity> getOperations();
 
+    @Query("SELECT COUNT(*) FROM offline_pending_operations")
+    int countOperations();
+
     @Query("DELETE FROM offline_pending_operations WHERE id = :id")
     void deleteOperation(long id);
 
@@ -55,6 +58,9 @@ public interface OfflineCacheDao {
         saveSnapshotCipher(snapshotCipher, savedAt);
         for (Long id : deleteIds) deleteOperation(id);
         for (OfflinePendingOperationEntity operation : updatedOperations) saveOperation(operation);
+        boolean fullySuccessful = countOperations() == 0;
+        String status = fullySuccessful ? "completed" : "completed_with_pending";
+        saveSyncCompleted(savedAt, status, fullySuccessful);
     }
 
     @Transaction
@@ -70,4 +76,54 @@ public interface OfflineCacheDao {
 
     @Query("SELECT initialized_at FROM offline_database_info WHERE id = 1 LIMIT 1")
     String getInitializedAt();
+
+    @Query("SELECT last_sync_attempt_at FROM offline_database_info WHERE id = 1 LIMIT 1")
+    String getLastSyncAttemptAt();
+
+    @Query("SELECT last_successful_sync_at FROM offline_database_info WHERE id = 1 LIMIT 1")
+    String getLastSuccessfulSyncAt();
+
+    @Query("SELECT last_sync_status FROM offline_database_info WHERE id = 1 LIMIT 1")
+    String getLastSyncStatus();
+
+    @Query("UPDATE offline_database_info SET last_sync_attempt_at = :timestamp, last_sync_status = 'in_progress' WHERE id = 1")
+    int updateSyncStarted(String timestamp);
+
+    @Query("INSERT OR IGNORE INTO offline_database_info (id, initialized_at, last_sync_attempt_at, last_successful_sync_at, last_sync_status) "
+        + "VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), :timestamp, NULL, 'in_progress')")
+    void insertSyncStarted(String timestamp);
+
+    @Transaction
+    default void recordSyncStarted(String timestamp) {
+        if (updateSyncStarted(timestamp) == 0) insertSyncStarted(timestamp);
+    }
+
+    @Query("UPDATE offline_database_info SET last_sync_attempt_at = :timestamp, last_sync_status = 'failed' WHERE id = 1")
+    int updateSyncFailed(String timestamp);
+
+    @Query("INSERT OR IGNORE INTO offline_database_info (id, initialized_at, last_sync_attempt_at, last_successful_sync_at, last_sync_status) "
+        + "VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), :timestamp, NULL, 'failed')")
+    void insertSyncFailed(String timestamp);
+
+    @Transaction
+    default void recordSyncFailed(String timestamp) {
+        if (updateSyncFailed(timestamp) == 0) insertSyncFailed(timestamp);
+    }
+
+    @Query("UPDATE offline_database_info SET last_sync_attempt_at = :timestamp, "
+        + "last_successful_sync_at = CASE WHEN :fullySuccessful THEN :timestamp ELSE last_successful_sync_at END, "
+        + "last_sync_status = :status WHERE id = 1")
+    int updateSyncCompleted(String timestamp, String status, boolean fullySuccessful);
+
+    @Query("INSERT OR IGNORE INTO offline_database_info (id, initialized_at, last_sync_attempt_at, last_successful_sync_at, last_sync_status) "
+        + "VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), :timestamp, "
+        + "CASE WHEN :fullySuccessful THEN :timestamp ELSE NULL END, :status)")
+    void insertSyncCompleted(String timestamp, String status, boolean fullySuccessful);
+
+    @Transaction
+    default void saveSyncCompleted(String timestamp, String status, boolean fullySuccessful) {
+        if (updateSyncCompleted(timestamp, status, fullySuccessful) == 0) {
+            insertSyncCompleted(timestamp, status, fullySuccessful);
+        }
+    }
 }

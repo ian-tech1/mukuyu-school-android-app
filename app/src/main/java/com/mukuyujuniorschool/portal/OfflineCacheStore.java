@@ -65,7 +65,7 @@ public final class OfflineCacheStore {
                     context,
                     OfflineRoomDatabase.class,
                     DB_NAME)
-                .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
+                .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
                 .addCallback(OfflineRoomDatabase.INITIALIZATION_CALLBACK)
                 // Existing cache callers use this compatibility facade; network and bulk work run off-thread.
                 .allowMainThreadQueries()
@@ -107,6 +107,34 @@ public final class OfflineCacheStore {
     public synchronized String getSavedAt() {
         OfflineStateEntity state = dao.getState();
         return state == null ? null : state.savedAt;
+    }
+
+    public synchronized String getLastSyncAttemptAt() {
+        return dao.getLastSyncAttemptAt();
+    }
+
+    public synchronized String getLastSuccessfulSyncAt() {
+        return dao.getLastSuccessfulSyncAt();
+    }
+
+    public synchronized String getLastSyncStatus() {
+        return dao.getLastSyncStatus();
+    }
+
+    /** Mark the durable beginning of a sync attempt so an interrupted process is visible after restart. */
+    public synchronized String recordSyncStarted() {
+        String timestamp = currentTimestamp();
+        dao.recordSyncStarted(timestamp);
+        return timestamp;
+    }
+
+    /** Record a failed request without advancing the last fully successful sync timestamp. */
+    public synchronized void recordSyncFailure(String timestamp) {
+        try {
+            dao.recordSyncFailed(timestamp);
+        } catch (Exception exception) {
+            Log.w("OfflineCacheStore", "Could not persist sync failure status (" + exception.getClass().getSimpleName() + ").");
+        }
     }
 
     public synchronized String getDatabaseStatus() {

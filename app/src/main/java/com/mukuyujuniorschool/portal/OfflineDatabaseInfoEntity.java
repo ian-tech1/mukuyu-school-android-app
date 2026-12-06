@@ -16,8 +16,21 @@ public final class OfflineDatabaseInfoEntity {
     @ColumnInfo(name = "initialized_at")
     public String initializedAt;
 
-    public OfflineDatabaseInfoEntity(int id, @NonNull String initializedAt) {
+    @ColumnInfo(name = "last_sync_attempt_at")
+    public String lastSyncAttemptAt;
+
+    @ColumnInfo(name = "last_successful_sync_at")
+    public String lastSuccessfulSyncAt;
+
+    @ColumnInfo(name = "last_sync_status")
+    public String lastSyncStatus;
+
+    public OfflineDatabaseInfoEntity(int id, @NonNull String initializedAt, String lastSyncAttemptAt,
+                                     String lastSuccessfulSyncAt, String lastSyncStatus) {
         this.id = id;
         this.initializedAt = initializedAt;
+        this.lastSyncAttemptAt = lastSyncAttemptAt;
+        this.lastSuccessfulSyncAt = lastSuccessfulSyncAt;
+        this.lastSyncStatus = lastSyncStatus;
     }
 }

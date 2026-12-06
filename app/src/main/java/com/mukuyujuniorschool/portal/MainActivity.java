@@ -805,7 +805,10 @@ public class MainActivity extends Activity {
             String errorMessage = null;
             int learnerCount = 0;
             int unresolvedCount = 0;
+            String syncAttemptAt = null;
+            boolean syncResultCommitted = false;
             try {
+                syncAttemptAt = offlineCacheStore.recordSyncStarted();
                 String token = pairingCode == null ? offlineCacheStore.getToken() : null;
                 if (pairingCode != null) {
                     JSONObject pairRequest = new JSONObject();
@@ -840,9 +843,11 @@ public class MainActivity extends Activity {
                 timestampFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
                 String timestamp = timestampFormat.format(new Date());
                 offlineCacheStore.applySyncResult(snapshot, applied, conflicts, timestamp);
+                syncResultCommitted = true;
                 learnerCount = snapshot.optJSONArray("learners").length();
                 unresolvedCount = offlineCacheStore.pendingOperationCount();
             } catch (Exception exception) {
+                if (syncAttemptAt != null && !syncResultCommitted) offlineCacheStore.recordSyncFailure(syncAttemptAt);
                 errorMessage = exception.getMessage() == null ? "Synchronization failed. Check the connection and retry." : exception.getMessage();
             } finally {
                 if (isFinishing() || isDestroyed()) offlineCacheStore.close();

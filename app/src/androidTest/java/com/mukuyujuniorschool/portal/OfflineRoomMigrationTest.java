@@ -6,6 +6,7 @@ import androidx.room.Room;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.AndroidJUnit4;
 import java.io.File;
+import java.util.Collections;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.assertArrayEquals;
@@ -24,7 +25,7 @@ public final class OfflineRoomMigrationTest {
         String name = "room_first_launch_test.db";
         context.deleteDatabase(name);
         OfflineRoomDatabase database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
-            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
+            .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
             .addCallback(OfflineRoomDatabase.INITIALIZATION_CALLBACK)
             .allowMainThreadQueries()
             .build();
@@ -32,7 +33,7 @@ public final class OfflineRoomMigrationTest {
             database.getOpenHelper().getWritableDatabase();
             assertNull(database.cacheDao().getState());
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(3, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
             assertTrue(OfflineRoomDatabase.integrityCheckOk(database.getOpenHelper().getReadableDatabase()));
             assertEquals(0, database.cacheDao().getOperations().size());
             byte[] encryptedOperation = new byte[]{12, 77, 4, 19, 58, 11};
@@ -40,7 +41,7 @@ public final class OfflineRoomMigrationTest {
                 0, encryptedOperation, OfflineCacheStore.OP_PENDING, "2026-11-04T10:15:00Z"));
             database.close();
             database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
-                .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
+                .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
                 .allowMainThreadQueries().build();
             assertEquals(1, database.cacheDao().getOperations().size());
             assertEquals(operationId, database.cacheDao().getOperations().get(0).id);
@@ -71,7 +72,7 @@ public final class OfflineRoomMigrationTest {
         legacy.close();
 
         OfflineRoomDatabase database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
-            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
+            .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
             .addCallback(OfflineRoomDatabase.INITIALIZATION_CALLBACK)
             .allowMainThreadQueries()
             .build();
@@ -82,7 +83,7 @@ public final class OfflineRoomMigrationTest {
             assertArrayEquals(snapshotCipher, state.snapshotCipher);
             assertEquals(savedAt, state.savedAt);
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(3, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
             assertEquals(0, database.cacheDao().getOperations().size());
         } finally {
             database.close();
@@ -113,7 +114,7 @@ public final class OfflineRoomMigrationTest {
         v2.close();
 
         OfflineRoomDatabase database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
-            .addMigrations(OfflineRoomDatabase.MIGRATION_1_2, OfflineRoomDatabase.MIGRATION_2_3)
+            .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
             .allowMainThreadQueries().build();
         try {
             OfflineStateEntity state = database.cacheDao().getState();
@@ -121,9 +122,86 @@ public final class OfflineRoomMigrationTest {
             assertArrayEquals(tokenCipher, state.tokenCipher);
             assertArrayEquals(snapshotCipher, state.snapshotCipher);
             assertEquals(savedAt, state.savedAt);
-            assertEquals(3, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
             assertNotNull(database.cacheDao().getInitializedAt());
             assertEquals(0, database.cacheDao().getOperations().size());
+        } finally {
+            database.close();
+            context.deleteDatabase(name);
+        }
+    }
+
+    @Test
+    public void versionThreeUpgradePreservesRowsAndTracksOnlyFullySuccessfulSyncs() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        String name = "room_v3_to_v4_sync_metadata_test.db";
+        context.deleteDatabase(name);
+        File path = context.getDatabasePath(name);
+        File parent = path.getParentFile();
+        if (parent != null) parent.mkdirs();
+        byte[] tokenCipher = new byte[]{31, 7, 5, 81};
+        byte[] snapshotCipher = new byte[]{92, 11, 14, 2, 55};
+        byte[] queueCipher = new byte[]{17, 66, 5, 33};
+        String downloadedAt = "2026-11-04T10:15:00Z";
+        SQLiteDatabase v3 = SQLiteDatabase.openOrCreateDatabase(path, null);
+        v3.execSQL("CREATE TABLE offline_state (id INTEGER NOT NULL PRIMARY KEY, token_cipher BLOB, snapshot_cipher BLOB, saved_at TEXT)");
+        v3.execSQL("CREATE TABLE offline_database_info (id INTEGER NOT NULL PRIMARY KEY, initialized_at TEXT NOT NULL)");
+        v3.execSQL("CREATE TABLE offline_pending_operations (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, payload_cipher BLOB NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL)");
+        v3.execSQL("CREATE INDEX index_offline_pending_operations_status ON offline_pending_operations (status)");
+        v3.execSQL("CREATE TABLE room_master_table (id INTEGER PRIMARY KEY, identity_hash TEXT)");
+        v3.execSQL("INSERT INTO room_master_table (id, identity_hash) VALUES (42, '98861ddae0ef2a29222790dbbe0d27b4')");
+        v3.execSQL("INSERT INTO offline_state (id, token_cipher, snapshot_cipher, saved_at) VALUES (1, ?, ?, ?)",
+            new Object[]{tokenCipher, snapshotCipher, downloadedAt});
+        v3.execSQL("INSERT INTO offline_database_info (id, initialized_at) VALUES (1, '2026-11-04T10:00:00Z')");
+        v3.execSQL("INSERT INTO offline_pending_operations (id, payload_cipher, status, updated_at) VALUES (9, ?, 'pending', ?)",
+            new Object[]{queueCipher, downloadedAt});
+        v3.setVersion(3);
+        v3.close();
+
+        OfflineRoomDatabase database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
+            .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries().build();
+        try {
+            OfflineCacheDao dao = database.cacheDao();
+            OfflineStateEntity state = dao.getState();
+            assertNotNull(state);
+            assertArrayEquals(tokenCipher, state.tokenCipher);
+            assertArrayEquals(snapshotCipher, state.snapshotCipher);
+            assertEquals(downloadedAt, state.savedAt);
+            assertEquals(9, dao.getOperations().get(0).id);
+            assertArrayEquals(queueCipher, dao.getOperations().get(0).payloadCipher);
+            assertEquals(4, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertNull(dao.getLastSyncAttemptAt());
+            assertNull(dao.getLastSuccessfulSyncAt());
+            assertNull(dao.getLastSyncStatus());
+
+            String startedAt = "2026-11-04T10:20:00Z";
+            dao.recordSyncStarted(startedAt);
+            assertEquals(startedAt, dao.getLastSyncAttemptAt());
+            assertEquals("in_progress", dao.getLastSyncStatus());
+            dao.recordSyncFailed("2026-11-04T10:21:00Z");
+            assertEquals("failed", dao.getLastSyncStatus());
+            assertNull(dao.getLastSuccessfulSyncAt());
+            dao.saveSyncResult(new byte[]{6, 8, 10}, "2026-11-04T10:22:00Z",
+                Collections.emptyList(), Collections.emptyList());
+            assertEquals("completed_with_pending", dao.getLastSyncStatus());
+            assertNull(dao.getLastSuccessfulSyncAt());
+            dao.deleteOperation(9);
+            dao.saveSyncResult(new byte[]{7, 9, 11}, "2026-11-04T10:23:00Z",
+                Collections.emptyList(), Collections.emptyList());
+            assertEquals("completed", dao.getLastSyncStatus());
+            assertEquals("2026-11-04T10:23:00Z", dao.getLastSuccessfulSyncAt());
+            dao.recordSyncStarted("2026-11-04T10:24:00Z");
+            dao.recordSyncFailed("2026-11-04T10:25:00Z");
+            assertEquals("failed", dao.getLastSyncStatus());
+            assertEquals("2026-11-04T10:23:00Z", dao.getLastSuccessfulSyncAt());
+            database.close();
+            database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
+                .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
+                .allowMainThreadQueries().build();
+            dao = database.cacheDao();
+            assertEquals("failed", dao.getLastSyncStatus());
+            assertEquals("2026-11-04T10:23:00Z", dao.getLastSuccessfulSyncAt());
         } finally {
             database.close();
             context.deleteDatabase(name);
