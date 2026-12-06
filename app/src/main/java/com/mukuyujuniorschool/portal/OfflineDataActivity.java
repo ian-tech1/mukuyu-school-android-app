@@ -149,10 +149,10 @@ public final class OfflineDataActivity extends Activity {
             String savedAt = store.getSavedAt();
             authorizedWorkspaceMode = false;
             String authorizedWorkspace = authorizedWorkspaceRaw;
-            if (!store.hasPendingOperations() && authorizedWorkspace != null && isAuthorizedWorkspaceFresh(authorizedWorkspaceSavedAt)) {
+            if (authorizedWorkspace != null && isAuthorizedWorkspaceFresh(authorizedWorkspaceSavedAt)) {
                 JSONObject payload = new JSONObject(authorizedWorkspace);
                 String portalSavedAt = authorizedWorkspaceSavedAt;
-                if (raw == null || raw.trim().isEmpty() || (portalSavedAt != null && (savedAt == null || portalSavedAt.compareTo(savedAt) > 0))) {
+                if (shouldPreferAuthorizedWorkspace(raw == null || raw.trim().isEmpty(), portalSavedAt, savedAt)) {
                     JSONObject portalSnapshot = payload.optJSONObject("offlineSnapshot");
                     if (portalSnapshot == null) throw new IllegalStateException("The supported read-only portal snapshot is missing.");
                     raw = portalSnapshot.toString();
@@ -275,6 +275,13 @@ public final class OfflineDataActivity extends Activity {
         } catch (ParseException exception) {
             return false;
         }
+    }
+
+    /** Select the account-authorized read cache without coupling it to the separate paired edit queue. */
+    static boolean shouldPreferAuthorizedWorkspace(boolean pairedSnapshotMissing, String authorizedSavedAt, String pairedSavedAt) {
+        if (pairedSnapshotMissing) return true;
+        return authorizedSavedAt != null && !authorizedSavedAt.trim().isEmpty()
+            && (pairedSavedAt == null || pairedSavedAt.trim().isEmpty() || authorizedSavedAt.compareTo(pairedSavedAt) > 0);
     }
 
     private String syncMetadataSummary() {
