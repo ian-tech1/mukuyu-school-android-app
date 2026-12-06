@@ -12,6 +12,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 @RunWith(AndroidJUnit4.class)
 public final class OfflineRoomMigrationTest {
@@ -32,6 +33,7 @@ public final class OfflineRoomMigrationTest {
             assertNull(database.cacheDao().getState());
             assertNotNull(database.cacheDao().getInitializedAt());
             assertEquals(3, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertTrue(OfflineRoomDatabase.integrityCheckOk(database.getOpenHelper().getReadableDatabase()));
             assertEquals(0, database.cacheDao().getOperations().size());
             byte[] encryptedOperation = new byte[]{12, 77, 4, 19, 58, 11};
             long operationId = database.cacheDao().saveOperation(new OfflinePendingOperationEntity(

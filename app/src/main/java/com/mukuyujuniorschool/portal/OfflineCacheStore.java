@@ -1,13 +1,16 @@
 package com.mukuyujuniorschool.portal;
 
 import android.content.Context;
+import android.os.StatFs;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
+import android.util.Log;
 import androidx.room.Room;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
+import java.io.File;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
 import java.text.SimpleDateFormat;
@@ -45,9 +48,11 @@ public final class OfflineCacheStore {
     }
 
     private final OfflineCacheDao dao;
+    private final Context appContext;
 
     public OfflineCacheStore(Context context) {
-        dao = getDatabase(context.getApplicationContext()).cacheDao();
+        appContext = context.getApplicationContext();
+        dao = getDatabase(appContext).cacheDao();
     }
 
     private static OfflineRoomDatabase getDatabase(Context context) {
@@ -109,6 +114,44 @@ public final class OfflineCacheStore {
         return initializedAt == null
             ? "Local Room/SQLite database opened; initialization details are unavailable."
             : "Local Room/SQLite database ready · initialized " + initializedAt;
+    }
+
+    /** Run a read-only quick check and report coarse storage usage; never modifies local records. */
+    public synchronized String checkDatabaseHealth() {
+        OfflineRoomDatabase database = databaseInstance;
+        if (database == null || !database.isOpen()) {
+            return "Local database is not open. No recovery or deletion was attempted.";
+        }
+        try {
+            boolean healthy = OfflineRoomDatabase.integrityCheckOk(database.getOpenHelper().getReadableDatabase());
+            if (!healthy) {
+                return "Integrity check did not pass. No data was changed; keep the app installed and contact the school administrator before attempting recovery.";
+            }
+            File databaseFile = appContext.getDatabasePath(DB_NAME);
+            File writeAheadLog = new File(databaseFile.getPath() + "-wal");
+            String storage = "Stored data: " + formatBytes(databaseFile.length() + writeAheadLog.length());
+            File parent = databaseFile.getParentFile();
+            if (parent != null && parent.exists()) {
+                StatFs stats = new StatFs(parent.getAbsolutePath());
+                storage += " · device storage available: " + formatBytes(stats.getAvailableBytes());
+            }
+            return "Integrity check passed. " + storage + ". Read-only check; no records were changed.";
+        } catch (Exception exception) {
+            Log.w("OfflineCacheStore", "Offline database health check failed (" + exception.getClass().getSimpleName() + ").");
+            return "Integrity or storage check could not complete. No recovery or deletion was attempted; preserve this app installation and seek administrator help.";
+        }
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        double value = bytes;
+        String[] units = {"KB", "MB", "GB", "TB"};
+        int unit = -1;
+        do {
+            value /= 1024.0;
+            unit++;
+        } while (value >= 1024.0 && unit < units.length - 1);
+        return String.format(Locale.US, "%.1f %s", value, units[unit]);
     }
 
     /** Validate, optimistically apply, and encrypt a mark plus its original server base in one Room transaction. */

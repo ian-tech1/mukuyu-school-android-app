@@ -4,6 +4,7 @@ import androidx.room.Database;
 import androidx.room.RoomDatabase;
 import androidx.room.migration.Migration;
 import androidx.sqlite.db.SupportSQLiteDatabase;
+import android.database.Cursor;
 
 @Database(
     entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class},
@@ -12,6 +13,16 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 )
 public abstract class OfflineRoomDatabase extends RoomDatabase {
     public abstract OfflineCacheDao cacheDao();
+
+    /** Read-only integrity probe. A failed check is reported; this method never repairs or deletes data. */
+    public static boolean integrityCheckOk(SupportSQLiteDatabase database) {
+        Cursor cursor = database.query("PRAGMA quick_check(1)");
+        try {
+            return cursor.moveToFirst() && "ok".equalsIgnoreCase(cursor.getString(0));
+        } finally {
+            cursor.close();
+        }
+    }
 
     /**
      * Version 1 was created by SQLiteOpenHelper with the same private database name.

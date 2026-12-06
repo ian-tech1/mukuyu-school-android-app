@@ -87,6 +87,7 @@ public final class OfflineDataActivity extends Activity {
         }
         backupExecutor = Executors.newSingleThreadExecutor();
         findViewById(R.id.offline_close_button).setOnClickListener(view -> finish());
+        findViewById(R.id.offline_database_health_button).setOnClickListener(view -> runDatabaseHealthCheck());
         findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
         findViewById(R.id.offline_mark_entry_button).setOnClickListener(view -> openMarkEditor());
         findViewById(R.id.offline_pending_review_button).setOnClickListener(view -> reviewPendingOperations());
@@ -102,6 +103,20 @@ public final class OfflineDataActivity extends Activity {
             }
         });
         renderSnapshot();
+    }
+
+    private void runDatabaseHealthCheck() {
+        if (store == null || backupExecutor == null || backupExecutor.isShutdown()) {
+            databaseStatusView.setText("Local database is unavailable. No recovery or deletion was attempted.");
+            return;
+        }
+        databaseStatusView.setText("Running read-only local database and storage check…");
+        backupExecutor.execute(() -> {
+            String result = store.checkDatabaseHealth();
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) databaseStatusView.setText(result);
+            });
+        });
     }
 
     private void renderSnapshot() {
