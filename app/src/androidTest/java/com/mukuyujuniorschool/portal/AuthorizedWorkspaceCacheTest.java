@@ -110,9 +110,20 @@ public final class AuthorizedWorkspaceCacheTest {
         try {
             store.saveAuthorizedWorkspace("staff-129", payload("staff-129").toString());
             String workspaceSavedAt = store.getAuthorizedWorkspaceSavedAt();
-            String feedback = "[{\"id\":\"fb-1\",\"learnerName\":\"Test Learner\",\"message\":\"Test only\"}]";
-            store.saveAuthorizedModule("staff-129", "parent_feedback", feedback,
-                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            String[] moduleKeys = {"newsletters_inbox", "newsletters_sent", "communications_inbox",
+                "communications_sent", "communications_options", "communications_drafts",
+                "school_services_latest", "school_services_sensitive", "school_services_private",
+                "school_services_drafts", "parent_feedback", "parent_feedback_status_queue",
+                "parent_feedback_reply_drafts"};
+            for (String key : moduleKeys) {
+                String moduleData = "parent_feedback".equals(key)
+                    ? "[{\"id\":\"fb-1\",\"learnerName\":\"Test Learner\",\"message\":\"Test only\"}]"
+                    : "{\"testFixture\":true,\"module\":\"" + key + "\"}";
+                store.saveAuthorizedModule("staff-129", key, moduleData,
+                    OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            }
+            // A newer login/workspace handoff must not erase separate service GET caches.
+            store.saveAuthorizedWorkspace("staff-129", payload("staff-129").toString());
 
             OfflineCacheStore reopened = new OfflineCacheStore(context);
             JSONObject cached = new JSONObject(reopened.getAuthorizedModule("staff-129", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
@@ -120,13 +131,10 @@ public final class AuthorizedWorkspaceCacheTest {
             assertEquals(workspaceSavedAt, reopened.getAuthorizedWorkspaceSavedAt());
             assertEquals(null, reopened.getAuthorizedModule("staff-130", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
             assertEquals(null, reopened.getAuthorizedModule("staff-129", "unknown_module", 7L * 24L * 60L * 60L * 1000L));
-
-            reopened.saveAuthorizedModule("staff-129", "communications_inbox", "[]",
-                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
-            reopened.saveAuthorizedModule("staff-129", "communications_sent", "[]",
-                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
-            assertNotNull(reopened.getAuthorizedModule("staff-129", "communications_inbox", 7L * 24L * 60L * 60L * 1000L));
-            assertNotNull(reopened.getAuthorizedModule("staff-129", "communications_sent", 7L * 24L * 60L * 60L * 1000L));
+            for (String key : moduleKeys) {
+                assertNotNull("Expected durable module snapshot for " + key,
+                    reopened.getAuthorizedModule("staff-129", key, 7L * 24L * 60L * 60L * 1000L));
+            }
 
             try {
                 reopened.saveAuthorizedModule("staff-129", "unknown_module", "{}",
