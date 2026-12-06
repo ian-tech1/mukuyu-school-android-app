@@ -29,7 +29,7 @@ public class PairingCodeLinkTest {
     public void rejectsMalformedCodesAndOversizedPayloads() {
         assertNull(PairingCodeLink.extractCode("mukuyu-school://pair?code=short"));
         assertNull(PairingCodeLink.extractCode("mukuyu-school://pair?code=" + CODE + "!"));
-        assertNull(PairingCodeLink.extractCode("mukuyu-school://pair?code=" + "A".repeat(24)));
+        assertNull(PairingCodeLink.extractCode("mukuyu-school://pair?code=" + "G".repeat(24)));
         assertNull(PairingCodeLink.extractCode("mukuyu-school://pair?code=" + CODE + "&" + "x".repeat(600)));
         assertNull(PairingCodeLink.extractCode(null));
     }
