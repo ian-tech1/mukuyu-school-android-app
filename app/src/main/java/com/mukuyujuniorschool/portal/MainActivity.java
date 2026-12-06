@@ -63,6 +63,7 @@ import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -111,6 +112,8 @@ public class MainActivity extends Activity {
     private String pendingDownloadDisposition;
     private String pendingDownloadMimeType;
     private long lastAutoSnapshotCheckAt;
+    private volatile String workspaceCacheNonce;
+    private volatile long workspaceCacheNonceGeneration;
 
     private static final class SyncHttpException extends java.io.IOException {
         final int statusCode;
@@ -375,6 +378,7 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (view == portalWebView) {
+                workspaceCacheNonce = null;
                 offlineFallbackOpened = false;
                 loadingProgress.setVisibility(View.VISIBLE);
                 loadingOverlay.setVisibility(View.VISIBLE);
@@ -390,6 +394,7 @@ public class MainActivity extends Activity {
                 offlinePanel.setVisibility(View.GONE);
                 applyResponsiveViewport(view);
                 injectBlobDownloadHook(view);
+                injectWorkspaceCacheBridge(view);
             }
         }
 
@@ -556,6 +561,15 @@ public class MainActivity extends Activity {
         view.evaluateJavascript(script, null);
     }
 
+    private void injectWorkspaceCacheBridge(WebView view) {
+        if (view != portalWebView || !isTrustedUrl(view.getUrl())) return;
+        workspaceCacheNonce = UUID.randomUUID().toString();
+        workspaceCacheNonceGeneration = OfflineCacheStore.currentAuthorizedWorkspaceGeneration();
+        String nonce = JSONObject.quote(workspaceCacheNonce);
+        view.evaluateJavascript("window.__MUKUYU_WORKSPACE_CACHE_NONCE=" + nonce
+            + ";window.dispatchEvent(new Event('mukuyu-workspace-cache-ready'));", null);
+    }
+
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
         String script = desktopMode
@@ -578,6 +592,24 @@ public class MainActivity extends Activity {
             if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl()) || message == null) return;
             String safeMessage = message.length() > 240 ? message.substring(0, 240) : message;
             runOnUiThread(() -> Toast.makeText(MainActivity.this, safeMessage, Toast.LENGTH_LONG).show());
+        }
+
+        @JavascriptInterface
+        public void cacheWorkspaceSnapshot(String nonce, String actorId, String workspaceJson) {
+            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
+                || nonce == null || !nonce.equals(workspaceCacheNonce)
+                || actorId == null || workspaceJson == null
+                || workspaceJson.getBytes(StandardCharsets.UTF_8).length > AuthorizedWorkspaceValidator.MAX_BYTES
+                || offlineCacheStore == null || syncExecutor.isShutdown()) return;
+            long cacheGeneration = workspaceCacheNonceGeneration;
+            syncExecutor.execute(() -> {
+                try {
+                    offlineCacheStore.saveAuthorizedWorkspace(actorId, workspaceJson, cacheGeneration);
+                } catch (Exception exception) {
+                    android.util.Log.w("MukuyuOffline", "Authorized workspace cache was rejected or not saved ("
+                        + exception.getClass().getSimpleName() + ").");
+                }
+            });
         }
     }
 

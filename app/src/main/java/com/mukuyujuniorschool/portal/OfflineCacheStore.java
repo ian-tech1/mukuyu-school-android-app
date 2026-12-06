@@ -13,6 +13,7 @@ import java.nio.charset.StandardCharsets;
 import java.io.File;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -29,6 +30,8 @@ import javax.crypto.spec.GCMParameterSpec;
 
 /** Room-backed encrypted snapshot, pairing token and durable offline mark queue. */
 public final class OfflineCacheStore {
+    private static final Object AUTHORIZED_WORKSPACE_LOCK = new Object();
+    private static long authorizedWorkspaceGeneration;
     private static final String DB_NAME = "mukuyu_offline_cache.db";
     private static final String KEY_ALIAS = "mukuyu.offline.cache.v1";
     private static final int IV_BYTES = 12;
@@ -107,6 +110,61 @@ public final class OfflineCacheStore {
     public synchronized String getSavedAt() {
         OfflineStateEntity state = dao.getState();
         return state == null ? null : state.savedAt;
+    }
+
+    /** Save an authenticated session Workspace separately from the paired snapshot and operation queue. */
+    public synchronized String saveAuthorizedWorkspace(String actorId, String rawWorkspace) throws Exception {
+        return saveAuthorizedWorkspace(actorId, rawWorkspace, currentAuthorizedWorkspaceGeneration());
+    }
+
+    /**
+     * Save only if no explicit local-data clear has occurred since the trusted page handed off this payload.
+     * Serializing this check and write against forgetAll prevents an already queued bridge callback from
+     * resurrecting data after the user confirms deletion.
+     */
+    public synchronized String saveAuthorizedWorkspace(String actorId, String rawWorkspace, long expectedGeneration) throws Exception {
+        synchronized (AUTHORIZED_WORKSPACE_LOCK) {
+            if (expectedGeneration != authorizedWorkspaceGeneration) {
+                throw new GeneralSecurityException("The local cache was cleared before this Workspace handoff could be saved.");
+            }
+        JSONObject workspace = AuthorizedWorkspaceValidator.validate(actorId, rawWorkspace);
+        String actorHash = hashActorId(actorId);
+        AuthorizedWorkspaceEntity current = dao.getAuthorizedWorkspace();
+        if (current != null && !actorHash.equals(current.actorHash) && dao.countOperations() > 0) {
+            throw new GeneralSecurityException("The signed-in account changed while paired edits are pending. The existing workspace and queued edits were preserved.");
+        }
+        String timestamp = currentTimestamp();
+        byte[] encrypted = encrypt(workspace.toString());
+        dao.saveAuthorizedWorkspace(new AuthorizedWorkspaceEntity(1, actorHash, encrypted, timestamp));
+        return timestamp;
+        }
+    }
+
+    public static long currentAuthorizedWorkspaceGeneration() {
+        synchronized (AUTHORIZED_WORKSPACE_LOCK) {
+            return authorizedWorkspaceGeneration;
+        }
+    }
+
+    /** Return a validated account-bound workspace; corrupt or mismatched data is reported, never silently replaced. */
+    public synchronized String getAuthorizedWorkspace() throws Exception {
+        AuthorizedWorkspaceEntity saved = dao.getAuthorizedWorkspace();
+        if (saved == null || saved.payloadCipher == null) return null;
+        String raw = decrypt(saved.payloadCipher);
+        JSONObject payload = new JSONObject(raw);
+        JSONObject workspace = payload.optJSONObject("workspace");
+        JSONObject me = workspace == null ? null : workspace.optJSONObject("me");
+        String actorId = payload.optString("actorId", "");
+        if (me == null || !actorId.equals(me.optString("id", "")) || !hashActorId(actorId).equals(saved.actorHash)) {
+            throw new GeneralSecurityException("The saved portal workspace account binding could not be verified.");
+        }
+        AuthorizedWorkspaceValidator.validate(actorId, raw);
+        return raw;
+    }
+
+    public synchronized String getAuthorizedWorkspaceSavedAt() {
+        AuthorizedWorkspaceEntity saved = dao.getAuthorizedWorkspace();
+        return saved == null ? null : saved.savedAt;
     }
 
     public synchronized String getLastSyncAttemptAt() {
@@ -337,14 +395,18 @@ public final class OfflineCacheStore {
     }
 
     public synchronized void forgetAll() throws GeneralSecurityException {
-        dao.clearOperations();
-        dao.clearState();
-        try {
-            KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
-            keyStore.load(null);
-            if (keyStore.containsAlias(KEY_ALIAS)) keyStore.deleteEntry(KEY_ALIAS);
-        } catch (Exception exception) {
-            throw new GeneralSecurityException("Secure offline storage could not be cleared.", exception);
+        synchronized (AUTHORIZED_WORKSPACE_LOCK) {
+            authorizedWorkspaceGeneration++;
+            dao.clearOperations();
+            dao.clearState();
+            dao.clearAuthorizedWorkspace();
+            try {
+                KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+                keyStore.load(null);
+                if (keyStore.containsAlias(KEY_ALIAS)) keyStore.deleteEntry(KEY_ALIAS);
+            } catch (Exception exception) {
+                throw new GeneralSecurityException("Secure offline storage could not be cleared.", exception);
+            }
         }
     }
 
@@ -352,6 +414,17 @@ public final class OfflineCacheStore {
     public void close() { }
 
     private static String combinedKey(String entity, String key) { return entity + "\u0000" + key; }
+
+    private static String hashActorId(String actorId) throws GeneralSecurityException {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(actorId.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte value : digest) hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+            return hex.toString();
+        } catch (Exception exception) {
+            throw new GeneralSecurityException("The portal account binding could not be prepared.", exception);
+        }
+    }
 
     private static String currentTimestamp() {
         SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);

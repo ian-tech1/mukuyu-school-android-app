@@ -47,6 +47,7 @@ import java.util.concurrent.Executors;
 /** Encrypted offline school snapshot with local mark entry and conflict-aware pending edits. */
 public final class OfflineDataActivity extends Activity {
     private static final long SNAPSHOT_STALE_AFTER_MS = 30L * 60L * 1000L;
+    private static final long AUTHORIZED_WORKSPACE_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final int REQUEST_CREATE_BACKUP = 4104;
     private static final int REQUEST_OPEN_BACKUP = 4105;
     private OfflineCacheStore store;
@@ -61,6 +62,11 @@ public final class OfflineDataActivity extends Activity {
     private TextView pendingStatusView;
     private EditText searchInput;
     private JSONObject cachedSnapshot;
+    private boolean authorizedWorkspaceMode;
+    private String authorizedWorkspaceRaw;
+    private String authorizedWorkspaceSavedAt;
+    private boolean authorizedWorkspaceLoaded;
+    private int authorizedWorkspaceLoadGeneration;
     private ExecutorService backupExecutor;
     private ProgressDialog backupProgress;
 
@@ -102,6 +108,7 @@ public final class OfflineDataActivity extends Activity {
                 if (cachedSnapshot != null) renderRecords(cachedSnapshot, text.toString());
             }
         });
+        loadAuthorizedWorkspaceAsync();
         renderSnapshot();
     }
 
@@ -136,14 +143,47 @@ public final class OfflineDataActivity extends Activity {
             return;
         }
         try {
+            findViewById(R.id.offline_backup_button).setEnabled(true);
+            findViewById(R.id.offline_restore_button).setEnabled(true);
             String raw = store.getSnapshot();
+            String savedAt = store.getSavedAt();
+            authorizedWorkspaceMode = false;
+            String authorizedWorkspace = authorizedWorkspaceRaw;
+            if (!store.hasPendingOperations() && authorizedWorkspace != null && isAuthorizedWorkspaceFresh(authorizedWorkspaceSavedAt)) {
+                JSONObject payload = new JSONObject(authorizedWorkspace);
+                String portalSavedAt = authorizedWorkspaceSavedAt;
+                if (raw == null || raw.trim().isEmpty() || (portalSavedAt != null && (savedAt == null || portalSavedAt.compareTo(savedAt) > 0))) {
+                    JSONObject portalSnapshot = payload.optJSONObject("offlineSnapshot");
+                    if (portalSnapshot == null) throw new IllegalStateException("The supported read-only portal snapshot is missing.");
+                    raw = portalSnapshot.toString();
+                    savedAt = portalSavedAt;
+                    authorizedWorkspaceMode = true;
+                    JSONObject workspace = payload.optJSONObject("workspace");
+                    JSONObject account = workspace == null ? null : workspace.optJSONObject("me");
+                    String accountLabel = account == null ? "signed-in account" : account.optString("fullName", "signed-in account")
+                        + " · " + account.optString("role", "account");
+                    savedAtView.setText("Signed-in portal data · " + accountLabel
+                        + "\nDownloaded: " + formatTimestamp(savedAt)
+                        + "\nRead-only cached record groups only; daily attendance and independent live-API tabs are not included. Reconnect to refresh authorization.");
+                }
+            }
             if (raw == null || raw.trim().isEmpty()) {
                 cachedSnapshot = null;
                 searchInput.setEnabled(false);
-                savedAtView.setText("No offline snapshot is stored on this phone yet." + syncMetadataSummary());
+                authorizedWorkspaceMode = false;
+                if (authorizedWorkspace != null && !isAuthorizedWorkspaceFresh(authorizedWorkspaceSavedAt)) {
+                    savedAtView.setText("The signed-in portal cache is older than 7 days and was not opened. Its encrypted bytes were preserved; reconnect and sign in to refresh authorization.\nLast saved: "
+                        + formatTimestamp(authorizedWorkspaceSavedAt));
+                } else if (!authorizedWorkspaceLoaded) {
+                    savedAtView.setText("Checking the encrypted signed-in portal cache…" + syncMetadataSummary());
+                } else {
+                    savedAtView.setText("No offline snapshot is stored on this phone yet." + syncMetadataSummary());
+                }
                 refreshPendingStatus();
                 findViewById(R.id.offline_mark_entry_button).setEnabled(false);
-                countsView.setText("Connect to the internet, pair this phone using a Super Admin one-use code, then tap Sync.");
+                findViewById(R.id.offline_backup_button).setEnabled(true);
+                findViewById(R.id.offline_restore_button).setEnabled(true);
+                countsView.setText("Sign in online to prepare the encrypted, role-authorized read-only portal cache, or pair and sync the separate approved edit snapshot.");
                 setupPreview.setText("No cached academic setup records.");
                 learnerPreview.setText("No cached learner records.");
                 marksPreview.setText("No cached marks.");
@@ -156,22 +196,29 @@ public final class OfflineDataActivity extends Activity {
             cachedSnapshot = snapshot;
             searchInput.setEnabled(true);
             String localPairingToken = store.getToken();
-            findViewById(R.id.offline_mark_entry_button).setEnabled(localPairingToken != null && !localPairingToken.isEmpty());
-            String savedAt = store.getSavedAt();
-            savedAtView.setText("Last downloaded: " + formatTimestamp(savedAt)
-                + "\n" + formatSnapshotFreshness(savedAt)
-                + syncMetadataSummary());
+            findViewById(R.id.offline_mark_entry_button).setEnabled(!authorizedWorkspaceMode && localPairingToken != null && !localPairingToken.isEmpty());
+            if (!authorizedWorkspaceMode) {
+                savedAtView.setText("Last downloaded: " + formatTimestamp(savedAt)
+                    + "\n" + formatSnapshotFreshness(savedAt)
+                    + syncMetadataSummary());
+            }
+            findViewById(R.id.offline_backup_button).setEnabled(!authorizedWorkspaceMode);
+            findViewById(R.id.offline_restore_button).setEnabled(!authorizedWorkspaceMode);
             String[] entities = {"grades", "streams", "subjects", "exams", "academicYears", "terms", "termDates", "gradingBands", "learners", "marks", "dailyAttendance", "learnerTermNotes"};
-            StringBuilder counts = new StringBuilder("Cached record totals\n");
+            StringBuilder counts = new StringBuilder(authorizedWorkspaceMode
+                ? "Session-authorized read-only cached record totals\n"
+                : "Paired offline snapshot record totals\n");
             for (String entity : entities) {
                 JSONArray rows = snapshot.optJSONArray(entity);
                 counts.append(label(entity)).append(": ").append(rows == null ? 0 : rows.length()).append('\n');
             }
             countsView.setText(counts.toString().trim());
+            if (authorizedWorkspaceMode) countsView.append("\nDaily attendance is not returned by getWorkspace; zero means not cached, not no absences. Independent live-API tabs and server-only actions remain unavailable offline.");
             renderRecords(snapshot, searchInput.getText().toString());
             refreshPendingStatus();
         } catch (Exception exception) {
             cachedSnapshot = null;
+            authorizedWorkspaceMode = false;
             searchInput.setEnabled(false);
             savedAtView.setText("The saved offline snapshot could not be opened securely.");
             countsView.setText("Try syncing again while online. The saved data was not automatically cleared; contact the school administrator before deleting or reinstalling the app.");
@@ -182,6 +229,51 @@ public final class OfflineDataActivity extends Activity {
             notesPreview.setText("Cached term notes unavailable.");
             pendingStatusView.setText("Pending mark status could not be opened securely. The saved queue was not cleared.");
             findViewById(R.id.offline_mark_entry_button).setEnabled(false);
+            findViewById(R.id.offline_backup_button).setEnabled(true);
+            findViewById(R.id.offline_restore_button).setEnabled(true);
+        }
+    }
+
+    private void loadAuthorizedWorkspaceAsync() {
+        if (store == null || backupExecutor == null || backupExecutor.isShutdown()) {
+            authorizedWorkspaceLoaded = true;
+            return;
+        }
+        final int generation = ++authorizedWorkspaceLoadGeneration;
+        backupExecutor.execute(() -> {
+            String raw = null;
+            String savedAt = null;
+            try {
+                raw = store.getAuthorizedWorkspace();
+                savedAt = store.getAuthorizedWorkspaceSavedAt();
+            } catch (Exception exception) {
+                android.util.Log.w("MukuyuOffline", "Encrypted Workspace cache could not be opened ("
+                    + exception.getClass().getSimpleName() + ").");
+            }
+            final String loadedRaw = raw;
+            final String loadedAt = savedAt;
+            runOnUiThread(() -> {
+                if (generation != authorizedWorkspaceLoadGeneration || isFinishing() || isDestroyed()) return;
+                authorizedWorkspaceRaw = loadedRaw;
+                authorizedWorkspaceSavedAt = loadedAt;
+                authorizedWorkspaceLoaded = true;
+                renderSnapshot();
+            });
+        });
+    }
+
+    private boolean isAuthorizedWorkspaceFresh(String savedAt) {
+        if (savedAt == null || savedAt.trim().isEmpty()) return false;
+        try {
+            SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            format.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            format.setLenient(false);
+            Date parsed = format.parse(savedAt);
+            if (parsed == null) return false;
+            long age = System.currentTimeMillis() - parsed.getTime();
+            return age >= -5L * 60L * 1000L && age <= AUTHORIZED_WORKSPACE_MAX_AGE_MS;
+        } catch (ParseException exception) {
+            return false;
         }
     }
 
@@ -230,7 +322,7 @@ public final class OfflineDataActivity extends Activity {
                 + " awaiting server acceptance · " + conflicts + " conflict(s) need your choice. These are not yet confirmed by the school database.");
             findViewById(R.id.offline_pending_review_button).setEnabled(!operations.isEmpty());
             String token = store.getToken();
-            findViewById(R.id.offline_mark_entry_button).setEnabled(cachedSnapshot != null && token != null && !token.isEmpty());
+            findViewById(R.id.offline_mark_entry_button).setEnabled(!authorizedWorkspaceMode && cachedSnapshot != null && token != null && !token.isEmpty());
         } catch (Exception exception) {
             pendingStatusView.setText("Pending mark status could not be decrypted. Do not clear or reinstall the app; contact the school administrator.");
             findViewById(R.id.offline_pending_review_button).setEnabled(false);
@@ -275,6 +367,10 @@ public final class OfflineDataActivity extends Activity {
     }
 
     private void openMarkEditor() {
+        if (authorizedWorkspaceMode) {
+            Toast.makeText(this, "The signed-in portal cache is read-only. Offline mark edits require the separate approved paired snapshot.", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (store == null || cachedSnapshot == null) {
             Toast.makeText(this, "Sync and save an approved school snapshot before entering marks.", Toast.LENGTH_LONG).show();
             return;
@@ -831,11 +927,16 @@ public final class OfflineDataActivity extends Activity {
     private void confirmClear() {
         new AlertDialog.Builder(this)
             .setTitle("Delete offline school data?")
-            .setMessage("This removes the encrypted snapshot, Android pairing token, and any unsynchronized mark changes from this phone. Unsynchronized edits will be lost and cannot be recovered from the school website. This does not delete website or Neon records.")
+            .setMessage("This removes the encrypted signed-in portal cache, paired snapshot, Android pairing token, and any unsynchronized mark changes from this phone. Unsynchronized edits will be lost and cannot be recovered from the school website. This does not delete website or Neon records.")
             .setNegativeButton("Cancel", (dialog, which) -> dialog.dismiss())
             .setPositiveButton("Delete local data", (dialog, which) -> {
                 try {
                     store.forgetAll();
+                    authorizedWorkspaceLoadGeneration++;
+                    authorizedWorkspaceRaw = null;
+                    authorizedWorkspaceSavedAt = null;
+                    authorizedWorkspaceLoaded = true;
+                    cachedSnapshot = null;
                     renderSnapshot();
                 } catch (Exception exception) {
                     savedAtView.setText("Local data could not be cleared securely. Contact the school administrator before sharing this phone.");
