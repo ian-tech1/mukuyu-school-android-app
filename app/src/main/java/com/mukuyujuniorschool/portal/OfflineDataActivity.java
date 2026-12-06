@@ -59,6 +59,9 @@ public final class OfflineDataActivity extends Activity {
     private TextView marksPreview;
     private TextView attendancePreview;
     private TextView notesPreview;
+    private TextView newslettersPreview;
+    private TextView servicesPreview;
+    private TextView feedbackPreview;
     private TextView pendingStatusView;
     private EditText searchInput;
     private JSONObject cachedSnapshot;
@@ -82,6 +85,9 @@ public final class OfflineDataActivity extends Activity {
         marksPreview = findViewById(R.id.offline_marks_preview);
         attendancePreview = findViewById(R.id.offline_attendance_preview);
         notesPreview = findViewById(R.id.offline_notes_preview);
+        newslettersPreview = findViewById(R.id.offline_newsletters_preview);
+        servicesPreview = findViewById(R.id.offline_school_services_preview);
+        feedbackPreview = findViewById(R.id.offline_parent_feedback_preview);
         pendingStatusView = findViewById(R.id.offline_pending_status);
         searchInput = findViewById(R.id.offline_search);
         try {
@@ -164,7 +170,7 @@ public final class OfflineDataActivity extends Activity {
                         + " · " + account.optString("role", "account");
                     savedAtView.setText("Signed-in portal data · " + accountLabel
                         + "\nDownloaded: " + formatTimestamp(savedAt)
-                        + "\nRead-only cached record groups only; daily attendance and independent live-API tabs are not included. Reconnect to refresh authorization.");
+                        + "\nLimited read-only cache: academic record groups plus separately saved newsletter, School Services and Parent feedback responses when available. These previews do not make every portal tab or action work offline. Daily attendance and other independent live-API data may be missing. Reconnect to refresh authorization.");
                 }
             }
             if (raw == null || raw.trim().isEmpty()) {
@@ -189,6 +195,7 @@ public final class OfflineDataActivity extends Activity {
                 marksPreview.setText("No cached marks.");
                 attendancePreview.setText("No cached attendance.");
                 notesPreview.setText("No cached learner term notes.");
+                clearModulePreviews("No authorized module snapshot is available on this phone.");
                 return;
             }
             JSONObject snapshot = new JSONObject(raw);
@@ -213,8 +220,9 @@ public final class OfflineDataActivity extends Activity {
                 counts.append(label(entity)).append(": ").append(rows == null ? 0 : rows.length()).append('\n');
             }
             countsView.setText(counts.toString().trim());
-            if (authorizedWorkspaceMode) countsView.append("\nDaily attendance is not returned by getWorkspace; zero means not cached, not no absences. Independent live-API tabs and server-only actions remain unavailable offline.");
+            if (authorizedWorkspaceMode) countsView.append("\nDaily attendance is not returned by getWorkspace; zero means not cached, not no absences. Module previews cover only separately cached responses, not full tab navigation or server-only actions. Independent live-API data may be unavailable offline.");
             renderRecords(snapshot, searchInput.getText().toString());
+            renderModulePreviews();
             refreshPendingStatus();
         } catch (Exception exception) {
             cachedSnapshot = null;
@@ -298,6 +306,98 @@ public final class OfflineDataActivity extends Activity {
             + "\nLatest sync attempt: " + (attemptAt == null ? "none recorded" : formatTimestamp(attemptAt))
             + "\n" + statusText;
     }
+
+    private void clearModulePreviews(String message) {
+        if (newslettersPreview != null) newslettersPreview.setText("Newsletters\n" + message);
+        if (servicesPreview != null) servicesPreview.setText("School Services\n" + message);
+        if (feedbackPreview != null) feedbackPreview.setText("Parent feedback\n" + message);
+    }
+
+    private void renderModulePreviews() {
+        if (store == null || !authorizedWorkspaceMode || authorizedWorkspaceRaw == null) {
+            clearModulePreviews("No authorized module snapshot is available on this phone.");
+            return;
+        }
+        try {
+            String actorId = new JSONObject(authorizedWorkspaceRaw).optString("actorId", "");
+            newslettersPreview.setText(formatCommunicationPreview(actorId));
+            servicesPreview.setText(formatServicesPreview(actorId));
+            feedbackPreview.setText(formatFeedbackPreview(actorId));
+        } catch (Exception exception) {
+            clearModulePreviews("The module snapshot could not be validated; stored data was preserved.");
+        }
+    }
+
+    private String formatCommunicationPreview(String actorId) throws Exception {
+        StringBuilder text = new StringBuilder("Newsletters · cached family inbox and sent history\n");
+        appendMessages(text, store.getAuthorizedModule(actorId, "newsletters_inbox", AUTHORIZED_WORKSPACE_MAX_AGE_MS), "Family inbox");
+        appendMessages(text, store.getAuthorizedModule(actorId, "newsletters_sent", AUTHORIZED_WORKSPACE_MAX_AGE_MS), "Sent by you");
+        return text.toString();
+    }
+
+    private void appendMessages(StringBuilder text, String raw, String label) throws Exception {
+        if (raw == null) return;
+        JSONObject envelope = new JSONObject(raw);
+        text.append("\n").append(label).append(" · saved ").append(formatTimestamp(envelope.optString("savedAt"))).append('\n');
+        JSONArray rows = envelope.optJSONArray("data");
+        for (int i = 0; rows != null && i < rows.length() && i < 100; i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            text.append("• ").append(row.optString("title", "Newsletter")).append(" · ")
+                .append(row.optString("scopeLabel", "")).append(" · ").append(row.optString("createdAt", "")).append('\n')
+                .append(row.optString("body", "")).append("\n\n");
+        }
+    }
+
+    private String formatServicesPreview(String actorId) throws Exception {
+        String raw = store.getAuthorizedModule(actorId, "school_services_latest", AUTHORIZED_WORKSPACE_MAX_AGE_MS);
+        if (raw == null) return "School Services\nNo cached service data. Open School Services online once to save records visible to this account.";
+        JSONObject envelope = new JSONObject(raw);
+        JSONObject data = envelope.optJSONObject("data");
+        if (data == null) return "School Services\nThe saved service response is unavailable.";
+        StringBuilder text = new StringBuilder("School Services · saved ").append(formatTimestamp(envelope.optString("savedAt")))
+            .append(" · date ").append(data.optString("date", "")).append('\n');
+        appendSimpleRows(text, data.optJSONArray("events"), "Events", "title", "eventDate", "details");
+        appendSimpleRows(text, data.optJSONArray("homework"), "Homework", "title", "dueDate", "instructions");
+        appendSimpleRows(text, data.optJSONArray("meetings"), "Meeting requests", "topic", "status", "staffResponse");
+        text.append("Attendance records: ").append(length(data.optJSONArray("attendance")))
+            .append(" · role-scoped learner records: ").append(length(data.optJSONArray("learners")))
+            .append("\nConfidential guardian, emergency, learner-support and audit fields remain encrypted in Room and are not rendered in this general preview.\n");
+        return text.toString();
+    }
+
+    private void appendSimpleRows(StringBuilder text, JSONArray rows, String label, String title, String date, String body) {
+        text.append('\n').append(label).append(" (").append(length(rows)).append(")\n");
+        for (int i = 0; rows != null && i < rows.length() && i < 100; i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            text.append("• ").append(row.optString(title, "")).append(" · ").append(row.optString(date, "")).append('\n');
+            String detail = row.optString(body, "");
+            if (!detail.isEmpty()) text.append(detail).append('\n');
+        }
+    }
+
+    private String formatFeedbackPreview(String actorId) throws Exception {
+        String raw = store.getAuthorizedModule(actorId, "parent_feedback", AUTHORIZED_WORKSPACE_MAX_AGE_MS);
+        if (raw == null) return "Parent feedback\nNo cached feedback. Open the inbox online once to save messages authorized for this staff account.";
+        JSONObject envelope = new JSONObject(raw);
+        JSONArray rows = envelope.optJSONArray("data");
+        StringBuilder text = new StringBuilder("Parent feedback · saved ").append(formatTimestamp(envelope.optString("savedAt")))
+            .append(" · ").append(length(rows)).append(" authorized message(s)\n");
+        for (int i = 0; rows != null && i < rows.length() && i < 100; i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null) continue;
+            text.append("• ").append(row.optString("learnerName", "Learner")).append(" · ")
+                .append(row.optString("parentName", "Parent")).append(" · ").append(row.optString("status", "")).append('\n')
+                .append(row.optString("message", "")).append('\n');
+            String reply = row.optString("staffReply", "");
+            if (!reply.isEmpty()) text.append("School reply: ").append(reply).append('\n');
+            text.append('\n');
+        }
+        return text.toString();
+    }
+
+    private int length(JSONArray rows) { return rows == null ? 0 : rows.length(); }
 
     private void renderRecords(JSONObject snapshot, String searchText) {
         String query = searchText == null ? "" : searchText.trim().toLowerCase(Locale.ROOT);

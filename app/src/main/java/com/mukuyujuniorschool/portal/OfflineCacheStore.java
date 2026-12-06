@@ -35,6 +35,10 @@ public final class OfflineCacheStore {
     private static final String DB_NAME = "mukuyu_offline_cache.db";
     private static final String KEY_ALIAS = "mukuyu.offline.cache.v1";
     private static final int IV_BYTES = 12;
+    private static final int MAX_MODULE_BYTES = 4 * 1024 * 1024;
+    private static final java.util.Set<String> AUTHORIZED_MODULE_KEYS = new java.util.HashSet<>(Arrays.asList(
+        "newsletters_inbox", "newsletters_sent", "communications_inbox", "communications_sent",
+        "school_services_latest", "parent_feedback"));
     public static final String OP_PENDING = "pending";
     public static final String OP_CONFLICT = "conflict";
     private static volatile OfflineRoomDatabase databaseInstance;
@@ -127,16 +131,66 @@ public final class OfflineCacheStore {
             if (expectedGeneration != authorizedWorkspaceGeneration) {
                 throw new GeneralSecurityException("The local cache was cleared before this Workspace handoff could be saved.");
             }
-        JSONObject workspace = AuthorizedWorkspaceValidator.validate(actorId, rawWorkspace);
-        String actorHash = hashActorId(actorId);
-        AuthorizedWorkspaceEntity current = dao.getAuthorizedWorkspace();
-        if (current != null && !actorHash.equals(current.actorHash) && dao.countOperations() > 0) {
-            throw new GeneralSecurityException("The signed-in account changed while paired edits are pending. The existing workspace and queued edits were preserved.");
+            JSONObject workspace = AuthorizedWorkspaceValidator.validate(actorId, rawWorkspace);
+            String actorHash = hashActorId(actorId);
+            AuthorizedWorkspaceEntity current = dao.getAuthorizedWorkspace();
+            if (current != null && !actorHash.equals(current.actorHash) && dao.countOperations() > 0) {
+                throw new GeneralSecurityException("The signed-in account changed while paired edits are pending. The existing workspace and queued edits were preserved.");
+            }
+            String timestamp = currentTimestamp();
+            byte[] encrypted = encrypt(workspace.toString());
+            dao.saveAuthorizedWorkspace(new AuthorizedWorkspaceEntity(1, actorHash, encrypted, timestamp));
+            return timestamp;
         }
-        String timestamp = currentTimestamp();
-        byte[] encrypted = encrypt(workspace.toString());
-        dao.saveAuthorizedWorkspace(new AuthorizedWorkspaceEntity(1, actorHash, encrypted, timestamp));
-        return timestamp;
+    }
+
+    /** Cache an already-authorized independent GET result inside the same encrypted, account-bound Room row. */
+    public synchronized void saveAuthorizedModule(String actorId, String moduleKey, String rawData,
+                                                   long expectedGeneration) throws Exception {
+        synchronized (AUTHORIZED_WORKSPACE_LOCK) {
+            if (expectedGeneration != authorizedWorkspaceGeneration) throw new GeneralSecurityException("The local cache was cleared before this module handoff could be saved.");
+            if (!AUTHORIZED_MODULE_KEYS.contains(moduleKey)) throw new JSONException("This portal module is not approved for offline caching.");
+            if (rawData == null || rawData.getBytes(StandardCharsets.UTF_8).length > MAX_MODULE_BYTES) throw new JSONException("The module data exceeds the 4 MB local safety limit.");
+            AuthorizedWorkspaceEntity saved = dao.getAuthorizedWorkspace();
+            String actorHash = hashActorId(actorId);
+            if (saved == null || !actorHash.equals(saved.actorHash)) throw new GeneralSecurityException("The signed-in account does not match the local module cache.");
+            JSONObject envelope = new JSONObject(decrypt(saved.payloadCipher));
+            AuthorizedWorkspaceValidator.validate(actorId, envelope.toString());
+            JSONObject modules = envelope.optJSONObject("moduleCaches");
+            if (modules == null) modules = new JSONObject();
+            JSONObject entry = new JSONObject().put("savedAt", currentTimestamp()).put("data", new JSONObjectOrArray(rawData).value());
+            modules.put(moduleKey, entry);
+            envelope.put("moduleCaches", modules);
+            JSONObject validated = AuthorizedWorkspaceValidator.validate(actorId, envelope.toString());
+            dao.saveAuthorizedWorkspace(new AuthorizedWorkspaceEntity(1, actorHash, encrypt(validated.toString()), saved.savedAt));
+        }
+    }
+
+    /** Return a fresh module cache only for the currently bound actor; stale/corrupt data is not deleted. */
+    public synchronized String getAuthorizedModule(String actorId, String moduleKey, long maxAgeMs) throws Exception {
+        if (!AUTHORIZED_MODULE_KEYS.contains(moduleKey) || maxAgeMs < 0) return null;
+        AuthorizedWorkspaceEntity saved = dao.getAuthorizedWorkspace();
+        if (saved == null || !hashActorId(actorId).equals(saved.actorHash)) return null;
+        JSONObject envelope = new JSONObject(decrypt(saved.payloadCipher));
+        AuthorizedWorkspaceValidator.validate(actorId, envelope.toString());
+        JSONObject modules = envelope.optJSONObject("moduleCaches");
+        JSONObject entry = modules == null ? null : modules.optJSONObject(moduleKey);
+        if (entry == null) return null;
+        String timestamp = entry.optString("savedAt", "");
+        long savedTime;
+        try { savedTime = java.time.Instant.parse(timestamp).toEpochMilli(); }
+        catch (Exception invalidTimestamp) { return null; }
+        long age = System.currentTimeMillis() - savedTime;
+        if (age < -5 * 60_000L || age > maxAgeMs) return null;
+        return new JSONObject().put("savedAt", timestamp).put("data", entry.get("data")).toString();
+    }
+
+    private static final class JSONObjectOrArray {
+        final Object value;
+        JSONObjectOrArray(String raw) throws JSONException {
+            Object parsed = new org.json.JSONTokener(raw).nextValue();
+            if (!(parsed instanceof JSONObject) && !(parsed instanceof JSONArray)) throw new JSONException("Portal module data must be a JSON object or array.");
+            value = parsed;
         }
     }
 

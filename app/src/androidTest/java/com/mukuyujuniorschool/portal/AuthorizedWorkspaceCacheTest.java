@@ -102,6 +102,44 @@ public final class AuthorizedWorkspaceCacheTest {
         }
     }
 
+    @Test
+    public void independentlyLoadedModuleSnapshotsPersistEncryptedAndRemainActorBound() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        OfflineCacheStore store = new OfflineCacheStore(context);
+        store.forgetAll();
+        try {
+            store.saveAuthorizedWorkspace("staff-129", payload("staff-129").toString());
+            String workspaceSavedAt = store.getAuthorizedWorkspaceSavedAt();
+            String feedback = "[{\"id\":\"fb-1\",\"learnerName\":\"Test Learner\",\"message\":\"Test only\"}]";
+            store.saveAuthorizedModule("staff-129", "parent_feedback", feedback,
+                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+
+            OfflineCacheStore reopened = new OfflineCacheStore(context);
+            JSONObject cached = new JSONObject(reopened.getAuthorizedModule("staff-129", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
+            assertEquals("Test Learner", cached.getJSONArray("data").getJSONObject(0).getString("learnerName"));
+            assertEquals(workspaceSavedAt, reopened.getAuthorizedWorkspaceSavedAt());
+            assertEquals(null, reopened.getAuthorizedModule("staff-130", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
+            assertEquals(null, reopened.getAuthorizedModule("staff-129", "unknown_module", 7L * 24L * 60L * 60L * 1000L));
+
+            reopened.saveAuthorizedModule("staff-129", "communications_inbox", "[]",
+                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            reopened.saveAuthorizedModule("staff-129", "communications_sent", "[]",
+                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            assertNotNull(reopened.getAuthorizedModule("staff-129", "communications_inbox", 7L * 24L * 60L * 60L * 1000L));
+            assertNotNull(reopened.getAuthorizedModule("staff-129", "communications_sent", 7L * 24L * 60L * 60L * 1000L));
+
+            try {
+                reopened.saveAuthorizedModule("staff-129", "unknown_module", "{}",
+                    OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+                fail("Unapproved module keys must not enter the local cache.");
+            } catch (JSONException expected) {
+                // The allowlist rejects unknown module names before writing.
+            }
+        } finally {
+            store.forgetAll();
+        }
+    }
+
     private static void assertInvalid(String actorId, String raw) throws Exception {
         try {
             AuthorizedWorkspaceValidator.validate(actorId, raw);
