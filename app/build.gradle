@@ -3,7 +3,7 @@ plugins {
 }
 
 def configuredVersionCode = System.getenv('ANDROID_VERSION_CODE') ?: '1'
-def configuredVersionName = System.getenv('ANDROID_VERSION_NAME') ?: '1.0.0'
+def configuredVersionName = System.getenv('ANDROID_VERSION_NAME') ?: '2.0.0'
 
 android {
     namespace 'com.mukuyujuniorschool.portal'

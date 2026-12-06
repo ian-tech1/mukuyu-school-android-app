@@ -39,12 +39,12 @@ A native Android application written in Java and XML. It opens the existing Muku
 
 ## Install from GitHub Releases
 
-1. On the Redmi 14C, open the public [MUKUYU JS Releases page](https://github.com/ian-tech1/mukuyujs/releases) and choose the latest release tagged `android-*`. The native app repository also keeps its signed build in its [private Android Releases page](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest) for users who have repository access.
-2. Download **Mukuyu-Junior-School.apk**.
+1. On the Redmi 14C, sign in to GitHub with access to this private repository and open the [latest signed Android release](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest). Choose the latest release titled **MUKUYU JUNIOR SCHOOL Android 2.0…** (tag format `android-v2.0.<run>.<attempt>`).
+2. Download **Mukuyu-Junior-School.apk** from that release. The filename remains stable; the Android version code and `2.0…` version name distinguish it from earlier builds and allow an in-place upgrade under the existing package ID.
 3. Open the downloaded APK. If Android asks, allow your browser or file manager to install apps from this source, then choose **Install**.
 4. Open **MUKUYU JUNIOR SCHOOL**. Portal features require internet; the separate Offline screen becomes useful after the first successful sync.
 
-Each successful push to `main` is built as a release-signed APK and published to GitHub Releases. Pull requests and manual debug builds remain available as temporary Actions artifacts.
+Each successful push to `main` is built as a release-signed APK and published to GitHub Releases after signature, integrity, Android 6 clean-install, and same-certificate upgrade checks. GitHub Actions assigns a new version code and a `2.0.<run>.<attempt>` version name to each build; pull requests and manual feature-branch builds remain temporary debug artifacts, not the signed release.
 
 ## Build in Android Studio
 
