@@ -47,6 +47,7 @@ jobs:
       - name: Resolve website source commit
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           WEBSITE_SHA_INPUT: ${{ inputs.website_sha }}
           WEBSITE_SHA_EVENT: ${{ github.event.client_payload.website_sha }}
         run: |
@@ -58,6 +59,7 @@ jobs:
           else
             website_sha="$(curl --fail --silent --show-error \
               -H 'Accept: application/vnd.github+json' \
+              -H "Authorization: Bearer $GH_TOKEN" \
               https://api.github.com/repos/ian-tech1/mukuyujs/commits/main | jq -r '.sha')"
           fi
           [[ "$website_sha" =~ ^[0-9a-f]{40}$ ]]
