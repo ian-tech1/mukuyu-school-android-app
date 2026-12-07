@@ -174,6 +174,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
+        connectionStatus.setOnClickListener(v -> showConnectionDetails());
 
         if (!isNetworkAvailable()) {
             portalWebView.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
@@ -986,7 +987,7 @@ public class MainActivity extends Activity {
                 if (finalError == null) {
                     if (!backgroundRefresh) {
                         if (finalUnresolvedCount > 0) {
-                            Toast.makeText(this, "School snapshot checked. " + finalUnresolvedCount + " mark change(s) remain pending or conflicted; review them in Offline school data. No unresolved edit was treated as accepted.", Toast.LENGTH_LONG).show();
+                            Toast.makeText(this, "School snapshot checked. " + finalUnresolvedCount + " mark change(s) remain pending or conflicted. They remain preserved for review in the normal school portal workflow; no unresolved edit was treated as accepted.", Toast.LENGTH_LONG).show();
                         } else {
                             Toast.makeText(this, "School snapshot updated; sync queue is clear. " + finalLearnerCount + " learners cached.", Toast.LENGTH_LONG).show();
                         }
@@ -1133,7 +1134,24 @@ public class MainActivity extends Activity {
         connectionStatus.setText(online ? "● Online" : "● Offline");
         connectionStatus.setTextColor(getColorCompat(online ? R.color.connection_online : R.color.connection_offline));
         connectionStatus.setContentDescription(readiness);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readiness);
         if (!online && offlineMessage != null) offlineMessage.setText(readiness);
+    }
+
+    private void showConnectionDetails() {
+        boolean online = OfflineReadiness.isNetworkAvailable(this);
+        String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
+        String message = readiness
+            + "\n\nThe normal desktop school portal remains the only workspace. "
+            + (online
+                ? "Pending local changes will synchronize automatically while this phone is paired."
+                : "Saved portal data and queued changes remain on this phone until connectivity returns.");
+        new AlertDialog.Builder(this)
+            .setTitle("Connection and offline readiness")
+            .setMessage(message)
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Sync now", (dialog, which) -> beginOfflineSync())
+            .show();
     }
 
     private void maybeAutoRefreshSnapshot() {
