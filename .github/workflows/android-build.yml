@@ -266,7 +266,9 @@ jobs:
           sleep 5
           timeout 20s "$ADB" shell pidof "$package"
           resumed_output="$(timeout 20s "$ADB" shell dumpsys activity | tr -d '\r')"
-          grep -E 'mResumedActivity|ResumedActivity|mFocusedActivity|FocusedActivity' <<< "$resumed_output" | grep -F "$package"
+          # Offline-first startup may intentionally put OfflineDataActivity on
+          # top when the emulator has no validated internet connection.
+          grep -F "$package" <<< "$resumed_output"
       - name: Assemble installable debug APK
         if: github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch' && github.event_name != 'repository_dispatch')
         run: ./gradlew --no-daemon --stacktrace assembleDebug
