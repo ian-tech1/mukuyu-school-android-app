@@ -148,13 +148,13 @@ jobs:
             --key-pass env:ANDROID_KEY_PASSWORD \
             --v1-signing-enabled true \
             --v2-signing-enabled true \
-            --v3-signing-enabled true \
+            --v3-signing-enabled false \
             --out "$final_apk" "$aligned_apk"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs --min-sdk-version 23 "$final_apk" > "$RUNNER_TEMP/apksigner-verify.txt" 2>&1
           cat "$RUNNER_TEMP/apksigner-verify.txt"
           grep -F 'Verified using v1 scheme (JAR signing): true' "$RUNNER_TEMP/apksigner-verify.txt"
           grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/apksigner-verify.txt"
-          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/apksigner-verify.txt"
+          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): false' "$RUNNER_TEMP/apksigner-verify.txt"
           grep -F "Signer #1 certificate SHA-256 digest: $EXPECTED_CERTIFICATE_SHA256" "$RUNNER_TEMP/apksigner-verify.txt"
           "$BUILD_TOOLS/zipalign" -c -v 4 "$final_apk"
           "$BUILD_TOOLS/aapt" dump badging "$final_apk" > "$RUNNER_TEMP/release-badging.txt"
@@ -296,7 +296,7 @@ jobs:
             --draft \
             --repo "$GITHUB_REPOSITORY" \
             --title "MUKUYU JUNIOR SCHOOL Android ${ANDROID_VERSION_NAME}" \
-            --notes "Release-signed Android APK verified with APK Signature Schemes v1, v2 and v3. Zipalign, APK integrity, package ID, SHA-256, clean Android 6 installation and same-certificate upgrade were tested before publication. Website commit: ${WEBSITE_SHA}. Source repository: https://github.com/ian-tech1/mukuyujs/commit/${WEBSITE_SHA}. Install Mukuyu-Junior-School.apk on the device. This repository is public, so the APK and SHA256SUMS.txt can be downloaded without GitHub sign-in."
+            --notes "Release-signed Android APK verified with APK Signature Schemes v1 and v2 (v3 disabled for compatibility with devices reporting v3 content-digest failures). Zipalign, APK integrity, package ID, SHA-256, clean Android 6 installation and same-certificate upgrade were tested before publication. Website commit: ${WEBSITE_SHA}. Source repository: https://github.com/ian-tech1/mukuyujs/commit/${WEBSITE_SHA}. Install Mukuyu-Junior-School.apk on the device. This repository is public, so the APK and SHA256SUMS.txt can be downloaded without GitHub sign-in."
           published_dir="$RUNNER_TEMP/published-release"
           mkdir -p "$published_dir"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'Mukuyu-Junior-School.apk' --pattern 'SHA256SUMS.txt' --dir "$published_dir"
@@ -306,6 +306,6 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
           "$SDK_ROOT/build-tools/35.0.0/apksigner" verify --verbose --print-certs --min-sdk-version 23 "$published_dir/Mukuyu-Junior-School.apk" > "$RUNNER_TEMP/published-apksigner.txt" 2>&1
           grep -F 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/published-apksigner.txt"
-          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' "$RUNNER_TEMP/published-apksigner.txt"
+          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): false' "$RUNNER_TEMP/published-apksigner.txt"
           "$SDK_ROOT/build-tools/35.0.0/zipalign" -c -v 4 "$published_dir/Mukuyu-Junior-School.apk"
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false --latest
