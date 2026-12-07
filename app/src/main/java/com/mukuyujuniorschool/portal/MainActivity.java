@@ -1093,6 +1093,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     refreshConnectionStatus();
                     if (offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
+                    OfflineSyncWorker.schedule(MainActivity.this);
                     maybeAutoRefreshSnapshot();
                 });
             }
@@ -1107,6 +1108,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(() -> {
                     refreshConnectionStatus();
                     if (isNetworkAvailable() && offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
+                    if (isNetworkAvailable()) OfflineSyncWorker.schedule(MainActivity.this);
                     maybeAutoRefreshSnapshot();
                 });
             }
@@ -1198,6 +1200,7 @@ public class MainActivity extends Activity {
         super.onStart();
         registerNetworkCallback();
         refreshConnectionStatus();
+        if (isNetworkAvailable()) OfflineSyncWorker.schedule(this);
         maybeAutoRefreshSnapshot();
         updateHandler.removeCallbacks(periodicUpdateCheck);
         // Let Android 6 complete the first WebView frame before starting network work.
