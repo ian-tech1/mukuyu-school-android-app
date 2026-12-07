@@ -55,6 +55,28 @@ public interface OfflineCacheDao {
     @Query("DELETE FROM offline_pending_operations")
     void clearOperations();
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    long insertLocalFirstOperation(LocalFirstOperationEntity operation);
+
+    @Query("SELECT * FROM local_first_operations WHERE (status = 'pending' OR status = 'failed') "
+        + "AND (next_attempt_at IS NULL OR next_attempt_at <= :now) ORDER BY created_at LIMIT :limit")
+    List<LocalFirstOperationEntity> getDueLocalFirstOperations(String now, int limit);
+
+    @Query("SELECT * FROM local_first_operations WHERE operation_id = :operationId LIMIT 1")
+    LocalFirstOperationEntity getLocalFirstOperation(String operationId);
+
+    @Query("UPDATE local_first_operations SET status = :status, attempts = :attempts, "
+        + "next_attempt_at = :nextAttemptAt, updated_at = :updatedAt, last_error = :lastError "
+        + "WHERE operation_id = :operationId")
+    int updateLocalFirstOperation(String operationId, String status, int attempts,
+                                  String nextAttemptAt, String updatedAt, String lastError);
+
+    @Query("DELETE FROM local_first_operations WHERE status = 'acknowledged'")
+    int pruneAcknowledgedLocalFirstOperations();
+
+    @Query("SELECT COUNT(*) FROM local_first_operations WHERE status = :status")
+    int countLocalFirstOperations(String status);
+
     @Transaction
     default void saveOfflineMark(byte[] snapshotCipher, String savedAt, OfflinePendingOperationEntity operation) {
         saveSnapshotCipher(snapshotCipher, savedAt);

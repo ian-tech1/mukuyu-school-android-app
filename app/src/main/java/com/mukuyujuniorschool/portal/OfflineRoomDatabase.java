@@ -7,8 +7,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 import android.database.Cursor;
 
 @Database(
-    entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class, AuthorizedWorkspaceEntity.class},
-    version = 5,
+    entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class, AuthorizedWorkspaceEntity.class, LocalFirstOperationEntity.class},
+    version = 6,
     exportSchema = true
 )
 public abstract class OfflineRoomDatabase extends RoomDatabase {
@@ -78,8 +78,26 @@ public abstract class OfflineRoomDatabase extends RoomDatabase {
         }
     };
 
+    /** Add the shared versioned local-first outbox; existing paired operations remain intact. */
+    public static final Migration MIGRATION_5_6 = new Migration(5, 6) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("CREATE TABLE IF NOT EXISTS `local_first_operations` ("
+                + "`operation_id` TEXT NOT NULL, `school_id` TEXT NOT NULL, `actor_id` TEXT NOT NULL, "
+                + "`entity_type` TEXT NOT NULL, `entity_id` TEXT NOT NULL, `kind` TEXT NOT NULL, "
+                + "`payload_cipher` BLOB NOT NULL, `base_revision` INTEGER, `base_hash` TEXT, "
+                + "`status` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `next_attempt_at` TEXT, "
+                + "`created_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL, `last_error` TEXT, "
+                + "PRIMARY KEY(`operation_id`))");
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_local_first_operations_status_next_attempt_at` "
+                + "ON `local_first_operations` (`status`, `next_attempt_at`)");
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_local_first_operations_actor_id_school_id` "
+                + "ON `local_first_operations` (`actor_id`, `school_id`)");
+        }
+    };
+
     public static final Migration[] ALL_MIGRATIONS = {
-        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6
     };
 
     public static final RoomDatabase.Callback INITIALIZATION_CALLBACK = new RoomDatabase.Callback() {

@@ -20,8 +20,9 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
+import java.util.TimeZone;
 import java.util.Map;
+import java.util.UUID;
 import java.util.TimeZone;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
@@ -60,6 +61,36 @@ public final class OfflineCacheStore {
     public OfflineCacheStore(Context context) {
         appContext = context.getApplicationContext();
         dao = getDatabase(appContext).cacheDao();
+    }
+
+    /**
+     * Enqueue a generic local-first operation. The UUID is the client idempotency
+     * key and is persisted before any network attempt; duplicate replay therefore
+     * resolves to the same row instead of creating a second school mutation.
+     */
+    public synchronized String enqueueLocalFirstOperation(String schoolId, String actorId,
+                                                           String entityType, String entityId,
+                                                           String kind, JSONObject payload,
+                                                           Long baseRevision, String baseHash)
+            throws GeneralSecurityException, JSONException {
+        if (schoolId == null || schoolId.trim().isEmpty()) throw new JSONException("schoolId is required");
+        if (actorId == null || actorId.trim().isEmpty()) throw new JSONException("actorId is required");
+        if (entityType == null || entityType.trim().isEmpty()) throw new JSONException("entityType is required");
+        if (entityId == null || entityId.trim().isEmpty()) throw new JSONException("entityId is required");
+        if (kind == null || kind.trim().isEmpty()) throw new JSONException("kind is required");
+        if (payload == null) throw new JSONException("payload is required");
+        String operationId = UUID.randomUUID().toString();
+        String timestamp = currentTimestamp();
+        LocalFirstOperationEntity row = new LocalFirstOperationEntity(
+                operationId, schoolId, actorId, entityType, entityId, kind,
+                encrypt(payload.toString()), baseRevision, baseHash, OP_PENDING, 0,
+                null, timestamp, timestamp, null);
+        dao.insertLocalFirstOperation(row);
+        return operationId;
+    }
+
+    public synchronized int countLocalFirstOperations(String status) {
+        return dao.countLocalFirstOperations(status);
     }
 
     private static OfflineRoomDatabase getDatabase(Context context) {
