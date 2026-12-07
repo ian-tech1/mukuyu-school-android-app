@@ -265,7 +265,7 @@ jobs:
             --draft \
             --repo "$GITHUB_REPOSITORY" \
             --title "MUKUYU JUNIOR SCHOOL Android ${ANDROID_VERSION_NAME}" \
-            --notes "Release-signed Android APK verified with APK Signature Schemes v1, v2 and v3. Zipalign, APK integrity, package ID, SHA-256, clean Android 6 installation and same-certificate upgrade were tested before publication. Install Mukuyu-Junior-School.apk on the device. This repository is private, so sign in to GitHub with repository access to download the files."
+            --notes "Release-signed Android APK verified with APK Signature Schemes v1, v2 and v3. Zipalign, APK integrity, package ID, SHA-256, clean Android 6 installation and same-certificate upgrade were tested before publication. Install Mukuyu-Junior-School.apk on the device. This repository is public, so the APK and SHA256SUMS.txt can be downloaded without GitHub sign-in."
           published_dir="$RUNNER_TEMP/published-release"
           mkdir -p "$published_dir"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern 'Mukuyu-Junior-School.apk' --pattern 'SHA256SUMS.txt' --dir "$published_dir"

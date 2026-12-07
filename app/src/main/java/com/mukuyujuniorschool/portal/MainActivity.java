@@ -69,7 +69,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
-    private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyujs/releases";
+    private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyu-school-android-app/releases";
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
     private static final int REQUEST_STORAGE_PERMISSION = 4103;
@@ -799,7 +799,7 @@ public class MainActivity extends Activity {
     private void openUpdatePage() {
         new AlertDialog.Builder(this)
             .setTitle("Check for Android app updates")
-            .setMessage("Open the public mukuyujs Releases page, then select the newest Android release to download Mukuyu-Junior-School.apk. Android will ask you to confirm installation; the app will not install updates silently.")
+            .setMessage("Open the MUKUYU JUNIOR SCHOOL Android app Releases page and download the latest Mukuyu-Junior-School.apk. Android will ask you to confirm installation; updates are never installed silently.")
             .setNegativeButton("Later", (dialog, which) -> dialog.dismiss())
             .setPositiveButton("Open Releases", (dialog, which) -> {
                 try {
