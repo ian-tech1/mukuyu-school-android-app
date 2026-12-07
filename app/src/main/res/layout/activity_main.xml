@@ -50,21 +50,6 @@
             android:textSize="10sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/display_mode_button"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:background="@color/school_navy_light"
-            android:clickable="true"
-            android:contentDescription="Desktop website layout selected. Double tap to switch to mobile layout."
-            android:focusable="true"
-            android:gravity="center"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:text="Desktop ✓"
-            android:textColor="@color/school_white"
-            android:textSize="11sp"
-            android:textStyle="bold" />
 
         <ImageButton
             android:id="@+id/fullscreen_button"
@@ -196,22 +181,28 @@
         </LinearLayout>
     </FrameLayout>
 
-    <LinearLayout
+    <HorizontalScrollView
         android:id="@+id/bottom_bar"
         android:layout_width="match_parent"
-        android:layout_height="52dp"
+        android:layout_height="60dp"
         android:background="@color/school_navy"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:paddingStart="8dp"
-        android:paddingEnd="8dp">
+        android:fillViewport="true"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="6dp"
+            android:paddingEnd="6dp">
 
         <Button
             android:id="@+id/back_button"
-            android:layout_width="0dp"
+            android:layout_width="82dp"
             android:layout_height="44dp"
             android:layout_marginEnd="3dp"
-            android:layout_weight="1"
             android:minWidth="0dp"
             android:backgroundTint="@color/school_navy_light"
             android:text="‹  Back"
@@ -221,11 +212,10 @@
 
         <Button
             android:id="@+id/home_button"
-            android:layout_width="0dp"
+            android:layout_width="82dp"
             android:layout_height="44dp"
             android:layout_marginStart="3dp"
             android:layout_marginEnd="3dp"
-            android:layout_weight="1"
             android:minWidth="0dp"
             android:backgroundTint="@color/school_navy_light"
             android:text="Home"
@@ -235,10 +225,9 @@
 
         <Button
             android:id="@+id/reload_button"
-            android:layout_width="0dp"
+            android:layout_width="82dp"
             android:layout_height="44dp"
             android:layout_marginStart="3dp"
-            android:layout_weight="1"
             android:minWidth="0dp"
             android:backgroundTint="@color/school_navy_light"
             android:text="Refresh"
@@ -248,10 +237,9 @@
 
         <Button
             android:id="@+id/offline_button"
-            android:layout_width="0dp"
+            android:layout_width="82dp"
             android:layout_height="44dp"
             android:layout_marginStart="3dp"
-            android:layout_weight="1"
             android:minWidth="0dp"
             android:backgroundTint="@color/school_navy_light"
             android:text="Offline"
@@ -261,10 +249,9 @@
 
         <Button
             android:id="@+id/sync_button"
-            android:layout_width="0dp"
+            android:layout_width="82dp"
             android:layout_height="44dp"
             android:layout_marginStart="3dp"
-            android:layout_weight="1"
             android:minWidth="0dp"
             android:backgroundTint="@color/school_navy_light"
             android:text="Sync"
@@ -274,15 +261,15 @@
 
         <Button
             android:id="@+id/updates_button"
-            android:layout_width="0dp"
+            android:layout_width="82dp"
             android:layout_height="44dp"
             android:layout_marginStart="3dp"
-            android:layout_weight="1"
             android:minWidth="0dp"
             android:backgroundTint="@color/school_navy_light"
             android:text="Updates"
             android:textAllCaps="false"
             android:textColor="@color/school_white"
             android:textSize="10sp" />
-    </LinearLayout>
+        </LinearLayout>
+    </HorizontalScrollView>
 </LinearLayout>

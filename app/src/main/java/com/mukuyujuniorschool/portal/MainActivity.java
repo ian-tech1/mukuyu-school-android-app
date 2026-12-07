@@ -8,7 +8,6 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
@@ -90,7 +89,6 @@ public class MainActivity extends Activity {
     private TextView offlineMessage;
     private TextView connectionStatus;
     private ProgressBar loadingProgress;
-    private TextView displayModeButton;
     private OfflineCacheStore offlineCacheStore;
     private String offlineDatabaseError;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
@@ -100,7 +98,6 @@ public class MainActivity extends Activity {
     private byte[] pendingBlobBytes;
     private String pendingBlobMime;
     private String pendingBlobName;
-    private boolean desktopMode = true;
     private boolean fullscreen;
     private boolean networkCallbackRegistered;
     private boolean offlineFallbackOpened;
@@ -142,8 +139,6 @@ public class MainActivity extends Activity {
         offlineMessage = findViewById(R.id.offline_message);
         connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
-        displayModeButton = findViewById(R.id.display_mode_button);
-        desktopMode = getPreferences(Context.MODE_PRIVATE).getBoolean("desktop_mode", true);
         offlineDatabaseError = getIntent() == null ? null : getIntent().getStringExtra("offline_database_error");
         try {
             offlineCacheStore = new OfflineCacheStore(this);
@@ -154,11 +149,9 @@ public class MainActivity extends Activity {
 
         configureSystemBars();
         configureWebView(portalWebView, true);
-        updateDisplayModeButton();
         setupDownloadReceiver();
 
         findViewById(R.id.fullscreen_button).setOnClickListener(v -> setFullscreen(!fullscreen));
-        displayModeButton.setOnClickListener(v -> toggleDisplayMode());
         findViewById(R.id.back_button).setOnClickListener(v -> goBack());
         findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
         findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
@@ -203,16 +196,35 @@ public class MainActivity extends Activity {
     }
 
     private void configureSystemBars() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
-        getWindow().setDecorFitsSystemWindows(false);
-        getWindow().setStatusBarColor(Color.TRANSPARENT);
-        getWindow().setNavigationBarColor(Color.TRANSPARENT);
-        getWindow().setNavigationBarContrastEnforced(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            getWindow().setDecorFitsSystemWindows(false);
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarContrastEnforced(false);
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
         appRoot.setOnApplyWindowInsetsListener((view, insets) -> {
-            Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-            int top = fullscreen ? 0 : safe.top;
-            int bottom = fullscreen ? 0 : safe.bottom;
-            view.setPadding(safe.left, top, safe.right, bottom);
+            int left;
+            int top;
+            int right;
+            int bottom;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                left = safe.left;
+                top = safe.top;
+                right = safe.right;
+                bottom = safe.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                bottom = insets.getSystemWindowInsetBottom();
+            }
+            view.setPadding(left, fullscreen ? 0 : top, right, fullscreen ? 0 : bottom);
             return insets;
         });
         appRoot.requestApplyInsets();
@@ -229,13 +241,15 @@ public class MainActivity extends Activity {
         settings.setSupportMultipleWindows(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        // Respect the portal's width=device-width viewport in both modes so
-        // mobile layouts use the phone width instead of a desktop-sized canvas.
+        // Always render the real desktop portal. Native zoom remains available so
+        // the wide desktop canvas can be read without switching to a mobile UI.
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(desktopMode);
-        settings.setBuiltInZoomControls(desktopMode);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(true);
+        settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
-        settings.setUserAgentString(desktopMode ? DESKTOP_USER_AGENT : null);
+        settings.setUserAgentString(DESKTOP_USER_AGENT);
+        settings.setTextZoom(100);
         view.setBackgroundColor(0xFFFFFFFF);
         view.setWebViewClient(new PortalWebViewClient());
         view.setWebChromeClient(createChromeClient(mainWindow));
@@ -393,6 +407,7 @@ public class MainActivity extends Activity {
                 loadingOverlay.setVisibility(View.GONE);
                 offlinePanel.setVisibility(View.GONE);
                 applyResponsiveViewport(view);
+                injectNativeAndroidPresentation(view);
                 injectBlobDownloadHook(view);
                 injectWorkspaceCacheBridge(view);
             }
@@ -572,9 +587,31 @@ public class MainActivity extends Activity {
 
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
-        String script = desktopMode
-            ? "(function(){var m=document.querySelector('meta[name=\\\"viewport\\\"]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}if(!m.hasAttribute('data-mukuyu-original'))m.setAttribute('data-mukuyu-original',m.content||'');m.content='width=1024, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes';window.dispatchEvent(new Event('resize'));})();"
-            : "(function(){var m=document.querySelector('meta[name=\\\"viewport\\\"]');if(m&&m.hasAttribute('data-mukuyu-original')){var c=m.getAttribute('data-mukuyu-original');m.removeAttribute('data-mukuyu-original');if(c)m.content=c;else m.remove();window.dispatchEvent(new Event('resize'));}})();";
+        String script = "(function(){var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='width=1024, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes';window.dispatchEvent(new Event('resize'));})();";
+        view.evaluateJavascript(script, null);
+    }
+
+    /** Applies only inside the native app; normal browser/PWA behavior is unchanged. */
+    private void injectNativeAndroidPresentation(WebView view) {
+        if (view == null) return;
+        String script = "(function(){"
+            + "window.__MUKUYU_NATIVE_ANDROID=true;"
+            + "window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();e.stopImmediatePropagation();},true);"
+            + "var styleId='mukuyu-native-android-layout';var style=document.getElementById(styleId);"
+            + "if(!style){style=document.createElement('style');style.id=styleId;style.textContent='"
+            + "html{min-width:0!important;}"
+            + "[role=dialog],dialog,.modal,.modal-dialog,.drawer,[class*=modal],[class*=drawer],[class*=popover]{"
+            + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100vh - 24px)!important;overflow:auto!important;}"
+            + "[role=dialog] button,dialog button,.modal button,.drawer button{max-width:100%;}"
+            + "';(document.head||document.documentElement).appendChild(style);}"
+            + "function hideInstallPrompt(root){var nodes=(root||document).querySelectorAll?"
+            + "(root||document).querySelectorAll('[id*=install i],[class*=install i],[id*=pwa i],[class*=pwa i],[aria-label*=install i]'):[];"
+            + "for(var i=0;i<nodes.length;i++){var n=nodes[i],t=(n.innerText||n.textContent||'').toLowerCase();"
+            + "if(/add chrome shortcut|add to home screen|install (this )?(app|pwa)|progressive web app|install mukuyu/.test(t)&&!/install(ed)? (school|report|data)/.test(t))n.style.setProperty('display','none','important');}}"
+            + "hideInstallPrompt();if(window.MutationObserver)new MutationObserver(function(m){"
+            + "for(var i=0;i<m.length;i++)for(var j=0;j<m[i].addedNodes.length;j++)"
+            + "if(m[i].addedNodes[j].nodeType===1)hideInstallPrompt(m[i].addedNodes[j]);"
+            + "}).observe(document.documentElement,{childList:true,subtree:true});})();";
         view.evaluateJavascript(script, null);
     }
 
@@ -723,31 +760,6 @@ public class MainActivity extends Activity {
         } else {
             Toast.makeText(this, "Storage permission was denied. To save downloads on Android 6–9, enable Storage permission for Mukuyu in app settings, then retry.", Toast.LENGTH_LONG).show();
         }
-    }
-
-    private void updateDisplayModeButton() {
-        displayModeButton.setText(desktopMode ? "Desktop ✓" : "Mobile ✓");
-        displayModeButton.setContentDescription(desktopMode
-            ? "Desktop website layout selected. Double tap to switch to mobile layout."
-            : "Mobile website layout selected. Double tap to switch to desktop layout.");
-    }
-
-    private void toggleDisplayMode() {
-        desktopMode = !desktopMode;
-        SharedPreferences preferences = getPreferences(Context.MODE_PRIVATE);
-        preferences.edit().putBoolean("desktop_mode", desktopMode).apply();
-        closeLoginPopup();
-        WebSettings settings = portalWebView.getSettings();
-        settings.setUserAgentString(desktopMode ? DESKTOP_USER_AGENT : null);
-        settings.setLoadWithOverviewMode(desktopMode);
-        settings.setBuiltInZoomControls(desktopMode);
-        settings.setDisplayZoomControls(false);
-        updateDisplayModeButton();
-        String currentUrl = portalWebView.getUrl();
-        portalWebView.loadUrl(isTrustedUrl(currentUrl) ? currentUrl : PORTAL_URL);
-        Toast.makeText(this, desktopMode
-            ? "Desktop website layout enabled."
-            : "Mobile website layout enabled.", Toast.LENGTH_SHORT).show();
     }
 
     private void setFullscreen(boolean enabled) {
