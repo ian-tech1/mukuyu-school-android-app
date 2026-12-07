@@ -113,9 +113,11 @@ public class MainActivity extends Activity {
     private volatile long workspaceCacheNonceGeneration;
     private UpdateManager updateManager;
     private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable periodicUpdateCheck = () -> {
-        if (isNetworkAvailable() && updateManager != null) updateManager.checkForUpdates(true, result -> { });
-        updateHandler.postDelayed(periodicUpdateCheck, 6L * 60L * 60L * 1000L);
+    private final Runnable periodicUpdateCheck = new Runnable() {
+        @Override public void run() {
+            if (isNetworkAvailable() && updateManager != null) updateManager.checkForUpdates(true, result -> { });
+            updateHandler.postDelayed(this, 6L * 60L * 60L * 1000L);
+        }
     };
 
     private static final class SyncHttpException extends java.io.IOException {
