@@ -38,7 +38,10 @@ public final class OfflineCacheStore {
     private static final int MAX_MODULE_BYTES = 4 * 1024 * 1024;
     private static final java.util.Set<String> AUTHORIZED_MODULE_KEYS = new java.util.HashSet<>(Arrays.asList(
         "newsletters_inbox", "newsletters_sent", "communications_inbox", "communications_sent",
-        "school_services_latest", "parent_feedback"));
+        "communications_options",
+        "communications_drafts", "school_services_latest", "school_services_sensitive",
+        "school_services_private", "school_services_drafts", "parent_feedback",
+        "parent_feedback_status_queue", "parent_feedback_reply_drafts"));
     public static final String OP_PENDING = "pending";
     public static final String OP_CONFLICT = "conflict";
     private static volatile OfflineRoomDatabase databaseInstance;
@@ -137,6 +140,12 @@ public final class OfflineCacheStore {
             if (current != null && !actorHash.equals(current.actorHash) && dao.countOperations() > 0) {
                 throw new GeneralSecurityException("The signed-in account changed while paired edits are pending. The existing workspace and queued edits were preserved.");
             }
+            if (current != null && actorHash.equals(current.actorHash)) {
+                JSONObject previousEnvelope = new JSONObject(decrypt(current.payloadCipher));
+                JSONObject previousModules = previousEnvelope.optJSONObject("moduleCaches");
+                if (previousModules != null) workspace.put("moduleCaches", previousModules);
+            }
+            workspace = AuthorizedWorkspaceValidator.validate(actorId, workspace.toString());
             String timestamp = currentTimestamp();
             byte[] encrypted = encrypt(workspace.toString());
             dao.saveAuthorizedWorkspace(new AuthorizedWorkspaceEntity(1, actorHash, encrypted, timestamp));

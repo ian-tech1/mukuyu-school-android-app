@@ -613,21 +613,21 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void cacheAuthorizedModule(String nonce, String actorId, String moduleKey, String moduleJson) {
+        public boolean cacheAuthorizedModule(String nonce, String actorId, String moduleKey, String moduleJson) {
             if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
                 || nonce == null || !nonce.equals(workspaceCacheNonce)
                 || actorId == null || moduleKey == null || moduleJson == null
                 || moduleJson.getBytes(StandardCharsets.UTF_8).length > 4 * 1024 * 1024
-                || offlineCacheStore == null || syncExecutor.isShutdown()) return;
-            long cacheGeneration = workspaceCacheNonceGeneration;
-            syncExecutor.execute(() -> {
-                try {
-                    offlineCacheStore.saveAuthorizedModule(actorId, moduleKey, moduleJson, cacheGeneration);
-                } catch (Exception exception) {
-                    android.util.Log.w("MukuyuOffline", "Authorized module cache was rejected or not saved ("
-                        + exception.getClass().getSimpleName() + ").");
-                }
-            });
+                || offlineCacheStore == null) return false;
+            try {
+                // JavascriptInterface calls run off the UI thread; return only after Room commits the encrypted payload.
+                offlineCacheStore.saveAuthorizedModule(actorId, moduleKey, moduleJson, workspaceCacheNonceGeneration);
+                return true;
+            } catch (Exception exception) {
+                android.util.Log.w("MukuyuOffline", "Authorized module cache was rejected or not saved ("
+                    + exception.getClass().getSimpleName() + ").");
+                return false;
+            }
         }
 
         @JavascriptInterface
