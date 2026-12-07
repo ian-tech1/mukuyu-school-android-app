@@ -49,7 +49,7 @@ public final class OfflineRoomV5MigrationTest {
         try {
             OfflineCacheDao dao = database.cacheDao();
             OfflineStateEntity state = dao.getState();
-            assertEquals(5, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(6, database.getOpenHelper().getReadableDatabase().getVersion());
             assertArrayEquals(tokenCipher, state.tokenCipher);
             assertArrayEquals(pairedSnapshot, state.snapshotCipher);
             assertEquals(downloadedAt, state.savedAt);
