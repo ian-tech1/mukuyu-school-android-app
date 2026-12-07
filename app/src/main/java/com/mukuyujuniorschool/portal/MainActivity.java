@@ -75,7 +75,7 @@ public class MainActivity extends Activity {
     private static final int MAX_BLOB_BYTES = 30 * 1024 * 1024;
     private static final long SNAPSHOT_AUTO_REFRESH_MS = 30L * 60L * 1000L;
     private static final long AUTO_REFRESH_CHECK_COOLDOWN_MS = 60L * 1000L;
-    private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MukuyuAndroidNative/1";
 
     private WebView portalWebView;
     private WebView popupWebView;
@@ -612,8 +612,10 @@ public class MainActivity extends Activity {
             + "var styleId='mukuyu-native-android-layout';var style=document.getElementById(styleId);"
             + "if(!style){style=document.createElement('style');style.id=styleId;style.textContent='"
             + "html{min-width:0!important;}"
+            + "body{overflow-x:hidden!important;}"
             + "[role=dialog],dialog,.modal,.modal-dialog,.drawer,[class*=modal],[class*=drawer],[class*=popover]{"
-            + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100vh - 24px)!important;overflow:auto!important;}"
+            + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow:auto!important;}"
+            + "#offline-cache-panel{position:fixed!important;right:max(12px,env(safe-area-inset-right))!important;top:max(64px,calc(env(safe-area-inset-top) + 56px))!important;bottom:auto!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 88px - env(safe-area-inset-bottom))!important;overflow-y:auto!important;overscroll-behavior:contain!important;}"
             + "[role=dialog] button,dialog button,.modal button,.drawer button{max-width:100%;}"
             + "';(document.head||document.documentElement).appendChild(style);}"
             + "function hideInstallPrompt(root){var nodes=(root||document).querySelectorAll?"
