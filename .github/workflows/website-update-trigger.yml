@@ -1,0 +1,48 @@
+name: Detect website updates for Android
+
+on:
+  schedule:
+    # Fallback that needs no cross-repository credential. The Android release is
+    # rebuilt at most once after each new website main commit.
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: website-update-trigger
+  cancel-in-progress: false
+
+jobs:
+  trigger-android-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Start an Android build when the website commit is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WEBSITE_REPO: ian-tech1/mukuyujs
+        shell: bash
+        run: |
+          set -euo pipefail
+          website_sha="$(curl --fail --silent --show-error \
+            -H 'Accept: application/vnd.github+json' \
+            "https://api.github.com/repos/${WEBSITE_REPO}/commits/main" | jq -r '.sha')"
+          test "${#website_sha}" -eq 40
+
+          latest_body="$(gh release view --repo "$GH_REPO" --json body --jq .body 2>/dev/null || true)"
+          if grep -Fq "Website commit: ${website_sha}" <<< "$latest_body"; then
+            echo "Android already has a release for website commit ${website_sha}."
+            exit 0
+          fi
+
+          echo "Starting Android APK build for website commit ${website_sha}."
+          gh workflow run android-build.yml \
+            --repo "$GH_REPO" \
+            --ref main \
+            -f website_sha="$website_sha" \
+            -f trigger_reason=website-update
+          echo 'Android build dispatched successfully.'
