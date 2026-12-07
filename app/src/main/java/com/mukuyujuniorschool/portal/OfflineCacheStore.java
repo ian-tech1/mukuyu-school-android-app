@@ -178,7 +178,14 @@ public final class OfflineCacheStore {
         if (entry == null) return null;
         String timestamp = entry.optString("savedAt", "");
         long savedTime;
-        try { savedTime = java.time.Instant.parse(timestamp).toEpochMilli(); }
+        try {
+            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
+            parser.setLenient(false);
+            Date parsed = parser.parse(timestamp);
+            if (parsed == null) return null;
+            savedTime = parsed.getTime();
+        }
         catch (Exception invalidTimestamp) { return null; }
         long age = System.currentTimeMillis() - savedTime;
         if (age < -5 * 60_000L || age > maxAgeMs) return null;
