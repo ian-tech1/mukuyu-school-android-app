@@ -115,7 +115,10 @@ public class MainActivity extends Activity {
     private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable periodicUpdateCheck = new Runnable() {
         @Override public void run() {
-            if (isNetworkAvailable() && updateManager != null) updateManager.checkForUpdates(true, result -> { });
+            if (isNetworkAvailable()) {
+                if (updateManager == null) updateManager = new UpdateManager(MainActivity.this);
+                updateManager.checkForUpdates(true, result -> { });
+            }
             updateHandler.postDelayed(this, 6L * 60L * 60L * 1000L);
         }
     };
@@ -156,7 +159,6 @@ public class MainActivity extends Activity {
         }
 
         configureSystemBars();
-        updateManager = new UpdateManager(this);
         requestNotificationPermissionSafely();
         configureWebView(portalWebView, true);
         setupDownloadReceiver();
