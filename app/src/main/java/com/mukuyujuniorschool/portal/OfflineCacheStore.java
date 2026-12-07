@@ -158,7 +158,7 @@ public final class OfflineCacheStore {
             AuthorizedWorkspaceValidator.validate(actorId, envelope.toString());
             JSONObject modules = envelope.optJSONObject("moduleCaches");
             if (modules == null) modules = new JSONObject();
-            JSONObject entry = new JSONObject().put("savedAt", currentTimestamp()).put("data", new JSONObjectOrArray(rawData).value());
+            JSONObject entry = new JSONObject().put("savedAt", currentTimestamp()).put("data", new JSONObjectOrArray(rawData).value);
             modules.put(moduleKey, entry);
             envelope.put("moduleCaches", modules);
             JSONObject validated = AuthorizedWorkspaceValidator.validate(actorId, envelope.toString());
