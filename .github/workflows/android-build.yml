@@ -257,10 +257,16 @@ jobs:
           timeout 120s "$ADB" install -r "$apk"
           "$ADB" shell pm path "$package" | grep -F 'package:'
           "$ADB" shell dumpsys package "$package" | grep -F "versionName=$ANDROID_VERSION_NAME"
-          launch_output="$(timeout 30s "$ADB" shell am start -W -n "$package/.MainActivity" | tr -d '\r')"
+          # Android 6 can keep `am start -W` open while WebView draws its first
+          # page even though the activity has started successfully. Validate
+          # startup directly instead of treating that timing detail as failure.
+          launch_output="$(timeout 30s "$ADB" shell am start -n "$package/.MainActivity" | tr -d '\r')"
           printf '%s\n' "$launch_output"
-          grep -F 'Status: ok' <<< "$launch_output"
+          grep -F 'Starting: Intent' <<< "$launch_output"
+          sleep 5
           timeout 20s "$ADB" shell pidof "$package"
+          resumed_output="$(timeout 20s "$ADB" shell dumpsys activity | tr -d '\r')"
+          grep -E 'mResumedActivity|ResumedActivity' <<< "$resumed_output" | grep -F "$package/.MainActivity"
       - name: Assemble installable debug APK
         if: github.ref != 'refs/heads/main' || (github.event_name != 'push' && github.event_name != 'workflow_dispatch' && github.event_name != 'repository_dispatch')
         run: ./gradlew --no-daemon --stacktrace assembleDebug
