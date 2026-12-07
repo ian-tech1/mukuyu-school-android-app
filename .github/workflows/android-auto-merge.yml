@@ -1,0 +1,119 @@
+name: Auto-merge accepted Android PRs
+
+on:
+  workflow_run:
+    workflows: [Android APK]
+    types: [completed]
+  pull_request_target:
+    branches: [main]
+    types: [ready_for_review, labeled, synchronize, reopened]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-auto-merge-${{ github.event.pull_request.number || github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  merge-accepted-pr:
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'feature/') &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.pull_request.base.ref == 'main' &&
+       startsWith(github.event.pull_request.head.ref, 'feature/') &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Merge only the exact clean, validated, offline-accepted PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
+          EXPECTED_HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+          EVENT_BRANCH: ${{ github.event.workflow_run.head_branch || github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_run" ]]; then
+            prs="$(gh pr list --repo "$GH_REPO" --state open --base main --head "$EVENT_BRANCH" \
+              --json number,headRefOid,baseRefName,isDraft)"
+            PR_NUMBER="$(jq -r --arg sha "$EXPECTED_HEAD_SHA" \
+              '[.[] | select(.headRefOid == $sha and .baseRefName == "main")][0].number // empty' \
+              <<< "$prs")"
+          fi
+
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "No matching open PR found for validated commit $EXPECTED_HEAD_SHA; nothing to merge."
+            exit 0
+          fi
+
+          pr_json="$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")"
+          if ! jq -e --arg repo "$GH_REPO" --arg sha "$EXPECTED_HEAD_SHA" '
+            .state == "open" and
+            .base.ref == "main" and
+            .head.repo.full_name == $repo and
+            .head.sha == $sha and
+            (.draft | not) and
+            any(.labels[]?; .name == "offline-acceptance-passed")
+          ' <<< "$pr_json" >/dev/null; then
+            echo "PR #$PR_NUMBER is draft, stale, not based on main, from another repository, or lacks the offline-acceptance-passed label; leaving it untouched."
+            exit 0
+          fi
+
+          checks_json="$(gh api "repos/$GH_REPO/commits/$EXPECTED_HEAD_SHA/check-runs?per_page=100")"
+          if ! jq -e --arg sha "$EXPECTED_HEAD_SHA" '
+            [.check_runs[] |
+              select(.name == "build" and .head_sha == $sha and .app.id == 15368)] as $checks |
+            ($checks | length) > 0 and
+            all($checks[]; .status == "completed" and .conclusion == "success")
+          ' <<< "$checks_json" >/dev/null; then
+            echo "The exact PR head does not have an unambiguous successful Android build check; refusing to merge."
+            jq '[.check_runs[] | select(.name == "build") | {name,status,conclusion,head_sha,app_id:.app.id}]' <<< "$checks_json"
+            exit 1
+          fi
+
+          clean=false
+          for attempt in $(seq 1 10); do
+            pr_json="$(gh api "repos/$GH_REPO/pulls/$PR_NUMBER")"
+            if ! jq -e --arg repo "$GH_REPO" --arg sha "$EXPECTED_HEAD_SHA" '
+              .state == "open" and
+              .base.ref == "main" and
+              .head.repo.full_name == $repo and
+              .head.sha == $sha and
+              (.draft | not) and
+              any(.labels[]?; .name == "offline-acceptance-passed")
+            ' <<< "$pr_json" >/dev/null; then
+              echo "PR #$PR_NUMBER changed while the merge gate was running; refusing to merge."
+              exit 1
+            fi
+            if jq -e '.mergeable == true and .mergeable_state == "clean"' <<< "$pr_json" >/dev/null; then
+              clean=true
+              break
+            fi
+            state="$(jq -r '.mergeable_state // "unknown"' <<< "$pr_json")"
+            if [[ "$state" != "unknown" && "$state" != "unstable" ]]; then
+              echo "PR #$PR_NUMBER is not cleanly mergeable (state: $state); refusing to merge."
+              jq '{mergeable,mergeable_state}' <<< "$pr_json"
+              exit 1
+            fi
+            sleep 3
+          done
+
+          if [[ "$clean" != true ]]; then
+            echo "PR #$PR_NUMBER did not reach a clean merge state; refusing to merge."
+            jq '{mergeable,mergeable_state}' <<< "$pr_json"
+            exit 1
+          fi
+
+          gh pr merge "$PR_NUMBER" --repo "$GH_REPO" --auto --squash --delete-branch
