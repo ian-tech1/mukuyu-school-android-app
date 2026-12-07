@@ -13,7 +13,7 @@ A native Android application written in Java and XML. It opens the existing Muku
 ## Features
 
 - Branded animated splash screen using the school's app artwork.
-- Desktop website view by default, with a saved Desktop/Mobile layout switch, immersive full-screen control, and Android back navigation.
+- Permanent desktop website view with native pinch/double-tap zoom, immersive full-screen control, and Android back navigation. The mobile website switch is intentionally unavailable inside the native app.
 - HTTPS-only portal navigation, mixed-content blocking, SSL-error cancellation, and Android Safe Browsing defaults.
 - Portal file uploads through Android's document picker; HTTPS and client-generated Blob downloads; built-in page-by-page PDF viewing.
 - A **Sync** action that pairs through a short-lived, one-use Super Admin code, exchanges supported pending mark changes, and downloads the approved offline-sync snapshot over HTTPS. The pairing token, snapshot, and queued mark changes are encrypted with an Android Keystore AES-GCM key and stored in the app-private SQLite database.
