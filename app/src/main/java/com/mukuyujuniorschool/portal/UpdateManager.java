@@ -1,0 +1,255 @@
+package com.mukuyujuniorschool.portal;
+
+import android.Manifest;
+import android.app.NotificationChannel;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Environment;
+import androidx.core.content.FileProvider;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.cert.CertificateEncodingException;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class UpdateManager {
+    public static final String API_URL = "https://api.github.com/repos/ian-tech1/mukuyu-school-android-app/releases/latest";
+    private static final String PREFS = "android_updater";
+    private static final String CHANNEL_ID = "app_updates";
+    private static final int CONNECT_TIMEOUT_MS = 15_000;
+    private static final int READ_TIMEOUT_MS = 30_000;
+    private final Context context;
+    private final SharedPreferences prefs;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    public interface Callback {
+        void onResult(Result result);
+        default void onProgress(long downloaded, long total) { }
+    }
+
+    public static final class Metadata {
+        public final String tag;
+        public final String name;
+        public final String publishedAt;
+        public final String notes;
+        public final String apkUrl;
+        public final String checksumUrl;
+        public final String checksum;
+        public final long checkedAt;
+        Metadata(String tag, String name, String publishedAt, String notes, String apkUrl, String checksumUrl, String checksum, long checkedAt) {
+            this.tag = tag; this.name = name; this.publishedAt = publishedAt; this.notes = notes;
+            this.apkUrl = apkUrl; this.checksumUrl = checksumUrl; this.checksum = checksum; this.checkedAt = checkedAt;
+        }
+        public JSONObject toJson() throws Exception {
+            JSONObject json = new JSONObject();
+            json.put("tag", tag).put("name", name).put("publishedAt", publishedAt).put("notes", notes)
+                .put("apkUrl", apkUrl).put("checksumUrl", checksumUrl).put("checksum", checksum).put("checkedAt", checkedAt);
+            return json;
+        }
+        static Metadata fromJson(String value) throws Exception {
+            JSONObject json = new JSONObject(value);
+            return new Metadata(json.getString("tag"), json.optString("name"), json.optString("publishedAt"), json.optString("notes"),
+                json.getString("apkUrl"), json.getString("checksumUrl"), json.getString("checksum"), json.optLong("checkedAt"));
+        }
+    }
+
+    public static final class Result {
+        public final Metadata metadata;
+        public final boolean fromCache;
+        public final String error;
+        Result(Metadata metadata, boolean fromCache, String error) { this.metadata = metadata; this.fromCache = fromCache; this.error = error; }
+        public boolean isSuccess() { return metadata != null; }
+    }
+
+    public UpdateManager(Context context) {
+        this.context = context.getApplicationContext();
+        this.prefs = this.context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        createNotificationChannel();
+    }
+
+    public void checkForUpdates(boolean allowCacheFallback, Callback callback) {
+        executor.execute(() -> {
+            try {
+                Metadata metadata = fetchMetadata();
+                prefs.edit().putString("metadata", metadata.toJson().toString()).putLong("last_check", metadata.checkedAt).apply();
+                notifyIfNewer(metadata);
+                callbackOnMain(callback, new Result(metadata, false, null));
+            } catch (Exception exception) {
+                Metadata cached = allowCacheFallback ? readCachedMetadata() : null;
+                callbackOnMain(callback, new Result(cached, cached != null, exception.getMessage() == null ? "Could not check for updates." : exception.getMessage()));
+            }
+        });
+    }
+
+    public Metadata getCachedMetadata() { return readCachedMetadata(); }
+    public long getLastCheck() { return prefs.getLong("last_check", 0L); }
+    public String getInstalledVersionName() {
+        try { return installedPackageInfo().versionName == null ? "Unknown" : installedPackageInfo().versionName; }
+        catch (Exception ignored) { return "Unknown"; }
+    }
+    public long getInstalledVersionCode() {
+        try { return versionCode(installedPackageInfo()); } catch (Exception ignored) { return 0L; }
+    }
+
+    public void downloadAndInstall(Metadata metadata, Callback callback) {
+        if (metadata == null || !UpdaterUtils.validMetadata(API_URL, metadata.tag, metadata.apkUrl, metadata.checksumUrl)) {
+            callbackOnMain(callback, new Result(null, false, "Release metadata is incomplete or not HTTPS.")); return;
+        }
+        executor.execute(() -> {
+            try {
+                File apk = new File(context.getCacheDir(), "updates/latest.apk");
+                File parent = apk.getParentFile();
+                if (parent != null && !parent.exists() && !parent.mkdirs()) throw new IOException("Unable to create update cache.");
+                String publishedChecksum = downloadChecksum(metadata.checksumUrl);
+                downloadFile(metadata.apkUrl, apk, callback);
+                verifyApk(apk, publishedChecksum);
+                launchInstaller(apk);
+                callbackOnMain(callback, new Result(metadata, false, null));
+            } catch (Exception exception) {
+                callbackOnMain(callback, new Result(null, false, exception.getMessage() == null ? "Update verification failed." : exception.getMessage()));
+            }
+        });
+    }
+
+    private Metadata fetchMetadata() throws Exception {
+        JSONObject release = new JSONObject(readUrl(API_URL));
+        String tag = release.optString("tag_name");
+        JSONArray assets = release.optJSONArray("assets");
+        String apkUrl = null, checksumUrl = null;
+        if (assets != null) for (int i = 0; i < assets.length(); i++) {
+            JSONObject asset = assets.optJSONObject(i); if (asset == null) continue;
+            String name = asset.optString("name"); String url = asset.optString("browser_download_url");
+            if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) apkUrl = url;
+            if (name.equalsIgnoreCase("SHA256SUMS.txt")) checksumUrl = url;
+        }
+        if (!UpdaterUtils.validMetadata(API_URL, tag, apkUrl, checksumUrl)) throw new IOException("Latest release has no valid APK and SHA-256 assets.");
+        return new Metadata(tag, release.optString("name", tag), release.optString("published_at"), release.optString("body"), apkUrl, checksumUrl, "", System.currentTimeMillis());
+    }
+
+    private String downloadChecksum(String url) throws Exception {
+        String text = readUrl(url);
+        String apkName = url.substring(url.lastIndexOf('/') + 1).replace("SHA256SUMS.txt", "");
+        for (String line : text.split("\\R")) {
+            String[] fields = line.trim().split("\\s+", 2);
+            if (fields.length == 2 && UpdaterUtils.isSha256(fields[0]) && (fields[1].contains(".apk") || fields[1].contains(apkName))) return fields[0];
+        }
+        for (String line : text.split("\\R")) { String[] fields = line.trim().split("\\s+"); if (fields.length > 0 && UpdaterUtils.isSha256(fields[0])) return fields[0]; }
+        throw new IOException("Published SHA-256 checksum was not found.");
+    }
+
+    private void verifyApk(File apk, String expectedChecksum) throws Exception {
+        try (InputStream input = new BufferedInputStream(new FileInputStream(apk))) {
+            if (!UpdaterUtils.checksumMatches(input, expectedChecksum)) throw new SecurityException("APK SHA-256 verification failed.");
+        }
+        PackageManager pm = context.getPackageManager();
+        PackageInfo candidate = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES);
+        if (candidate == null || !context.getPackageName().equals(candidate.packageName)) throw new SecurityException("Downloaded APK package name is not this app.");
+        PackageInfo installed = installedPackageInfo();
+        if (versionCode(candidate) <= versionCode(installed)) throw new SecurityException("Downloaded APK is not a newer version.");
+        if (!sameSigningCertificate(installed, candidate)) throw new SecurityException("Downloaded APK signing certificate does not match this app.");
+    }
+
+    private boolean sameSigningCertificate(PackageInfo first, PackageInfo second) throws CertificateEncodingException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            if (first.signingInfo == null || second.signingInfo == null) return false;
+            return MessageDigest.isEqual(cert(first.signingInfo.getApkContentsSigners()), cert(second.signingInfo.getApkContentsSigners()));
+        }
+        return MessageDigest.isEqual(cert(first.signatures), cert(second.signatures));
+    }
+
+    private byte[] cert(android.content.pm.Signature[] signatures) throws CertificateEncodingException {
+        if (signatures == null || signatures.length == 0) throw new CertificateEncodingException("Missing signing certificate");
+        return signatures[0].toByteArray();
+    }
+
+    private void launchInstaller(File apk) {
+        Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", apk);
+        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.getPackageManager().canRequestPackageInstalls()) {
+            intent = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        context.startActivity(intent);
+    }
+
+    private String readUrl(String address) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+        connection.setConnectTimeout(CONNECT_TIMEOUT_MS); connection.setReadTimeout(READ_TIMEOUT_MS); connection.setRequestProperty("Accept", "application/vnd.github+json"); connection.setRequestProperty("User-Agent", "MukuyuSchoolAndroidUpdater");
+        try {
+            if (connection.getResponseCode() < 200 || connection.getResponseCode() >= 300) throw new IOException("GitHub returned HTTP " + connection.getResponseCode());
+            try (InputStream input = connection.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+                byte[] buffer = new byte[32 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                return output.toString(StandardCharsets.UTF_8.name());
+            }
+        } finally { connection.disconnect(); }
+    }
+
+    private void downloadFile(String address, File target, Callback callback) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection(); connection.setConnectTimeout(CONNECT_TIMEOUT_MS); connection.setReadTimeout(READ_TIMEOUT_MS); connection.setRequestProperty("User-Agent", "MukuyuSchoolAndroidUpdater");
+        try {
+            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) throw new IOException("APK download returned HTTP " + connection.getResponseCode());
+            long total = connection.getContentLengthLong(), downloaded = 0;
+            try (InputStream input = new BufferedInputStream(connection.getInputStream()); FileOutputStream output = new FileOutputStream(target)) {
+                byte[] buffer = new byte[64 * 1024]; int count;
+                while ((count = input.read(buffer)) != -1) { output.write(buffer, 0, count); downloaded += count; callback.onProgress(downloaded, total); }
+            }
+        } finally { connection.disconnect(); }
+    }
+
+    private PackageInfo installedPackageInfo() throws PackageManager.NameNotFoundException { return context.getPackageManager().getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES); }
+    private long versionCode(PackageInfo info) { return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode; }
+    private Metadata readCachedMetadata() { try { String value = prefs.getString("metadata", null); return value == null ? null : Metadata.fromJson(value); } catch (Exception ignored) { return null; } }
+    private void callbackOnMain(Callback callback, Result result) { android.os.Handler handler = new android.os.Handler(android.os.Looper.getMainLooper()); handler.post(() -> callback.onResult(result)); }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID, "App updates", NotificationManager.IMPORTANCE_DEFAULT);
+            NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE); if (manager != null) manager.createNotificationChannel(channel);
+        }
+    }
+
+    private void notifyIfNewer(Metadata metadata) {
+        if (UpdaterUtils.compareVersions(metadata.tag, getInstalledVersionName()) <= 0) return;
+        if (metadata.tag.equals(prefs.getString("notified_tag", ""))) return;
+        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        Intent contentIntent = new Intent(context, UpdatesActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        android.app.PendingIntent pendingIntent = android.app.PendingIntent.getActivity(
+            context, 4107, contentIntent,
+            Build.VERSION.SDK_INT >= 23
+                ? android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+                : android.app.PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            ? new Notification.Builder(context, CHANNEL_ID) : new Notification.Builder(context);
+        Notification notification = builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Mukuyu app update available")
+            .setContentText("Version " + metadata.tag + " is ready to review.")
+            .setContentIntent(pendingIntent).setAutoCancel(true).build();
+        manager.notify(4107, notification);
+        prefs.edit().putString("notified_tag", metadata.tag).apply();
+    }
+}

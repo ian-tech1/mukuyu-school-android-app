@@ -68,10 +68,10 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
-    private static final String RELEASES_URL = "https://github.com/ian-tech1/mukuyu-school-android-app/releases";
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
     private static final int REQUEST_STORAGE_PERMISSION = 4103;
+    private static final int REQUEST_NOTIFICATIONS_PERMISSION = 4104;
     private static final int MAX_BLOB_BYTES = 30 * 1024 * 1024;
     private static final long SNAPSHOT_AUTO_REFRESH_MS = 30L * 60L * 1000L;
     private static final long AUTO_REFRESH_CHECK_COOLDOWN_MS = 60L * 1000L;
@@ -111,6 +111,12 @@ public class MainActivity extends Activity {
     private long lastAutoSnapshotCheckAt;
     private volatile String workspaceCacheNonce;
     private volatile long workspaceCacheNonceGeneration;
+    private UpdateManager updateManager;
+    private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable periodicUpdateCheck = () -> {
+        if (isNetworkAvailable() && updateManager != null) updateManager.checkForUpdates(true, result -> { });
+        updateHandler.postDelayed(periodicUpdateCheck, 6L * 60L * 60L * 1000L);
+    };
 
     private static final class SyncHttpException extends java.io.IOException {
         final int statusCode;
@@ -148,6 +154,8 @@ public class MainActivity extends Activity {
         }
 
         configureSystemBars();
+        updateManager = new UpdateManager(this);
+        requestNotificationPermissionSafely();
         configureWebView(portalWebView, true);
         setupDownloadReceiver();
 
@@ -809,18 +817,15 @@ public class MainActivity extends Activity {
     }
 
     private void openUpdatePage() {
-        new AlertDialog.Builder(this)
-            .setTitle("Check for Android app updates")
-            .setMessage("Open the MUKUYU JUNIOR SCHOOL Android app Releases page and download the latest Mukuyu-Junior-School.apk. Android will ask you to confirm installation; updates are never installed silently.")
-            .setNegativeButton("Later", (dialog, which) -> dialog.dismiss())
-            .setPositiveButton("Open Releases", (dialog, which) -> {
-                try {
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES_URL)));
-                } catch (Exception exception) {
-                    Toast.makeText(this, "No browser can open the GitHub Releases page.", Toast.LENGTH_LONG).show();
-                }
-            })
-            .show();
+        startActivity(new Intent(this, UpdatesActivity.class));
+    }
+
+    private void requestNotificationPermissionSafely() {
+        if (Build.VERSION.SDK_INT >= 33
+            && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS_PERMISSION);
+        }
     }
 
     private void openOfflineData() {
@@ -1169,11 +1174,14 @@ public class MainActivity extends Activity {
         registerNetworkCallback();
         refreshConnectionStatus();
         maybeAutoRefreshSnapshot();
+        updateHandler.removeCallbacks(periodicUpdateCheck);
+        updateHandler.post(periodicUpdateCheck);
     }
 
     @Override
     protected void onStop() {
         unregisterNetworkCallback();
+        updateHandler.removeCallbacks(periodicUpdateCheck);
         super.onStop();
     }
 
@@ -1185,6 +1193,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        updateHandler.removeCallbacksAndMessages(null);
         syncExecutor.shutdownNow();
         if (syncProgressDialog != null) {
             syncProgressDialog.dismiss();
