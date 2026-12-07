@@ -20,7 +20,7 @@ A native Android application written in Java and XML. It opens the existing Muku
 - An **Offline** screen that shows cached record totals, download time, age-based refresh warning, and searchable summaries of academic setup (grades, streams, subjects, exams, academic years, terms, term dates, and grading bands), learners, marks, daily attendance, and learner term notes. Those cached groups are read-only except for supported numeric mark entry/editing. Pending mark changes remain local until accepted by the server; conflicts are retained for an explicit user choice. Before saving or applying server data, the Android app validates supported groups, row fields, value types/ranges, and payload limits; malformed data is rejected without replacing the last saved snapshot.
 - A five-step illustrated **How syncing works** guide covering pairing, encrypted download, offline reading, Windows refresh, and device security. Its original high-resolution artwork is bundled and shown inside the app.
 - The offline screen can delete its local snapshot and pairing token without deleting school records from the website.
-- An **Updates** button opens the official Android Releases page. Because this repository is private, the app cannot anonymously compare release versions; sign in to GitHub in your browser with repository access. Android always asks the user to confirm APK installation.
+- An **Updates** button opens the official Android Releases page. The app opens the public rolling release page; the stable APK URL is `https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest/download/Mukuyu-Junior-School.apk`. Android always asks the user to confirm APK installation.
 
 ## Pair and synchronize
 
@@ -40,12 +40,12 @@ A native Android application written in Java and XML. It opens the existing Muku
 
 ## Install from GitHub Releases
 
-1. On the Redmi 14C, sign in to GitHub with access to this private repository and open the [latest signed Android release](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest). Choose the latest release titled **MUKUYU JUNIOR SCHOOL Android 2.0…** (tag format `android-v2.0.<run>.<attempt>`).
+1. On the Redmi 14C, open the public latest signed Android release and open the [latest signed Android release](https://github.com/ian-tech1/mukuyu-school-android-app/releases/latest). Choose the latest release titled **MUKUYU JUNIOR SCHOOL Android 2.0…** (tag format `android-v2.0.<run>.<attempt>`).
 2. Download **Mukuyu-Junior-School.apk** from that release. The filename remains stable; the Android version code and `2.0…` version name distinguish it from earlier builds and allow an in-place upgrade under the existing package ID.
 3. Open the downloaded APK. If Android asks, allow your browser or file manager to install apps from this source, then choose **Install**.
 4. Open **MUKUYU JUNIOR SCHOOL**. Portal features require internet; the separate Offline screen becomes useful after the first successful sync.
 
-Each successful push to `main` is built as a release-signed APK and published to GitHub Releases after signature, integrity, Android 6 clean-install, and same-certificate upgrade checks. GitHub Actions assigns a new version code and a `2.0.<run>.<attempt>` version name to each build; pull requests and manual feature-branch builds remain temporary debug artifacts, not the signed release.
+Each successful push to `main`, website-triggered dispatch, or scheduled website-change detection is built as a release-signed APK and published to GitHub Releases after signature, integrity, Android 6 clean-install, and same-certificate upgrade checks. Website changes are detected every 15 minutes without requiring a cross-repository secret; an optional `ANDROID_REPO_DISPATCH_TOKEN` in the website repository makes the trigger immediate. GitHub Actions assigns a new version code and a `2.0.<run>.<attempt>` version name to each build; pull requests and manual feature-branch builds remain temporary debug artifacts, not the signed release.
 
 ## Build in Android Studio
 
