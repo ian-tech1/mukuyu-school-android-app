@@ -171,16 +171,14 @@ public class MainActivity extends Activity {
         findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
         findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
         findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
-        findViewById(R.id.offline_button).setOnClickListener(v -> openOfflineData());
         findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
-        findViewById(R.id.offline_open_data_button).setOnClickListener(v -> openOfflineData());
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
 
         if (!isNetworkAvailable()) {
-            offlineFallbackOpened = true;
-            showOfflineError("No validated internet connection. Opening the school records saved on this phone.");
-            openOfflineData();
+            portalWebView.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
+            showOfflineError("Offline: showing the same school portal from saved local data where available.");
+            portalWebView.loadUrl(PORTAL_URL);
         } else if (savedInstanceState != null) {
             if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(PORTAL_URL);
         } else {
@@ -833,11 +831,13 @@ public class MainActivity extends Activity {
 
     private void retryPortal() {
         if (isNetworkAvailable()) {
+            portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
             offlinePanel.setVisibility(View.GONE);
             portalWebView.reload();
         } else {
-            showOfflineError("No internet connection is available. Opening the school records saved on this phone.");
-            openOfflineData();
+            portalWebView.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
+            showOfflineError("Offline: showing the same school portal from saved local data where available.");
+            portalWebView.loadUrl(PORTAL_URL);
         }
     }
 
@@ -853,14 +853,9 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openOfflineData() {
-        startActivity(new Intent(this, OfflineDataActivity.class));
-    }
-
     private void openOfflineFallback() {
-        if (offlineFallbackOpened || isFinishing() || isDestroyed()) return;
-        offlineFallbackOpened = true;
-        openOfflineData();
+        if (isFinishing() || isDestroyed()) return;
+        showOfflineError("Offline: the same school portal remains open; saved local data is used where available.");
     }
 
     private void beginOfflineSync() {
@@ -872,8 +867,8 @@ public class MainActivity extends Activity {
             return;
         }
         if (!isNetworkAvailable()) {
-            Toast.makeText(this, "Connect to the internet to refresh the offline snapshot. Previously saved records remain available offline.", Toast.LENGTH_LONG).show();
-            openOfflineData();
+            Toast.makeText(this, "You are offline. The same school portal remains available with saved local data where supported.", Toast.LENGTH_LONG).show();
+            retryPortal();
             return;
         }
         String token;
@@ -1066,7 +1061,9 @@ public class MainActivity extends Activity {
         loadingProgress.setVisibility(View.GONE);
         loadingOverlay.setVisibility(View.GONE);
         offlineMessage.setText(message);
-        offlinePanel.setVisibility(View.VISIBLE);
+        offlinePanel.setVisibility(View.GONE);
+        portalWebView.setVisibility(View.VISIBLE);
+        refreshConnectionStatus();
     }
 
     private boolean isNetworkAvailable() {
