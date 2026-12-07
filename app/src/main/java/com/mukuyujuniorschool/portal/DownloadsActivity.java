@@ -6,6 +6,9 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
+import android.webkit.CookieManager;
+import android.webkit.URLUtil;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -119,13 +122,42 @@ public final class DownloadsActivity extends Activity {
         } else if (status == DownloadManager.STATUS_FAILED) {
             Button retry = button("Retry");
             retry.setOnClickListener(v -> {
-                try { manager.restartDownload(id); loadDownloads(); }
+                try { retryDownload(id); loadDownloads(); }
                 catch (Exception exception) { Toast.makeText(this, "Retry could not be started.", Toast.LENGTH_LONG).show(); }
             });
             actions.addView(retry, new LinearLayout.LayoutParams(-1, dp(44)));
         }
         if (actions.getChildCount() > 0) card.addView(actions);
         list.addView(card);
+    }
+
+    private void retryDownload(long id) {
+        Cursor cursor = null;
+        try {
+            cursor = manager.query(new DownloadManager.Query().setFilterById(id));
+            if (cursor == null || !cursor.moveToFirst()) throw new IllegalStateException("Download not found");
+            int uriIndex = cursor.getColumnIndex(DownloadManager.COLUMN_URI);
+            int titleIndex = cursor.getColumnIndex(DownloadManager.COLUMN_TITLE);
+            int mimeIndex = cursor.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE);
+            if (uriIndex < 0) throw new IllegalStateException("Download URL not found");
+            String source = cursor.getString(uriIndex);
+            String title = titleIndex >= 0 ? cursor.getString(titleIndex) : "Mukuyu-download";
+            String mime = mimeIndex >= 0 ? cursor.getString(mimeIndex) : "application/octet-stream";
+            String fileName = URLUtil.guessFileName(source, null, mime);
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(source));
+            request.setTitle(title == null || title.trim().isEmpty() ? fileName : title);
+            request.setDescription("Retrying Mukuyu Junior School download");
+            request.setMimeType(mime);
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setAllowedOverMetered(true);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Mukuyu Junior School/" + fileName);
+            String cookie = CookieManager.getInstance().getCookie(source);
+            if (cookie != null && !cookie.isEmpty()) request.addRequestHeader("Cookie", cookie);
+            request.addRequestHeader("Referer", "https://mukuyujs.vercel.app/");
+            manager.enqueue(request);
+        } finally {
+            if (cursor != null) cursor.close();
+        }
     }
 
     private String statusLabel(int status, long done, long total) {
