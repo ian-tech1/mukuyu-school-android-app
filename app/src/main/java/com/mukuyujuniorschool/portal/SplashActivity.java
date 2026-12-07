@@ -95,6 +95,10 @@ public class SplashActivity extends Activity {
             try {
                 OfflineCacheStore store = new OfflineCacheStore(getApplicationContext());
                 readyStatus = store.getDatabaseStatus();
+                boolean online = OfflineReadiness.isNetworkAvailable(getApplicationContext());
+                if (OfflineReadiness.hasUsableSnapshot(store)) {
+                    readyStatus = OfflineReadiness.statusLine(store, online);
+                }
             } catch (Exception exception) {
                 initializationError = "The local database could not be opened. Existing local data was not erased.";
             }

@@ -991,6 +991,7 @@ public class MainActivity extends Activity {
                             Toast.makeText(this, "School snapshot updated; sync queue is clear. " + finalLearnerCount + " learners cached.", Toast.LENGTH_LONG).show();
                         }
                     }
+                    OfflineSyncWorker.schedule(MainActivity.this);
                     refreshConnectionStatus();
                 } else if (!backgroundRefresh) {
                     Toast.makeText(this, finalError, Toast.LENGTH_LONG).show();
@@ -1127,10 +1128,12 @@ public class MainActivity extends Activity {
 
     private void refreshConnectionStatus() {
         if (connectionStatus == null) return;
-        boolean online = isNetworkAvailable();
+        boolean online = OfflineReadiness.isNetworkAvailable(this);
+        String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
         connectionStatus.setText(online ? "● Online" : "● Offline");
         connectionStatus.setTextColor(getColorCompat(online ? R.color.connection_online : R.color.connection_offline));
-        connectionStatus.setContentDescription(online ? "Internet connection available" : "No internet connection");
+        connectionStatus.setContentDescription(readiness);
+        if (!online && offlineMessage != null) offlineMessage.setText(readiness);
     }
 
     private void maybeAutoRefreshSnapshot() {
