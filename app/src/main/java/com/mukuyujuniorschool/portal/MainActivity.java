@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.app.ProgressDialog;
 import android.content.BroadcastReceiver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -35,7 +36,8 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
+import android.provider.Settings;
+import android.provider.MediaStore;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.net.http.SslError;
@@ -169,6 +171,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
         findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
         findViewById(R.id.offline_button).setOnClickListener(v -> openOfflineData());
+        findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
         findViewById(R.id.offline_open_data_button).setOnClickListener(v -> openOfflineData());
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
@@ -496,6 +499,7 @@ public class MainActivity extends Activity {
         try {
             String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
             fileName = sanitizeFilename(fileName);
+            fileName = uniqueDownloadFilename(fileName);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle(fileName);
             request.setDescription("Downloading from Mukuyu Junior School");
@@ -516,6 +520,20 @@ public class MainActivity extends Activity {
         } catch (Exception exception) {
             Toast.makeText(this, "The download could not be started. Please retry.", Toast.LENGTH_LONG).show();
         }
+    }
+
+    private String uniqueDownloadFilename(String fileName) {
+        String base = fileName == null || fileName.trim().isEmpty() ? "Mukuyu-download" : fileName;
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        int dot = base.lastIndexOf('.');
+        if (dot > 0 && dot < base.length() - 1) {
+            return base.substring(0, dot) + "-" + stamp + base.substring(dot);
+        }
+        return base + "-" + stamp;
+    }
+
+    private void openDownloads() {
+        startActivity(new Intent(this, DownloadsActivity.class));
     }
 
     private void setupDownloadReceiver() {
@@ -584,7 +602,7 @@ public class MainActivity extends Activity {
     }
 
     private void injectBlobDownloadHook(WebView view) {
-        String script = "(function(){if(window.__mukuyuBlobHook)return;window.__mukuyuBlobHook=true;document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;if(!a||!a.href||!a.href.startsWith('blob:'))return;e.preventDefault();var name=a.getAttribute('download')||'Mukuyu-download';fetch(a.href).then(function(r){return r.blob()}).then(function(b){if(b.size>31457280){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('This file is larger than the 30 MB in-app save limit.');return}var reader=new FileReader();reader.onloadend=function(){var d=String(reader.result).split(',')[1]||'';if(window.MukuyuDownloads)MukuyuDownloads.saveBase64(name,b.type||'application/octet-stream',d)};reader.readAsDataURL(b)}).catch(function(){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('The document could not be prepared for download.')})},true)})();";
+        String script = "(function(){if(window.__mukuyuBlobHook)return;window.__mukuyuBlobHook=true;document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;if(!a||!a.href||(!a.href.startsWith('blob:')&&!a.href.startsWith('data:')))return;e.preventDefault();var name=a.getAttribute('download')||'Mukuyu-download';fetch(a.href).then(function(r){return r.blob()}).then(function(b){if(b.size>31457280){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('This file is larger than the 30 MB in-app save limit.');return}var reader=new FileReader();reader.onloadend=function(){var d=String(reader.result).split(',')[1]||'';if(window.MukuyuDownloads)MukuyuDownloads.saveBase64(name,b.type||'application/octet-stream',d)};reader.readAsDataURL(b)}).catch(function(){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('The document could not be prepared for download.')})},true)})();";
         view.evaluateJavascript(script, null);
     }
 

@@ -270,6 +270,18 @@
             android:textAllCaps="false"
             android:textColor="@color/school_white"
             android:textSize="10sp" />
+
+        <Button
+            android:id="@+id/downloads_button"
+            android:layout_width="88dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:text="Downloads"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="10sp" />
         </LinearLayout>
     </HorizontalScrollView>
 </LinearLayout>
