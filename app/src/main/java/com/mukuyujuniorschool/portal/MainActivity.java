@@ -1177,7 +1177,9 @@ public class MainActivity extends Activity {
         refreshConnectionStatus();
         maybeAutoRefreshSnapshot();
         updateHandler.removeCallbacks(periodicUpdateCheck);
-        updateHandler.post(periodicUpdateCheck);
+        // Let Android 6 complete the first WebView frame before starting network work.
+        // The delayed check still runs on every foreground launch and repeats periodically.
+        updateHandler.postDelayed(periodicUpdateCheck, 10_000L);
     }
 
     @Override
