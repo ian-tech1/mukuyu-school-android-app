@@ -138,6 +138,14 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (shouldOpenNativePortal()) {
+            Intent nativePortal = new Intent(this, NativePortalActivity.class);
+            String workspaceJson = getIntent() == null ? null : getIntent().getStringExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON);
+            if (workspaceJson != null) nativePortal.putExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON, workspaceJson);
+            startActivity(nativePortal);
+            finish();
+            return;
+        }
         getWindow().setStatusBarColor(getColorCompat(R.color.school_navy));
         getWindow().setNavigationBarColor(getColorCompat(R.color.school_navy));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -186,6 +194,14 @@ public class MainActivity extends Activity {
             portalWebView.loadUrl(PORTAL_URL);
         }
         handlePairingLink(getIntent());
+    }
+
+    /** Native cutover remains opt-in until every tab has a parity-tested repository. */
+    private boolean shouldOpenNativePortal() {
+        Intent intent = getIntent();
+        return intent != null
+            && intent.getBooleanExtra("use_native_portal", false)
+            && !intent.getBooleanExtra("force_desktop_portal", false);
     }
 
     @Override
