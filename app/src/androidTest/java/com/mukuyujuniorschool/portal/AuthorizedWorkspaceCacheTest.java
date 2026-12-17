@@ -8,8 +8,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
@@ -55,11 +61,11 @@ public final class AuthorizedWorkspaceCacheTest {
         JSONObject first = payload("staff-129");
         String firstJson = first.toString();
         String pairedSnapshot = "{\"paired\":true}";
-        String pairingToken = "pairing-token-test";
+        String enrollmentToken = "enrollment-token-test";
         try {
             store.saveAuthorizedWorkspace("staff-129", firstJson);
-            store.saveSnapshot(pairedSnapshot, "2026-12-01T00:00:00Z");
-            store.saveToken(pairingToken);
+            store.saveSnapshot(pairedSnapshot, "2026-12-01T00:00:00Z", store.getCurrentAuthorizedActorHash());
+            store.saveToken(enrollmentToken);
             String saved = store.getAuthorizedWorkspace();
             assertNotNull(saved);
 
@@ -75,7 +81,7 @@ public final class AuthorizedWorkspaceCacheTest {
             OfflineCacheStore reopened = new OfflineCacheStore(context);
             assertEquals(saved, reopened.getAuthorizedWorkspace());
             assertEquals(pairedSnapshot, reopened.getSnapshot());
-            assertEquals(pairingToken, reopened.getToken());
+            assertEquals(enrollmentToken, reopened.getToken());
             assertTrue(reopened.getAuthorizedWorkspaceSavedAt() != null);
         } finally {
             store.forgetAll();
@@ -97,6 +103,61 @@ public final class AuthorizedWorkspaceCacheTest {
                 // The epoch check rejects queued callbacks from a page loaded before the clear.
             }
             assertEquals(null, store.getAuthorizedWorkspace());
+        } finally {
+            store.forgetAll();
+        }
+    }
+
+    @Test
+    public void unboundLegacyTokenIsNeverAdoptedAndAccountlessSnapshotRestoreIsRejected() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        OfflineCacheStore store = new OfflineCacheStore(context);
+        store.forgetAll();
+        try {
+            String legacyToken = "legacy-enrollment-token";
+            try {
+                store.saveSnapshot("{\"legacy\":true}", "2026-12-01T00:00:00Z", null);
+                fail("A snapshot must not be restored without a verified account workspace.");
+            } catch (java.security.GeneralSecurityException expected) {
+                // Unassigned backups cannot be installed as this phone's active account snapshot.
+            }
+            store.saveToken(legacyToken);
+
+            store.saveAuthorizedWorkspace("staff-130", payload("staff-130").toString());
+
+            assertNull(store.getSnapshot());
+            assertNull(store.getSnapshotForActor("staff-130"));
+            assertNull(store.getSavedAtForActor("staff-130"));
+            assertNull(store.getToken());
+            assertNull(store.getTokenForActor("staff-130"));
+        } finally {
+            store.forgetAll();
+        }
+    }
+
+    @Test
+    public void restoredSnapshotMustMatchTheCurrentlyVerifiedSchoolAccount() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        OfflineCacheStore store = new OfflineCacheStore(context);
+        store.forgetAll();
+        try {
+            store.saveAuthorizedWorkspace("staff-129", payload("staff-129").toString());
+            String actorHash = store.getCurrentAuthorizedActorHash();
+            assertNotNull(actorHash);
+            store.saveSnapshot("{\"current\":true}", "2026-12-01T00:00:00Z", actorHash);
+            String otherActorHash = "0000000000000000000000000000000000000000000000000000000000000000";
+            if (otherActorHash.equals(actorHash)) otherActorHash = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+            try {
+                store.saveRestoredSnapshot("{\"foreign\":true}", "2026-12-02T00:00:00Z", otherActorHash);
+                fail("A backup for another account must not replace this account's snapshot.");
+            } catch (java.security.GeneralSecurityException expected) {
+                // The comparison and write gate preserve the current paired snapshot.
+            }
+            assertEquals("{\"current\":true}", store.getSnapshotForActor("staff-129"));
+
+            store.saveRestoredSnapshot("{\"restored\":true}", "2026-12-03T00:00:00Z", actorHash);
+            assertEquals("{\"restored\":true}", store.getSnapshotForActor("staff-129"));
         } finally {
             store.forgetAll();
         }
@@ -137,6 +198,42 @@ public final class AuthorizedWorkspaceCacheTest {
             }
         } finally {
             store.forgetAll();
+        }
+    }
+
+    @Test
+    public void concurrentAuthorizationWritesDoNotRaceKeystoreInitialization() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        OfflineCacheStore seed = new OfflineCacheStore(context);
+        seed.forgetAll();
+        String workspace = payload("staff-concurrent").toString();
+        seed.saveAuthorizedWorkspace("staff-concurrent", workspace);
+        ExecutorService executor = Executors.newFixedThreadPool(4);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicReference<Throwable> failure = new AtomicReference<>();
+        try {
+            for (int index = 0; index < 4; index++) {
+                executor.submit(() -> {
+                    try {
+                        start.await(10, TimeUnit.SECONDS);
+                        OfflineCacheStore store = new OfflineCacheStore(context);
+                        store.saveAuthorizedWorkspace("staff-concurrent", workspace);
+                        store.saveTokenForActor("token-concurrent-abcdefghijklmnopqrstuvwxyz-123456", "staff-concurrent");
+                    } catch (Throwable error) {
+                        failure.compareAndSet(null, error);
+                    }
+                });
+            }
+            start.countDown();
+            executor.shutdown();
+            assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS));
+            if (failure.get() != null) throw new AssertionError("Concurrent encrypted authorization write failed", failure.get());
+            OfflineCacheStore reopened = new OfflineCacheStore(context);
+            assertNotNull(reopened.getAuthorizedWorkspace());
+            assertEquals("token-concurrent-abcdefghijklmnopqrstuvwxyz-123456", reopened.getTokenForActor("staff-concurrent"));
+        } finally {
+            executor.shutdownNow();
+            seed.forgetAll();
         }
     }
 

@@ -38,7 +38,7 @@ public enum NativePortalTab {
         if (workspace == null || !workspace.active) return false;
         String role = workspace.role;
         if ("student".equals(role) || "parent".equals(role)) {
-            return this == MY_RESULTS || this == NOTIFICATIONS || this == NEWSLETTERS
+            return (this == MY_RESULTS && workspace.canViewFamilyResults()) || this == NOTIFICATIONS || this == NEWSLETTERS
                 || this == TIMETABLE || this == SCHOOL_SERVICES || this == SETTINGS;
         }
         if (this == OVERVIEW || this == LEARNERS || this == ENTER_MARKS || this == TIMETABLE
@@ -53,7 +53,7 @@ public enum NativePortalTab {
                 || workspace.delegatedResponsibilities.contains("staff")))
             || ("admin".equals(role) && workspace.privStaff);
         if (this == MAIL_LOG) return "super_admin".equals(role) || workspace.isDeputy;
-        return this == MY_RESULTS && workspace.canViewFamilyResults();
+        return false;
     }
 
     public static List<NativePortalTab> visibleTabs(NativeWorkspaceDto workspace) {

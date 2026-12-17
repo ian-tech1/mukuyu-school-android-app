@@ -8,9 +8,11 @@ import android.os.Build;
 import androidx.annotation.NonNull;
 import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.NetworkType;
 import androidx.work.OneTimeWorkRequest;
+import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkManager;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
@@ -32,13 +34,24 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Process-safe sync for the existing encrypted Room queue. It is deliberately
- * limited to the approved paired offline-sync contract; generic local-first
- * operations remain durable until their module transport is registered.
+ * limited to the approved enrolled offline-sync contract. Generic outbox rows
+ * for marks, daily attendance, and learner term notes are translated into that
+ * contract; other module rows remain durable and blocked until a transport is registered.
  */
 public final class OfflineSyncWorker extends Worker {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
+    /**
+     * One-time work and periodic refresh intentionally have different WorkManager
+     * names so both schedules can exist. They must still share one process lock:
+     * otherwise both workers can claim the same local-first row before either
+     * request reaches the server-backed Neon transaction.
+     */
+    private static final Object SYNC_EXECUTION_LOCK = new Object();
     private static final String UNIQUE_WORK_NAME = "mukuyu-offline-sync";
+    private static final String UNIQUE_PERIODIC_WORK_NAME = "mukuyu-offline-periodic-sync";
     private static final int MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+    private static final long SNAPSHOT_REFRESH_INTERVAL_MS = 30L * 60L * 1000L;
+    private static final long PERIODIC_REFRESH_INTERVAL_MINUTES = 30L;
 
     public OfflineSyncWorker(@NonNull Context context, @NonNull WorkerParameters parameters) {
         super(context, parameters);
@@ -53,22 +66,56 @@ public final class OfflineSyncWorker extends Worker {
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .build();
         WorkManager.getInstance(context.getApplicationContext())
+            // KEEP prevents connectivity callbacks, activity starts, and local edits from
+            // building a chain of duplicate requests. A retrying worker remains authoritative.
             .enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request);
+    }
+
+    /**
+     * Refresh an enrolled phone's cache periodically while the app is not open.
+     * Android/WorkManager can defer this under Doze or OEM battery policies;
+     * queued edits continue to use the separate retryable one-time work above.
+     */
+    public static void schedulePeriodic(Context context) {
+        Constraints constraints = new Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build();
+        PeriodicWorkRequest request = new PeriodicWorkRequest.Builder(
+                OfflineSyncWorker.class, PERIODIC_REFRESH_INTERVAL_MINUTES, TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+            .build();
+        WorkManager.getInstance(context.getApplicationContext())
+            .enqueueUniquePeriodicWork(UNIQUE_PERIODIC_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request);
     }
 
     @NonNull
     @Override
     public Result doWork() {
+        synchronized (SYNC_EXECUTION_LOCK) {
+            return doWorkSerially();
+        }
+    }
+
+    @NonNull
+    private Result doWorkSerially() {
         if (!hasValidatedNetwork()) return Result.retry();
         OfflineCacheStore store = null;
         String attemptAt = null;
         boolean committed = false;
         try {
             store = new OfflineCacheStore(getApplicationContext());
-            String token = store.getToken();
+            String authorizedWorkspace = store.getAuthorizedWorkspace();
+            if (authorizedWorkspace == null) return Result.success();
+            String actorId = new JSONObject(authorizedWorkspace).optString("actorId", "");
+            if (actorId.isEmpty()) return Result.success();
+            String token = store.getTokenForActor(actorId);
             if (token == null || token.isEmpty()) return Result.success();
             JSONArray changes = store.getSyncChanges();
-            if (changes.length() == 0) return Result.success();
+            JSONArray genericChanges = store.prepareLocalFirstSyncChanges(actorId, 50);
+            for (int index = 0; index < genericChanges.length(); index++) changes.put(genericChanges.getJSONObject(index));
+            if (!OfflineSyncPolicy.shouldSync(true, changes.length(), store.getSavedAtForActor(actorId),
+                    System.currentTimeMillis(), SNAPSHOT_REFRESH_INTERVAL_MS)) return Result.success();
 
             attemptAt = store.recordSyncStarted();
             JSONObject request = new JSONObject().put("changes", changes);
@@ -77,7 +124,13 @@ public final class OfflineSyncWorker extends Worker {
                 response = post(request, token);
             } catch (HttpException exception) {
                 if (exception.statusCode == 401) {
+                    store.releaseLocalFirstClaims("authorization_required");
                     store.clearToken();
+                    store.recordSyncFailure(attemptAt);
+                    return Result.success();
+                }
+                if (exception.statusCode == 400 || exception.statusCode == 403 || exception.statusCode == 413) {
+                    store.blockLocalFirstClaims("server_rejected_" + exception.statusCode);
                     store.recordSyncFailure(attemptAt);
                     return Result.success();
                 }
@@ -90,10 +143,11 @@ public final class OfflineSyncWorker extends Worker {
             OfflineSnapshotValidator.validate(snapshot);
             SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
             format.setTimeZone(TimeZone.getTimeZone("UTC"));
-            store.applySyncResult(snapshot, applied, conflicts, format.format(new Date()));
+            store.applySyncResult(actorId, token, snapshot, applied, conflicts, format.format(new Date()));
             committed = true;
             return Result.success();
         } catch (Exception exception) {
+            if (store != null) store.releaseLocalFirstClaims("retryable_sync_failure");
             if (store != null && attemptAt != null && !committed) store.recordSyncFailure(attemptAt);
             return Result.retry();
         } finally {

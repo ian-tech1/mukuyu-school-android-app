@@ -66,6 +66,12 @@ public final class OfflineSnapshotValidator {
         }
     }
 
+    public static void validateRowForEntity(String group, JSONObject row) throws JSONException {
+        Set<String> expected = FIELDS.get(group);
+        if (expected == null) throw new JSONException("Unsupported offline entity: " + group);
+        validateRow(group, expected, row);
+    }
+
     private static void validateRow(String group, Set<String> expected, JSONObject row) throws JSONException {
         if (row == null) throw new JSONException("A " + group + " row is not an object.");
         Set<String> keys = new HashSet<>();

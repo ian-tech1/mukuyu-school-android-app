@@ -38,6 +38,8 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -50,6 +52,7 @@ public final class OfflineDataActivity extends Activity {
     private static final long AUTHORIZED_WORKSPACE_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final int REQUEST_CREATE_BACKUP = 4104;
     private static final int REQUEST_OPEN_BACKUP = 4105;
+    private static final int REQUEST_CREATE_REPORT = 4106;
     private OfflineCacheStore store;
     private TextView databaseStatusView;
     private TextView savedAtView;
@@ -72,6 +75,7 @@ public final class OfflineDataActivity extends Activity {
     private int authorizedWorkspaceLoadGeneration;
     private ExecutorService backupExecutor;
     private ProgressDialog backupProgress;
+    private File pendingReportFile;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -102,6 +106,7 @@ public final class OfflineDataActivity extends Activity {
         findViewById(R.id.offline_database_health_button).setOnClickListener(view -> runDatabaseHealthCheck());
         findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
         findViewById(R.id.offline_mark_entry_button).setOnClickListener(view -> openMarkEditor());
+        findViewById(R.id.offline_report_button).setOnClickListener(view -> createOfflineReport());
         findViewById(R.id.offline_pending_review_button).setOnClickListener(view -> reviewPendingOperations());
         findViewById(R.id.offline_backup_button).setOnClickListener(view -> createBackupDocument());
         findViewById(R.id.offline_restore_button).setOnClickListener(view -> openBackupPicker());
@@ -145,14 +150,16 @@ public final class OfflineDataActivity extends Activity {
             notesPreview.setText("Cached term notes unavailable.");
             pendingStatusView.setText("Pending mark status is unavailable because the local database could not be opened. No local data was erased.");
             findViewById(R.id.offline_mark_entry_button).setEnabled(false);
+            findViewById(R.id.offline_report_button).setEnabled(false);
             findViewById(R.id.offline_pending_review_button).setEnabled(false);
             return;
         }
         try {
             findViewById(R.id.offline_backup_button).setEnabled(true);
             findViewById(R.id.offline_restore_button).setEnabled(true);
-            String raw = store.getSnapshot();
-            String savedAt = store.getSavedAt();
+            String actorId = authorizedWorkspaceRaw == null ? "" : new JSONObject(authorizedWorkspaceRaw).optString("actorId", "");
+            String raw = actorId.isEmpty() ? null : store.getSnapshotForActor(actorId);
+            String savedAt = actorId.isEmpty() ? null : store.getSavedAtForActor(actorId);
             authorizedWorkspaceMode = false;
             String authorizedWorkspace = authorizedWorkspaceRaw;
             if (authorizedWorkspace != null && isAuthorizedWorkspaceFresh(authorizedWorkspaceSavedAt)) {
@@ -187,9 +194,10 @@ public final class OfflineDataActivity extends Activity {
                 }
                 refreshPendingStatus();
                 findViewById(R.id.offline_mark_entry_button).setEnabled(false);
+                findViewById(R.id.offline_report_button).setEnabled(false);
                 findViewById(R.id.offline_backup_button).setEnabled(true);
                 findViewById(R.id.offline_restore_button).setEnabled(true);
-                countsView.setText("Sign in online to prepare the encrypted, role-authorized read-only portal cache, or pair and sync the separate approved edit snapshot.");
+                countsView.setText("Sign in online to prepare the encrypted, role-authorized portal cache. Enrolled mark editing requires the separate approved edit snapshot and server authorization.");
                 setupPreview.setText("No cached academic setup records.");
                 learnerPreview.setText("No cached learner records.");
                 marksPreview.setText("No cached marks.");
@@ -202,8 +210,9 @@ public final class OfflineDataActivity extends Activity {
             OfflineSnapshotValidator.validate(snapshot);
             cachedSnapshot = snapshot;
             searchInput.setEnabled(true);
-            String localPairingToken = store.getToken();
-            findViewById(R.id.offline_mark_entry_button).setEnabled(!authorizedWorkspaceMode && localPairingToken != null && !localPairingToken.isEmpty());
+            String localEnrollmentToken = store.getToken();
+            findViewById(R.id.offline_mark_entry_button).setEnabled(!authorizedWorkspaceMode && localEnrollmentToken != null && !localEnrollmentToken.isEmpty());
+            findViewById(R.id.offline_report_button).setEnabled(true);
             if (!authorizedWorkspaceMode) {
                 savedAtView.setText("Last downloaded: " + formatTimestamp(savedAt)
                     + "\n" + formatSnapshotFreshness(savedAt)
@@ -237,6 +246,7 @@ public final class OfflineDataActivity extends Activity {
             notesPreview.setText("Cached term notes unavailable.");
             pendingStatusView.setText("Pending mark status could not be opened securely. The saved queue was not cleared.");
             findViewById(R.id.offline_mark_entry_button).setEnabled(false);
+            findViewById(R.id.offline_report_button).setEnabled(false);
             findViewById(R.id.offline_backup_button).setEnabled(true);
             findViewById(R.id.offline_restore_button).setEnabled(true);
         }
@@ -475,7 +485,7 @@ public final class OfflineDataActivity extends Activity {
 
     private void openMarkEditor() {
         if (authorizedWorkspaceMode) {
-            Toast.makeText(this, "The signed-in portal cache is read-only. Offline mark edits require the separate approved paired snapshot.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "The signed-in portal cache is read-only. Offline mark edits require the separate approved offline snapshot.", Toast.LENGTH_LONG).show();
             return;
         }
         if (store == null || cachedSnapshot == null) {
@@ -485,11 +495,11 @@ public final class OfflineDataActivity extends Activity {
         try {
             String token = store.getToken();
             if (token == null || token.isEmpty()) {
-                Toast.makeText(this, "A valid Super Admin-issued phone pairing is required before marks can be queued.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "This phone must be enrolled automatically after an authorized online sign-in before marks can be queued.", Toast.LENGTH_LONG).show();
                 return;
             }
         } catch (Exception exception) {
-            Toast.makeText(this, "Secure pairing storage is unavailable. No local change was made.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Secure enrollment storage is unavailable. No local change was made.", Toast.LENGTH_LONG).show();
             return;
         }
         List<RecordChoice> learners = recordChoices(cachedSnapshot.optJSONArray("learners"), "id", "fullName", true);
@@ -527,7 +537,7 @@ public final class OfflineDataActivity extends Activity {
 
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("Offline examination mark")
-            .setMessage("This device uses a Super Admin-issued pairing. Changes are attributed to that paired Super Admin when the server accepts them.")
+            .setMessage("This device uses account-bound automatic enrollment. Changes are attributed to the enrolled account when the server accepts them.")
             .setView(form)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save locally", null)
@@ -556,9 +566,16 @@ public final class OfflineDataActivity extends Activity {
                     return;
                 }
                 store.saveOfflineMark(mark);
+                // Queue a sync immediately when this mark is saved while online. If the phone is
+                // offline, WorkManager keeps the request until the network constraint is met.
+                try {
+                    OfflineSyncWorker.schedule(getApplicationContext());
+                } catch (Exception schedulingError) {
+                    android.util.Log.w("MukuyuOffline", "Mark was saved locally, but automatic sync could not be scheduled.", schedulingError);
+                }
                 dialog.dismiss();
                 renderSnapshot();
-                Toast.makeText(this, "Mark saved in encrypted Room storage. It is pending and is not yet accepted by the school server.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Mark saved securely on this phone. It is pending until the school server confirms it; automatic sync has been requested.", Toast.LENGTH_LONG).show();
             } catch (Exception exception) {
                 String message = exception.getMessage() == null ? "The mark could not be saved. No local data was erased." : exception.getMessage();
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show();
@@ -577,6 +594,61 @@ public final class OfflineDataActivity extends Activity {
         termSpinner.setOnItemSelectedListener(selectionListener);
         dialog.show();
         updateSelectedMark(scoreInput, currentMarkHint, learnerSpinner, subjectSpinner, examSpinner, yearSpinner, termSpinner);
+    }
+
+    private void createOfflineReport() {
+        if (cachedSnapshot == null) {
+            Toast.makeText(this, "No cached academic records are available for a report PDF.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (backupExecutor == null || backupExecutor.isShutdown()) return;
+        findViewById(R.id.offline_report_button).setEnabled(false);
+        backupExecutor.execute(() -> {
+            File generated = new File(getCacheDir(), "mukuyu-cached-report-cards.pdf");
+            String error = null;
+            try {
+                OfflineReportPdfGenerator.write(generated, cachedSnapshot);
+            } catch (Exception exception) {
+                error = exception.getMessage() == null ? "The cached report PDF could not be prepared." : exception.getMessage();
+            }
+            String finalError = error;
+            runOnUiThread(() -> {
+                findViewById(R.id.offline_report_button).setEnabled(true);
+                if (finalError != null) {
+                    Toast.makeText(this, finalError, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                pendingReportFile = generated;
+                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("application/pdf");
+                intent.putExtra(Intent.EXTRA_TITLE, "Mukuyu-cached-report-cards.pdf");
+                try {
+                    startActivityForResult(intent, REQUEST_CREATE_REPORT);
+                } catch (Exception exception) {
+                    generated.delete();
+                    pendingReportFile = null;
+                    Toast.makeText(this, "No file picker is available for the report PDF.", Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
+    private void savePendingReport(Uri target) {
+        File source = pendingReportFile;
+        pendingReportFile = null;
+        if (source == null || !source.exists()) return;
+        try (FileInputStream input = new FileInputStream(source); OutputStream output = getContentResolver().openOutputStream(target, "w")) {
+            if (output == null) throw new IOException("No output stream");
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+            output.flush();
+            source.delete();
+            Toast.makeText(this, "Cached report cards saved as a PDF.", Toast.LENGTH_LONG).show();
+        } catch (Exception exception) {
+            Toast.makeText(this, "The cached report PDF could not be saved.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void updateSelectedMark(EditText scoreInput, TextView hint, Spinner learnerSpinner,
@@ -1034,7 +1106,7 @@ public final class OfflineDataActivity extends Activity {
     private void confirmClear() {
         new AlertDialog.Builder(this)
             .setTitle("Delete offline school data?")
-            .setMessage("This removes the encrypted signed-in portal cache, paired snapshot, Android pairing token, and any unsynchronized mark changes from this phone. Unsynchronized edits will be lost and cannot be recovered from the school website. This does not delete website or Neon records.")
+            .setMessage("This removes the encrypted signed-in portal cache, account-bound snapshot, Android offline authorization token, and any unsynchronized mark changes from this phone. Unsynchronized edits will be lost and cannot be recovered from the school website. This does not delete website or Neon records.")
             .setNegativeButton("Cancel", (dialog, which) -> dialog.dismiss())
             .setPositiveButton("Delete local data", (dialog, which) -> {
                 try {
@@ -1067,7 +1139,7 @@ public final class OfflineDataActivity extends Activity {
         form.addView(confirm);
         AlertDialog dialog = new AlertDialog.Builder(this)
             .setTitle("Protect offline backup")
-            .setMessage("The backup is encrypted and can be restored on another phone. Keep this passphrase safe; it cannot be recovered. The pairing token is not included.")
+            .setMessage("The backup is encrypted and can be restored on another phone. Keep this passphrase safe; it cannot be recovered. The offline authorization token is not included.")
             .setView(form)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Continue", null)
@@ -1138,7 +1210,13 @@ public final class OfflineDataActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_CREATE_BACKUP) {
+        if (requestCode == REQUEST_CREATE_REPORT) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) savePendingReport(data.getData());
+            else {
+                if (pendingReportFile != null) pendingReportFile.delete();
+                pendingReportFile = null;
+            }
+        } else if (requestCode == REQUEST_CREATE_BACKUP) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) promptExportPassphrase(data.getData());
         } else if (requestCode == REQUEST_OPEN_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
             promptRestorePassphrase(data.getData());
@@ -1151,10 +1229,21 @@ public final class OfflineDataActivity extends Activity {
             String error = null;
             byte[] bytes = null;
             try {
-                String raw = store.getSnapshot();
-                String savedAt = store.getSavedAt();
+                String actorId = authorizedWorkspaceRaw == null ? "" : new JSONObject(authorizedWorkspaceRaw).optString("actorId", "");
+                String raw = actorId.isEmpty() ? null : store.getSnapshotForActor(actorId);
+                String savedAt = actorId.isEmpty() ? null : store.getSavedAtForActor(actorId);
+                String actorHash = actorId.isEmpty() ? null : store.getCurrentAuthorizedActorHash();
+                if ((raw == null || raw.trim().isEmpty()) && authorizedWorkspaceRaw != null) {
+                    JSONObject workspaceEnvelope = new JSONObject(authorizedWorkspaceRaw);
+                    JSONObject embedded = workspaceEnvelope.optJSONObject("offlineSnapshot");
+                    if (embedded != null) {
+                        raw = embedded.toString();
+                        savedAt = authorizedWorkspaceSavedAt;
+                    }
+                }
                 if (raw == null || raw.trim().isEmpty()) throw new IOException("No offline snapshot is stored on this phone.");
-                bytes = PortableSnapshotBackup.create(raw, savedAt, passphrase);
+                if (actorHash == null) throw new IOException("A verified signed-in school account is required to create an account-bound backup.");
+                bytes = PortableSnapshotBackup.create(raw, savedAt, actorHash, passphrase);
                 OutputStream output = getContentResolver().openOutputStream(destination, "w");
                 if (output == null) throw new IOException("The selected destination could not be opened.");
                 try (OutputStream stream = output) {
@@ -1232,10 +1321,24 @@ public final class OfflineDataActivity extends Activity {
                     Toast.makeText(this, result, Toast.LENGTH_LONG).show();
                     return;
                 }
+                if (candidate.actorHash == null) {
+                    Toast.makeText(this, "This older backup has no verifiable school-account binding. It was not restored and the current data is unchanged. Keep the original file; sign in under its original school account and create a new account-bound backup.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                try {
+                    String currentActorHash = store.getCurrentAuthorizedActorHash();
+                    if (currentActorHash == null || !candidate.actorHash.equals(currentActorHash)) {
+                        Toast.makeText(this, "This backup belongs to a different or unverified school account. The current offline snapshot was not changed.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                } catch (Exception exception) {
+                    Toast.makeText(this, "The signed-in account could not be verified. The current offline snapshot was not changed.", Toast.LENGTH_LONG).show();
+                    return;
+                }
                 new AlertDialog.Builder(this)
                     .setTitle("Replace this phone's offline snapshot?")
-                    .setMessage("The encrypted backup was authenticated and its records passed validation. Replace only the saved offline snapshot from "
-                        + formatTimestamp(candidate.savedAt) + "? The current pairing token and any school website records will not be changed.")
+                    .setMessage("The encrypted backup and school-account binding were authenticated and its records passed validation. Replace only the saved offline snapshot from "
+                        + formatTimestamp(candidate.savedAt) + "? The current offline authorization token and any school website records will not be changed.")
                     .setNegativeButton("Keep current snapshot", null)
                     .setPositiveButton("Restore snapshot", (unused, which) -> saveRestoredSnapshot(candidate))
                     .show();
@@ -1252,7 +1355,7 @@ public final class OfflineDataActivity extends Activity {
         backupExecutor.execute(() -> {
             String error = null;
             try {
-                store.saveSnapshot(restored.snapshotJson, restored.savedAt);
+                store.saveRestoredSnapshot(restored.snapshotJson, restored.savedAt, restored.actorHash);
             } catch (Exception exception) {
                 error = exception.getMessage() == null ? "The restored snapshot could not be saved." : exception.getMessage();
             }
@@ -1262,7 +1365,7 @@ public final class OfflineDataActivity extends Activity {
                 if (isFinishing() || isDestroyed()) return;
                 if (result == null) {
                     renderSnapshot();
-                    Toast.makeText(this, "Offline snapshot restored. Sync online to refresh it; no pairing credential was restored.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "Offline snapshot restored. Sync online to refresh it; no device authorization was restored.", Toast.LENGTH_LONG).show();
                 } else {
                     Toast.makeText(this, result, Toast.LENGTH_LONG).show();
                 }

@@ -19,6 +19,9 @@ import static org.junit.Assert.assertTrue;
 
 @RunWith(AndroidJUnit4.class)
 public final class OfflineMarkPersistenceTest {
+    private static final String ACTOR_ID = "teacher-129";
+    private static final String SYNC_TOKEN = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
     private JSONObject snapshot(Integer score) throws JSONException {
         JSONObject snapshot = new JSONObject();
         snapshot.put("grades", new JSONArray().put(new JSONObject().put("id", "grade_1").put("name", "Grade 1").put("level", 1).put("reportTitle", "Term report")));
@@ -41,6 +44,19 @@ public final class OfflineMarkPersistenceTest {
         return snapshot;
     }
 
+    private JSONObject authorizedWorkspace(JSONObject offlineSnapshot) throws JSONException {
+        JSONObject me = new JSONObject().put("id", ACTOR_ID).put("active", true).put("role", "teacher");
+        JSONObject workspace = new JSONObject().put("me", me).put("roleAccess", new JSONObject()).put("profile", new JSONObject());
+        String[] arrays = {"grades", "streams", "subjects", "exams", "bands", "years", "terms", "termAssessments",
+            "markControls", "calendars", "learners", "placements", "marks", "assignments", "subjectTeacherSlots",
+            "termNotes", "subjectRemarks", "timetablePeriods", "timetableEntries", "timetableRooms", "timetableAvailability",
+            "timetableRequirements", "subjectConstraints", "teacherContracts", "classConstraints", "lessonRelations",
+            "timetableVersions", "timetableStates", "staff", "childIds"};
+        for (String key : arrays) workspace.put(key, new JSONArray());
+        workspace.put("timetableAdminsCanEdit", false).put("timetableStaffAssignmentsEnabled", false);
+        return new JSONObject().put("actorId", ACTOR_ID).put("workspace", workspace).put("offlineSnapshot", offlineSnapshot);
+    }
+
     private JSONObject mark(OfflineCacheStore store) throws Exception {
         JSONObject cached = new JSONObject(store.getSnapshot());
         return OfflineMarkChange.buildRecordedMark(cached, "learner_1", "math", "exam_1", "2026", "term_1", 80);
@@ -58,8 +74,10 @@ public final class OfflineMarkPersistenceTest {
             store.forgetAll();
             JSONObject originalSnapshot = snapshot(50);
             OfflineSnapshotValidator.validate(originalSnapshot);
-            store.saveToken("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
-            store.saveSnapshot(originalSnapshot.toString(), "2026-11-04T10:00:00Z");
+            store.saveAuthorizedWorkspace(ACTOR_ID, authorizedWorkspace(originalSnapshot).toString());
+            store.saveTokenForActor(SYNC_TOKEN, ACTOR_ID);
+            assertEquals(SYNC_TOKEN, store.getTokenForActor(ACTOR_ID));
+            store.saveSnapshot(originalSnapshot.toString(), "2026-11-04T10:00:00Z", store.getCurrentAuthorizedActorHash());
 
             JSONObject localMark = mark(store);
             localMark.put("score", 75);
@@ -89,7 +107,7 @@ public final class OfflineMarkPersistenceTest {
             String remoteHash = OfflineMarkChange.rowHash(remoteMark);
             JSONArray conflicts = new JSONArray().put(new JSONObject().put("entity", "marks").put("key", key)
                 .put("local", localMark).put("remote", remoteMark).put("remoteHash", remoteHash));
-            store.applySyncResult(snapshot(82), new JSONArray(), conflicts, "2026-11-04T10:20:00Z");
+            store.applySyncResult(ACTOR_ID, SYNC_TOKEN, snapshot(82), new JSONArray(), conflicts, "2026-11-04T10:20:00Z");
             assertEquals(1, store.pendingOperationCount());
             assertEquals(0, store.getSyncChanges().length());
             OfflineCacheStore.PendingOperation conflict = store.getPendingOperations().get(0);
@@ -99,7 +117,7 @@ public final class OfflineMarkPersistenceTest {
             store.resolveMarkConflict(conflict.id, true);
             JSONObject retry = store.getSyncChanges().getJSONObject(0);
             assertEquals(remoteHash, retry.getString("baseHash"));
-            store.applySyncResult(snapshot(80), new JSONArray().put(applied(key, OfflineMarkChange.rowHash(localMark))), new JSONArray(), "2026-11-04T10:25:00Z");
+            store.applySyncResult(ACTOR_ID, SYNC_TOKEN, snapshot(80), new JSONArray().put(applied(key, OfflineMarkChange.rowHash(localMark))), new JSONArray(), "2026-11-04T10:25:00Z");
             assertEquals(0, store.pendingOperationCount());
             assertEquals(80, new JSONObject(store.getSnapshot()).getJSONArray("marks").getJSONObject(0).getInt("score"));
 
@@ -110,7 +128,7 @@ public final class OfflineMarkPersistenceTest {
             String newerRemoteHash = OfflineMarkChange.rowHash(newerRemoteMark);
             JSONArray secondConflict = new JSONArray().put(new JSONObject().put("entity", "marks").put("key", key)
                 .put("local", laterMark).put("remote", newerRemoteMark).put("remoteHash", newerRemoteHash));
-            store.applySyncResult(snapshot(86), new JSONArray(), secondConflict, "2026-11-04T10:30:00Z");
+            store.applySyncResult(ACTOR_ID, SYNC_TOKEN, snapshot(86), new JSONArray(), secondConflict, "2026-11-04T10:30:00Z");
             OfflineCacheStore.PendingOperation second = store.getPendingOperations().get(0);
             store.resolveMarkConflict(second.id, false);
             assertEquals(0, store.pendingOperationCount());

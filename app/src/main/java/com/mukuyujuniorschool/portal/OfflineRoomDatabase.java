@@ -8,7 +8,7 @@ import android.database.Cursor;
 
 @Database(
     entities = {OfflineStateEntity.class, OfflineDatabaseInfoEntity.class, OfflinePendingOperationEntity.class, AuthorizedWorkspaceEntity.class, LocalFirstOperationEntity.class},
-    version = 6,
+    version = 8,
     exportSchema = true
 )
 public abstract class OfflineRoomDatabase extends RoomDatabase {
@@ -96,8 +96,35 @@ public abstract class OfflineRoomDatabase extends RoomDatabase {
         }
     };
 
+    /** Add nullable actor bindings without rewriting encrypted state or queued edits. */
+    public static final Migration MIGRATION_6_7 = new Migration(6, 7) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE `offline_state` ADD COLUMN `token_actor_hash` TEXT");
+            database.execSQL("ALTER TABLE `offline_state` ADD COLUMN `snapshot_actor_hash` TEXT");
+            // Versions before 7 stored one account-bound workspace but did not
+            // duplicate its actor hash on the encrypted token/snapshot rows.
+            // Backfill only from that single validated workspace row; never
+            // infer an actor from ciphertext or an unverified token.
+            database.execSQL("UPDATE `offline_state` SET `token_actor_hash` = "
+                + "(SELECT `actor_hash` FROM `authorized_workspace_cache` WHERE `id` = 1) "
+                + "WHERE `token_cipher` IS NOT NULL AND `token_actor_hash` IS NULL");
+            database.execSQL("UPDATE `offline_state` SET `snapshot_actor_hash` = "
+                + "(SELECT `actor_hash` FROM `authorized_workspace_cache` WHERE `id` = 1) "
+                + "WHERE `snapshot_cipher` IS NOT NULL AND `snapshot_actor_hash` IS NULL");
+        }
+    };
+
+    /** Add a lease timestamp so a process interrupted during generic sync can retry its rows. */
+    public static final Migration MIGRATION_7_8 = new Migration(7, 8) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE `local_first_operations` ADD COLUMN `claimed_at` TEXT");
+        }
+    };
+
     public static final Migration[] ALL_MIGRATIONS = {
-        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6
+        MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8
     };
 
     public static final RoomDatabase.Callback INITIALIZATION_CALLBACK = new RoomDatabase.Callback() {

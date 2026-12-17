@@ -5,7 +5,6 @@
     android:layout_height="match_parent"
     android:background="@color/surface_light"
     android:orientation="vertical">
-
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="64dp"
@@ -48,7 +47,6 @@
             android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
-
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -62,38 +60,47 @@
             android:orientation="horizontal"
             android:padding="6dp" />
     </HorizontalScrollView>
-
-    <LinearLayout
+    <ScrollView
         android:id="@+id/native_content"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:gravity="center"
-        android:orientation="vertical"
-        android:padding="28dp">
-        <ProgressBar
-            android:id="@+id/native_loading"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:indeterminateTint="@color/school_cyan" />
-        <TextView
-            android:id="@+id/native_content_title"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:textColor="@color/school_navy"
-            android:textSize="22sp"
-            android:textStyle="bold" />
-        <TextView
-            android:id="@+id/native_content_message"
+        android:fillViewport="true">
+        <LinearLayout
+            android:id="@+id/native_content_panel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:gravity="center"
-            android:textColor="@color/text_dark"
-            android:textSize="15sp" />
-    </LinearLayout>
-
+            android:orientation="vertical"
+            android:padding="16dp">
+            <ProgressBar
+                android:id="@+id/native_loading"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_gravity="center_horizontal"
+                android:indeterminateTint="@color/school_cyan" />
+            <TextView
+                android:id="@+id/native_content_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:textColor="@color/school_navy"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+            <TextView
+                android:id="@+id/native_content_message"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/text_dark"
+                android:textSize="15sp" />
+            <LinearLayout
+                android:id="@+id/native_content_rows"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="vertical" />
+        </LinearLayout>
+    </ScrollView>
     <TextView
         android:id="@+id/native_sync_status"
         android:layout_width="match_parent"

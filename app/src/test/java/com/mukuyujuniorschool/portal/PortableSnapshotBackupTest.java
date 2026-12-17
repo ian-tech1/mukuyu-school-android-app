@@ -15,6 +15,7 @@ import static org.junit.Assert.fail;
 
 public class PortableSnapshotBackupTest {
     private static final String SAVED_AT = "2026-11-04T10:15:00Z";
+    private static final String ACTOR_HASH = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private static final char[] PASSPHRASE = "Mukuyu backup phrase 2026".toCharArray();
 
     private static JSONObject emptySnapshot() throws JSONException {
@@ -34,20 +35,28 @@ public class PortableSnapshotBackupTest {
     }
 
     @Test
-    public void encryptedBackupRoundTripsSnapshotAndOriginalTimestamp() throws Exception {
+    public void encryptedBackupRoundTripsSnapshotTimestampAndAccountFingerprint() throws Exception {
         JSONObject snapshot = emptySnapshot();
-        byte[] backup = PortableSnapshotBackup.create(snapshot.toString(), SAVED_AT, PASSPHRASE);
+        byte[] backup = PortableSnapshotBackup.create(snapshot.toString(), SAVED_AT, ACTOR_HASH, PASSPHRASE);
         assertNotNull(backup);
         assertEquals("MKSABK01", new String(backup, 0, 8, java.nio.charset.StandardCharsets.US_ASCII));
 
         PortableSnapshotBackup.RestoredSnapshot restored = PortableSnapshotBackup.restore(backup, PASSPHRASE);
         assertEquals(snapshot.toString(), new JSONObject(restored.snapshotJson).toString());
         assertEquals(SAVED_AT, restored.savedAt);
+        assertEquals(ACTOR_HASH, restored.actorHash);
+    }
+
+    @Test
+    public void oldBackupFilesAreRecognizedAsUnboundAndCannotClaimAnAccount() throws Exception {
+        byte[] backup = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, PASSPHRASE);
+        PortableSnapshotBackup.RestoredSnapshot restored = PortableSnapshotBackup.restore(backup, PASSPHRASE);
+        assertEquals(null, restored.actorHash);
     }
 
     @Test
     public void wrongPassphraseDoesNotRevealOrReturnSnapshot() throws Exception {
-        byte[] backup = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, PASSPHRASE);
+        byte[] backup = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, ACTOR_HASH, PASSPHRASE);
         try {
             PortableSnapshotBackup.restore(backup, "Wrong password phrase".toCharArray());
             fail("A wrong password must not restore any data.");
@@ -58,7 +67,7 @@ public class PortableSnapshotBackupTest {
 
     @Test
     public void modifiedBackupIsRejected() throws Exception {
-        byte[] backup = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, PASSPHRASE);
+        byte[] backup = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, ACTOR_HASH, PASSPHRASE);
         backup[backup.length - 1] ^= 0x01;
         try {
             PortableSnapshotBackup.restore(backup, PASSPHRASE);
@@ -71,7 +80,7 @@ public class PortableSnapshotBackupTest {
     @Test
     public void rejectsShortPasswordAndInvalidSnapshotBeforeCreatingBackup() throws Exception {
         try {
-            PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, "short".toCharArray());
+            PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, ACTOR_HASH, "short".toCharArray());
             fail("Short passphrases must be rejected.");
         } catch (GeneralSecurityException expected) {
             // Expected.
@@ -80,7 +89,7 @@ public class PortableSnapshotBackupTest {
         JSONObject invalid = emptySnapshot();
         invalid.remove("terms");
         try {
-            PortableSnapshotBackup.create(invalid.toString(), SAVED_AT, PASSPHRASE);
+            PortableSnapshotBackup.create(invalid.toString(), SAVED_AT, ACTOR_HASH, PASSPHRASE);
             fail("Invalid snapshots must never be included in a backup.");
         } catch (JSONException expected) {
             // Expected.
@@ -89,8 +98,8 @@ public class PortableSnapshotBackupTest {
 
     @Test
     public void backupCreationUsesFreshSaltAndIv() throws Exception {
-        byte[] first = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, PASSPHRASE);
-        byte[] second = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, PASSPHRASE);
+        byte[] first = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, ACTOR_HASH, PASSPHRASE);
+        byte[] second = PortableSnapshotBackup.create(emptySnapshot().toString(), SAVED_AT, ACTOR_HASH, PASSPHRASE);
         assertEquals(first.length, second.length);
         if (Arrays.equals(first, second)) fail("Identical backup bytes would indicate reused randomness.");
         assertArrayEquals("MKSABK01".getBytes(java.nio.charset.StandardCharsets.US_ASCII), Arrays.copyOf(first, 8));

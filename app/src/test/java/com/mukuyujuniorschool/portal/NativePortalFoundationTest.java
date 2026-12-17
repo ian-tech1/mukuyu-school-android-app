@@ -47,4 +47,11 @@ public class NativePortalFoundationTest {
         assertFalse(tabs.contains(NativePortalTab.OVERVIEW));
         assertFalse(tabs.contains(NativePortalTab.ENTER_MARKS));
     }
+
+    @Test
+    public void parentWithoutFamilyResultsPermissionCannotOpenCachedResults() throws Exception {
+        String json = "{\"me\":{\"id\":\"parent-2\",\"email\":\"p2@example.test\",\"fullName\":\"Parent Two\",\"role\":\"parent\",\"active\":true},\"roleAccess\":{\"parent\":{\"familyResults\":{\"view\":false}}}}";
+        List<NativePortalTab> tabs = NativePortalTab.visibleTabs(NativeWorkspaceDto.parse(json));
+        assertFalse(tabs.contains(NativePortalTab.MY_RESULTS));
+    }
 }
