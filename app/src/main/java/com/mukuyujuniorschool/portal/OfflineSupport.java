@@ -1,0 +1,100 @@
+package com.mukuyujuniorschool.portal;
+
+import android.content.Context;
+
+/** Central Android policy for local-first portal routing and network-only actions. */
+public final class OfflineSupport {
+    private OfflineSupport() { }
+
+    public static boolean isOnline(Context context) {
+        return OfflineReadiness.isNetworkAvailable(context);
+    }
+
+    public static boolean hasUsableOfflineData(OfflineCacheStore store) {
+        return OfflineReadiness.hasUsableSnapshot(store);
+    }
+
+    public static boolean isEnrolled(OfflineCacheStore store) {
+        return OfflineReadiness.isEnrolled(store);
+    }
+
+    /** Prefer the validated local workspace whenever it is available. */
+    public static boolean shouldUseOfflineMode(Context context, OfflineCacheStore store) {
+        if (hasUsableOfflineData(store)) return true;
+        return !isOnline(context);
+    }
+
+    public enum Feature {
+        VIEW_LEARNERS,
+        VIEW_MARKS,
+        EDIT_MARKS,
+        VIEW_REPORTS,
+        VIEW_MAIL,
+        SEND_MAIL,
+        VIEW_NEWSLETTERS,
+        SEND_NEWSLETTER,
+        SYNC,
+        ADMIN_ACTIONS
+    }
+
+    public static boolean canRunOffline(Feature feature) {
+        switch (feature) {
+            case VIEW_LEARNERS:
+            case VIEW_MARKS:
+            case EDIT_MARKS:
+            case VIEW_REPORTS:
+            case VIEW_MAIL:
+            case VIEW_NEWSLETTERS:
+                return true;
+            case SEND_MAIL:
+            case SEND_NEWSLETTER:
+            case SYNC:
+            case ADMIN_ACTIONS:
+            default:
+                return false;
+        }
+    }
+
+    public static String offlineMessage(Feature feature) {
+        switch (feature) {
+            case SEND_MAIL:
+            case SEND_NEWSLETTER:
+                return "Sending requires an internet connection.\nCached messages are available to read.";
+            case SYNC:
+                return "Sync requires an internet connection.\nYour local changes are safely saved and will be sent later.";
+            case ADMIN_ACTIONS:
+                return "This action requires an internet connection.";
+            default:
+                return "You are offline. Showing saved school data.";
+        }
+    }
+
+    /** Return true only when the requested feature is allowed to make a network call now. */
+    public static boolean allowNetworkCall(Context context, OfflineCacheStore store, Feature feature) {
+        if (canRunOffline(feature) && hasUsableOfflineData(store)) return false;
+        return isOnline(context);
+    }
+
+    /** Return the live URL, or null when MainActivity must open the native offline surface. */
+    public static String decidePortalUrl(Context context, OfflineCacheStore store, String liveUrl) {
+        if (shouldUseOfflineMode(context, store) && hasUsableOfflineData(store)) return null;
+        if (isOnline(context)) return liveUrl != null ? liveUrl : "https://mukuyujs.vercel.app";
+        return null;
+    }
+
+    public static String buildStatusText(Context context, OfflineCacheStore store) {
+        boolean online = isOnline(context);
+        boolean hasData = hasUsableOfflineData(store);
+        int pending = 0;
+        try {
+            if (store != null) pending = store.pendingOperationCount();
+        } catch (Exception ignored) { }
+
+        if (online && hasData && pending > 0) return "Online · Offline Ready · " + pending + " pending change(s)";
+        if (online && hasData) return "Online · Offline Ready";
+        if (!online && hasData && pending > 0) return "Offline · " + pending + " change(s) waiting to sync";
+        if (!online && hasData) return "Offline · Using saved school data";
+        if (online && !hasData) return "Online · Syncing school data…";
+        return "Offline · No saved data yet. Connect once to enroll.";
+    }
+}

@@ -6,26 +6,26 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.TextView;
 
-/** Illustrated, offline-first instructions for pairing and refreshing school data. */
+/** Illustrated, offline-first instructions for offline authorization and refreshing school data. */
 public final class OfflineHelpActivity extends Activity {
     private static final String STATE_STEP = "offline_help_step";
     private final int[] images = {
-        R.drawable.offline_help_pairing,
         R.drawable.offline_help_sync,
         R.drawable.offline_help_offline,
-        R.drawable.offline_help_security
+        R.drawable.offline_help_security,
+        R.drawable.offline_help_windows_refresh
     };
     private final String[] titles = {
-        "1. Admin creates a code",
-        "2. Pair and sync this phone",
+        "1. Sign in and enroll automatically",
+        "2. Download the secure school copy",
         "3. Read and edit the saved copy offline",
         "4. Protect and revoke access"
     };
     private final String[] descriptions = {
-        "The Super Admin signs in to the online school portal, opens Settings → Device synchronization, and selects Create device pairing code. The code is shown once, works once, expires after 10 minutes, and is for one Android phone only. Keep it private; it authorizes the paired device under that Super Admin account.",
-        "Connect this phone to Wi-Fi, mobile data, or a hotspot with internet. In the app tap Sync, enter the one-use code, then tap Pair and sync. The phone connects to the existing school server over HTTPS. It does not communicate directly with another phone or expose a website password or database credential.",
-        "After the first successful download, Offline school data works without internet. The saved copy is encrypted; you can search supported learners, marks, attendance and academic setup. Enter or edit a recorded mark from 0 to 100; it is saved locally in Room and shown as pending. Pending edits are sent when a connection returns or when you tap Sync. A mark is not official until the server accepts it. If another user changed the same mark, both versions are kept until you explicitly choose one. Other records remain read-only, and this is not a complete portal backup.",
-        "Use only a school-approved phone protected by a screen lock. Accepted mark edits are attributed to the Super Admin who issued the pairing code. The Super Admin can revoke a lost phone to block future server sync, but cannot remotely erase data already stored on a disconnected phone. Before handing this phone over, synchronize or resolve queued edits, then use Delete this phone's offline data and pairing."
+        "Sign in online in this Android app using an active school administrator account (an authorized school administrator). The phone enrolls automatically through that authenticated session; no manual code or separate Settings enrollment step is required. The server issues a revocable credential, stored only in encrypted Android storage. Other account roles cannot use this whole-school sync service.",
+        "After the Workspace loads online, the first secure synchronization is scheduled automatically. The app also schedules connected-network refreshes while it is idle and queues immediate work when marks are edited. Android may defer background work during Doze or under phone-maker battery controls; open the app while online for a foreground refresh. All traffic uses HTTPS; the phone does not expose a website password or database credential.",
+        "After the first successful download, supported offline school data works without internet. The encrypted saved copy lets you search cached learners, marks, and included academic data. Enter or edit a mark from 0 to 100; it is saved locally in Room as pending and sent when a connection is available. A mark is not official until the server accepts it. If another user changed the same mark, both versions are kept until you explicitly choose one. Other records remain read-only, and this is not a complete portal backup.",
+        "Use only a school-approved phone protected by a screen lock. When opening cached records offline, Android asks you to verify the phone's screen lock; this is not an administrator enrollment prompt. Accepted marks are attributed to the administrator account that enrolled the phone. The server blocks future sync if that account is deactivated or loses administrator authorization, but cannot remotely erase data already stored on a disconnected phone. Before handing this phone over, synchronize or resolve queued edits, then use Delete this phone's offline data."
     };
 
     private ImageView illustration;

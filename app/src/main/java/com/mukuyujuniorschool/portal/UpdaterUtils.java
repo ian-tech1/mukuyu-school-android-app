@@ -56,7 +56,7 @@ public final class UpdaterUtils {
 
     private static boolean isReleaseAsset(String value) {
         return value != null
-            && value.startsWith("https://github.com/ian-tech1/mukuyu-school-android-app/releases/download/")
+            && value.startsWith("https://github.com/" + BuildConfig.UPDATE_REPOSITORY + "/releases/download/")
             && !value.contains(" ");
     }
 

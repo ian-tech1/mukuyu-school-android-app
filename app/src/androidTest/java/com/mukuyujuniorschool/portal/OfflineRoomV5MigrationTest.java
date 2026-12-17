@@ -49,12 +49,20 @@ public final class OfflineRoomV5MigrationTest {
         try {
             OfflineCacheDao dao = database.cacheDao();
             OfflineStateEntity state = dao.getState();
-            assertEquals(6, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(8, database.getOpenHelper().getReadableDatabase().getVersion());
             assertArrayEquals(tokenCipher, state.tokenCipher);
+            assertNull(state.tokenActorHash);
             assertArrayEquals(pairedSnapshot, state.snapshotCipher);
+            assertNull(state.snapshotActorHash);
             assertEquals(downloadedAt, state.savedAt);
             assertEquals(12, dao.getOperations().get(0).id);
             assertArrayEquals(pendingCipher, dao.getOperations().get(0).payloadCipher);
+            // Migration preserves legacy ciphertext but cannot prove which account owns it.
+            // It must stay unbound until an authenticated source establishes provenance.
+            assertNull(state.tokenActorHash);
+            assertNull(state.snapshotActorHash);
+            assertArrayEquals(tokenCipher, state.tokenCipher);
+            assertArrayEquals(pairedSnapshot, state.snapshotCipher);
             assertNull(dao.getAuthorizedWorkspace());
             assertEquals("completed_with_pending", dao.getLastSyncStatus());
             assertTrue(OfflineRoomDatabase.integrityCheckOk(database.getOpenHelper().getReadableDatabase()));

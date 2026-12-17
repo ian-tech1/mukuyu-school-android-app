@@ -3,6 +3,7 @@ package com.mukuyujuniorschool.portal;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.KeyguardManager;
 import android.app.ProgressDialog;
 import android.content.BroadcastReceiver;
 import android.content.ContentValues;
@@ -21,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Message;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -51,11 +53,16 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.util.Base64;
+import android.util.Base64InputStream;
+import android.webkit.MimeTypeMap;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -71,16 +78,22 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
+    private static final int REQUEST_OFFLINE_DEVICE_UNLOCK = 4107;
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
     private static final int REQUEST_STORAGE_PERMISSION = 4103;
     private static final int REQUEST_NOTIFICATIONS_PERMISSION = 4104;
-    private static final int MAX_BLOB_BYTES = 30 * 1024 * 1024;
+    private static final long MAX_GENERATED_FILE_BYTES = 512L * 1024L * 1024L;
+    private static final int MAX_DATA_URL_ENCODED_CHARS = 64 * 1024 * 1024;
+    private static final int MAX_BLOB_CHUNK_BYTES = 256 * 1024;
     private static final long SNAPSHOT_AUTO_REFRESH_MS = 30L * 60L * 1000L;
     private static final long AUTO_REFRESH_CHECK_COOLDOWN_MS = 60L * 1000L;
     private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MukuyuAndroidNative/1";
+    private static final String INSTALLATION_PREFS = "mukuyu_android_installation";
+    private static final String INSTALLATION_ID_KEY = "installation_id";
 
-    private WebView portalWebView;
+    private volatile WebView portalWebView;
+    private volatile String portalBridgePageUrl;
     private WebView popupWebView;
     private FrameLayout popupShell;
     private FrameLayout webContainer;
@@ -95,12 +108,29 @@ public class MainActivity extends Activity {
     private OfflineCacheStore offlineCacheStore;
     private String offlineDatabaseError;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
+    private final Object blobTransferLock = new Object();
     private boolean syncInProgress;
     private ProgressDialog syncProgressDialog;
     private ValueCallback<Uri[]> filePathCallback;
-    private byte[] pendingBlobBytes;
+    private File activeBlobFile;
+    private OutputStream activeBlobOutput;
+    private String activeBlobTransferId;
+    private String activeBlobName;
+    private String activeBlobMime;
+    private long activeBlobExpectedBytes;
+    private long activeBlobWrittenBytes;
+    private long activeBlobWrittenAt;
+    private Runnable activeBlobTransferTimeout;
+    private File pendingBlobFile;
     private String pendingBlobMime;
     private String pendingBlobName;
+    private String pendingInlineBlobUrl;
+    private String pendingInlineBlobId;
+    private String inlineBlobFetchId;
+    private boolean dataDownloadPreparing;
+    private long dataDownloadGeneration;
+    private volatile long portalDocumentGeneration;
     private boolean fullscreen;
     private boolean networkCallbackRegistered;
     private boolean offlineFallbackOpened;
@@ -114,6 +144,9 @@ public class MainActivity extends Activity {
     private long lastAutoSnapshotCheckAt;
     private volatile String workspaceCacheNonce;
     private volatile long workspaceCacheNonceGeneration;
+    private volatile long workspaceCacheNonceDocumentGeneration = -1L;
+    private volatile String offlineEnrollmentFailureMessage;
+    private volatile String downloadBridgeCapability;
     private UpdateManager updateManager;
     private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable periodicUpdateCheck = new Runnable() {
@@ -139,6 +172,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         if (shouldOpenNativePortal()) {
+            if (isOfflineDeviceUnlockRequired()) {
+                requestOfflineDeviceUnlock();
+                return;
+            }
             Intent nativePortal = new Intent(this, NativePortalActivity.class);
             String workspaceJson = getIntent() == null ? null : getIntent().getStringExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON);
             if (workspaceJson != null) nativePortal.putExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON, workspaceJson);
@@ -184,42 +221,74 @@ public class MainActivity extends Activity {
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
         connectionStatus.setOnClickListener(v -> showConnectionDetails());
 
-        if (!isNetworkAvailable()) {
-            portalWebView.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
-            showOfflineError("Offline: showing the same school portal from saved local data where available.");
-            portalWebView.loadUrl(PORTAL_URL);
+        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        if (urlToLoad == null) {
+            if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) {
+                openOfflineFallback();
+            } else {
+                showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+            }
         } else if (savedInstanceState != null) {
-            if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(PORTAL_URL);
+            if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(urlToLoad);
         } else {
-            portalWebView.loadUrl(PORTAL_URL);
+            portalWebView.loadUrl(urlToLoad);
         }
-        handlePairingLink(getIntent());
     }
 
-    /** Native cutover remains opt-in until every tab has a parity-tested repository. */
+    private boolean isOfflineDeviceUnlockRequired() {
+        if (OfflineReadiness.isNetworkAvailable(this)) return false;
+        KeyguardManager keyguard = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        return true;
+    }
+
+    private void requestOfflineDeviceUnlock() {
+        KeyguardManager keyguard = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
+        if (keyguard == null || !keyguard.isKeyguardSecure()) {
+            showOfflineUnlockUnavailable();
+            return;
+        }
+        Intent unlock = keyguard.createConfirmDeviceCredentialIntent(
+            "Verify your phone screen lock", "Confirm this phone's screen lock to open its cached school records offline.");
+        if (unlock == null) {
+            showOfflineUnlockUnavailable();
+            return;
+        }
+        startActivityForResult(unlock, REQUEST_OFFLINE_DEVICE_UNLOCK);
+    }
+
+    private void showOfflineUnlockUnavailable() {
+        new AlertDialog.Builder(this)
+            .setTitle("Offline unlock is not configured")
+            .setMessage("Set a secure screen lock on this phone before opening cached school records without internet.")
+            .setPositiveButton("Close", (dialog, which) -> finish())
+            .setOnCancelListener(dialog -> finish())
+            .show();
+    }
+
+    /** Native parity is selected explicitly online and automatically for a cached offline workspace. */
     private boolean shouldOpenNativePortal() {
         Intent intent = getIntent();
-        return intent != null
-            && intent.getBooleanExtra("use_native_portal", false)
-            && !intent.getBooleanExtra("force_desktop_portal", false);
+        if (intent != null && intent.getBooleanExtra("force_desktop_portal", false)) return false;
+        if (intent != null && intent.getBooleanExtra("use_native_portal", false)) return true;
+        // A fully validated, account-bound workspace is the offline application
+        // surface. Do not send an offline user into a WebView that can only show
+        // a stale network cache, and do not route malformed partial data into a
+        // native screen that cannot render it.
+        if (OfflineReadiness.isNetworkAvailable(this)) return false;
+        try {
+            OfflineCacheStore store = new OfflineCacheStore(getApplicationContext());
+            boolean hasWorkspace = OfflineReadiness.hasUsableSnapshot(store);
+            store.close();
+            return hasWorkspace;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handlePairingLink(intent);
-    }
-
-    private void handlePairingLink(Intent intent) {
-        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
-        String code = PairingCodeLink.extractCode(intent.getDataString());
-        Intent consumedIntent = new Intent(intent);
-        consumedIntent.setAction(Intent.ACTION_MAIN);
-        consumedIntent.setData(null);
-        setIntent(consumedIntent);
-        if (code != null) promptForPairingCode(code);
-        else Toast.makeText(this, "This pairing QR link is invalid or incomplete. Ask the Super Admin for a new code.", Toast.LENGTH_LONG).show();
     }
 
     private int getColorCompat(int colorId) {
@@ -423,7 +492,19 @@ public class MainActivity extends Activity {
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             if (view == portalWebView) {
+                portalBridgePageUrl = url;
+                downloadBridgeCapability = null;
                 workspaceCacheNonce = null;
+                workspaceCacheNonceDocumentGeneration = -1L;
+                portalDocumentGeneration++;
+                synchronized (blobTransferLock) {
+                    clearActiveBlobTransferLocked(true);
+                    pendingInlineBlobUrl = null;
+                    pendingInlineBlobId = null;
+                    inlineBlobFetchId = null;
+                    dataDownloadPreparing = false;
+                    dataDownloadGeneration = portalDocumentGeneration;
+                }
                 offlineFallbackOpened = false;
                 loadingProgress.setVisibility(View.VISIBLE);
                 loadingOverlay.setVisibility(View.VISIBLE);
@@ -433,7 +514,8 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageFinished(WebView view, String url) {
-            if (view == portalWebView && isTrustedUrl(url)) {
+            if (view == portalWebView && isTrustedUrl(url) && isTrustedUrl(view.getUrl())) {
+                if (downloadBridgeCapability == null) downloadBridgeCapability = UUID.randomUUID().toString();
                 loadingProgress.setVisibility(View.GONE);
                 loadingOverlay.setVisibility(View.GONE);
                 offlinePanel.setVisibility(View.GONE);
@@ -479,6 +561,57 @@ public class MainActivity extends Activity {
         return PortalOriginPolicy.isTrustedPortalUrl(value);
     }
 
+    /** JavaScript-interface callbacks run off the UI thread; consult navigation state cached by WebViewClient. */
+    private boolean isTrustedPortalBridgePage() {
+        return portalWebView != null && !isFinishing() && !isDestroyed() && isTrustedUrl(portalBridgePageUrl);
+    }
+
+    private boolean isValidDownloadBridgeCall(String capability) {
+        String expected = downloadBridgeCapability;
+        return isTrustedPortalBridgePage() && expected != null && expected.equals(capability);
+    }
+
+    private void scheduleInlineBlobFetchTimeout(String requestId) {
+        updateHandler.postDelayed(() -> {
+            boolean expired = false;
+            synchronized (blobTransferLock) {
+                if (requestId != null && requestId.equals(inlineBlobFetchId)) {
+                    inlineBlobFetchId = null;
+                    expired = true;
+                }
+            }
+            if (expired && !isFinishing() && !isDestroyed()) {
+                Toast.makeText(MainActivity.this, "The generated download took too long to prepare. Please try again.", Toast.LENGTH_LONG).show();
+            }
+        }, 60_000L);
+    }
+
+    /** Must be called with blobTransferLock held. Rechecks after inactivity, not elapsed file size. */
+    private void scheduleBlobTransferTimeoutLocked(String transferId) {
+        if (activeBlobTransferTimeout != null) updateHandler.removeCallbacks(activeBlobTransferTimeout);
+        activeBlobTransferTimeout = new Runnable() {
+            @Override public void run() {
+                boolean expired = false;
+                long remaining = 0;
+                synchronized (blobTransferLock) {
+                    if (!isActiveBlobTransfer(transferId)) return;
+                    long idle = System.currentTimeMillis() - activeBlobWrittenAt;
+                    if (idle >= 60_000L) {
+                        clearActiveBlobTransferLocked(true);
+                        expired = true;
+                    } else {
+                        remaining = 60_000L - idle;
+                        updateHandler.postDelayed(this, Math.max(1L, remaining));
+                    }
+                }
+                if (expired && !isFinishing() && !isDestroyed()) {
+                    Toast.makeText(MainActivity.this, "The generated file stopped transferring. Please try again.", Toast.LENGTH_LONG).show();
+                }
+            }
+        };
+        updateHandler.postDelayed(activeBlobTransferTimeout, 60_000L);
+    }
+
     private void openExternal(Uri uri) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
@@ -490,12 +623,255 @@ public class MainActivity extends Activity {
 
     private DownloadListener createDownloadListener() {
         return (url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            if (url == null || !url.startsWith("https://")) {
-                Toast.makeText(this, "This download link is not supported.", Toast.LENGTH_LONG).show();
+            DownloadUrlPolicy.Kind kind = DownloadUrlPolicy.classify(url);
+            if (kind == DownloadUrlPolicy.Kind.HTTPS) {
+                enqueueDownload(url, userAgent, contentDisposition, mimeType);
+            } else if (kind == DownloadUrlPolicy.Kind.BLOB) {
+                String source = url.substring("blob:".length());
+                if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl()) || !isTrustedUrl(source)) {
+                    showUnsupportedDownload();
+                    return;
+                }
+                queueBlobDownload(url, guessGeneratedFilename(url, contentDisposition, mimeType), mimeType);
+            } else if (kind == DownloadUrlPolicy.Kind.DATA) {
+                if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())) {
+                    showUnsupportedDownload();
+                    return;
+                }
+                saveDataUrlDownload(url, guessDataUrlFilename(url, mimeType), mimeType);
+            } else {
+                showUnsupportedDownload();
+            }
+        };
+    }
+
+    private void showUnsupportedDownload() {
+        Toast.makeText(this, "Only secure HTTPS links and files generated in the school portal can be downloaded.", Toast.LENGTH_LONG).show();
+    }
+
+    private void queueBlobDownload(String url, String fileName, String mimeType) {
+        String requestId = UUID.randomUUID().toString();
+        synchronized (blobTransferLock) {
+            if (activeBlobTransferId != null || pendingBlobFile != null || pendingInlineBlobUrl != null || inlineBlobFetchId != null || dataDownloadPreparing) {
+                Toast.makeText(this, "Finish the current file save before starting another download.", Toast.LENGTH_LONG).show();
                 return;
             }
-            enqueueDownload(url, userAgent, contentDisposition, mimeType);
-        };
+            pendingInlineBlobId = requestId;
+            pendingInlineBlobUrl = url;
+        }
+        String script = "window.__mukuyuSaveDownloadUrl&&window.__mukuyuSaveDownloadUrl("
+            + JSONObject.quote(requestId) + "," + JSONObject.quote(fileName) + "," + JSONObject.quote(normalizeMimeType(mimeType)) + ");";
+        portalWebView.evaluateJavascript(script, null);
+        updateHandler.postDelayed(() -> {
+            boolean expired = false;
+            synchronized (blobTransferLock) {
+                if (requestId.equals(pendingInlineBlobId)) {
+                    pendingInlineBlobId = null;
+                    pendingInlineBlobUrl = null;
+                    expired = true;
+                }
+            }
+            if (expired && !isFinishing() && !isDestroyed()) {
+                Toast.makeText(MainActivity.this, "The generated download could not be prepared. Please try again.", Toast.LENGTH_LONG).show();
+            }
+        }, 15_000L);
+    }
+
+    private String guessGeneratedFilename(String url, String contentDisposition, String mimeType) {
+        String guessed = URLUtil.guessFileName(url, contentDisposition, mimeType);
+        if (guessed == null || guessed.trim().isEmpty() || guessed.equalsIgnoreCase("download")) guessed = "Mukuyu-download";
+        String safe = sanitizeFilename(guessed);
+        if (!safe.contains(".")) {
+            String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(normalizeMimeType(mimeType));
+            if (extension != null && !extension.trim().isEmpty()) safe += "." + extension;
+        }
+        return safe;
+    }
+
+    private String guessDataUrlFilename(String url, String mimeType) {
+        String candidateMime = mimeType;
+        if (candidateMime == null || candidateMime.trim().isEmpty()) {
+            int comma = url == null ? -1 : url.indexOf(',');
+            if (comma >= 5 && comma <= 5 + 1024) candidateMime = url.substring(5, comma).split(";", 2)[0];
+        }
+        String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(normalizeMimeType(candidateMime));
+        return sanitizeFilename("Mukuyu-download" + (extension == null || extension.trim().isEmpty() ? "" : "." + extension));
+    }
+
+    private String normalizeMimeType(String raw) {
+        if (raw == null) return "application/octet-stream";
+        String value = raw.trim();
+        int parameter = value.indexOf(';');
+        if (parameter >= 0) value = value.substring(0, parameter).trim();
+        return value.matches("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")
+            ? value : "application/octet-stream";
+    }
+
+    private void saveDataUrlDownload(String url, String fileName, String reportedMimeType) {
+        int comma = url.indexOf(',');
+        int fragment = url.indexOf('#');
+        if (comma < 5 || comma > 5 + 1024 || (fragment >= 0 && fragment < comma)) {
+            Toast.makeText(this, "The generated file could not be prepared.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String metadata = url.substring(5, comma);
+        boolean base64 = metadata.toLowerCase(Locale.ROOT).endsWith(";base64");
+        String declaredMime = metadata.split(";", 2)[0];
+        String mime = normalizeMimeType(reportedMimeType == null || reportedMimeType.trim().isEmpty() ? declaredMime : reportedMimeType);
+        int payloadStart = comma + 1;
+        int payloadEnd = fragment >= 0 ? fragment : url.length();
+        int encodedChars = payloadEnd - payloadStart;
+        if (encodedChars > MAX_DATA_URL_ENCODED_CHARS) {
+            Toast.makeText(this, "This generated data URL exceeds the safe mobile size limit. Try the portal's standard download or export a smaller file.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            DataUrlPayloadInputStream.enforceEncodedLength(encodedChars, base64, MAX_GENERATED_FILE_BYTES);
+        } catch (IOException tooLarge) {
+            Toast.makeText(this, "This generated file is too large to prepare safely on this phone.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        synchronized (blobTransferLock) {
+            if (activeBlobTransferId != null || pendingBlobFile != null || pendingInlineBlobUrl != null || inlineBlobFetchId != null || dataDownloadPreparing) {
+                Toast.makeText(this, "Finish the current file save before starting another download.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            dataDownloadPreparing = true;
+            dataDownloadGeneration = portalDocumentGeneration;
+        }
+        final long documentGeneration = dataDownloadGeneration;
+        try {
+            downloadExecutor.execute(() -> {
+            File file = null;
+            try {
+                InputStream input = new DataUrlPayloadInputStream(url, payloadStart, payloadEnd);
+                if (base64) input = new Base64InputStream(input, Base64.DEFAULT);
+                file = writeGeneratedFile(input);
+                File savedFile = file;
+                runOnUiThread(() -> {
+                    boolean current;
+                    synchronized (blobTransferLock) {
+                        current = dataDownloadPreparing && dataDownloadGeneration == documentGeneration
+                            && portalDocumentGeneration == documentGeneration;
+                    }
+                    if (!current || isFinishing() || isDestroyed()) {
+                        savedFile.delete();
+                        return;
+                    }
+                    startGeneratedFileSave(savedFile, fileName, mime, true);
+                });
+            } catch (Exception exception) {
+                if (file != null) file.delete();
+                synchronized (blobTransferLock) {
+                    if (dataDownloadGeneration == documentGeneration) dataDownloadPreparing = false;
+                }
+                runOnUiThread(() -> {
+                    if (portalDocumentGeneration == documentGeneration && !isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this,
+                            "The generated file could not be prepared. Check available storage and try again.", Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+            });
+        } catch (RuntimeException rejected) {
+            synchronized (blobTransferLock) {
+                if (dataDownloadGeneration == documentGeneration) dataDownloadPreparing = false;
+            }
+            if (portalDocumentGeneration == documentGeneration && !isFinishing() && !isDestroyed()) {
+                Toast.makeText(this, "The generated file could not be prepared. Please retry.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private File writeGeneratedFile(InputStream source) throws IOException {
+        File file = File.createTempFile("mukuyu-generated-", ".tmp", getCacheDir());
+        long total = 0;
+        try (InputStream input = source; OutputStream output = new FileOutputStream(file)) {
+            byte[] buffer = new byte[16 * 1024];
+            int read;
+            while ((read = input.read(buffer)) != -1) {
+                total += read;
+                if (total > MAX_GENERATED_FILE_BYTES) throw new IOException("Generated file exceeds the safe size limit.");
+                output.write(buffer, 0, read);
+            }
+        } catch (Exception exception) {
+            file.delete();
+            throw exception;
+        }
+        return file;
+    }
+
+    private void startGeneratedFileSave(File file, String fileName, String mimeType) {
+        startGeneratedFileSave(file, fileName, mimeType, false);
+    }
+
+    private void startGeneratedFileSave(File file, String fileName, String mimeType, boolean completingDataUrl) {
+        if (file == null || !file.exists()) {
+            if (completingDataUrl) synchronized (blobTransferLock) { dataDownloadPreparing = false; }
+            Toast.makeText(this, "The generated file could not be prepared.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (isFinishing() || isDestroyed()) {
+            if (completingDataUrl) synchronized (blobTransferLock) { dataDownloadPreparing = false; }
+            file.delete();
+            return;
+        }
+        synchronized (blobTransferLock) {
+            if (pendingBlobFile != null || inlineBlobFetchId != null || (activeBlobTransferId != null && !file.equals(activeBlobFile))
+                || (!completingDataUrl && dataDownloadPreparing)) {
+                if (completingDataUrl) dataDownloadPreparing = false;
+                file.delete();
+                Toast.makeText(this, "Finish the current file save before starting another download.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (completingDataUrl) dataDownloadPreparing = false;
+            pendingBlobFile = file;
+            pendingBlobMime = normalizeMimeType(mimeType);
+            pendingBlobName = sanitizeFilename(fileName);
+            if (file.equals(activeBlobFile)) clearActiveBlobTransferLocked(false);
+        }
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(pendingBlobMime);
+        intent.putExtra(Intent.EXTRA_TITLE, pendingBlobName);
+        try {
+            startActivityForResult(intent, REQUEST_SAVE_FILE);
+        } catch (Exception exception) {
+            clearPendingGeneratedFile(true);
+            Toast.makeText(this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void clearPendingGeneratedFile(boolean deleteFile) {
+        File file;
+        synchronized (blobTransferLock) {
+            file = pendingBlobFile;
+            pendingBlobFile = null;
+            pendingBlobMime = null;
+            pendingBlobName = null;
+        }
+        if (deleteFile && file != null) file.delete();
+    }
+
+    private boolean isActiveBlobTransfer(String transferId) {
+        return transferId != null && transferId.equals(activeBlobTransferId);
+    }
+
+    /** Must be called with blobTransferLock held. */
+    private void clearActiveBlobTransferLocked(boolean deleteFile) {
+        if (activeBlobTransferTimeout != null) updateHandler.removeCallbacks(activeBlobTransferTimeout);
+        activeBlobTransferTimeout = null;
+        try { if (activeBlobOutput != null) activeBlobOutput.close(); } catch (Exception ignored) { }
+        File file = activeBlobFile;
+        activeBlobFile = null;
+        activeBlobOutput = null;
+        activeBlobTransferId = null;
+        activeBlobName = null;
+        activeBlobMime = null;
+        activeBlobExpectedBytes = 0;
+        activeBlobWrittenBytes = 0;
+        activeBlobWrittenAt = 0;
+        if (deleteFile && file != null) file.delete();
     }
 
     private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType) {
@@ -618,13 +994,50 @@ public class MainActivity extends Activity {
     }
 
     private void injectBlobDownloadHook(WebView view) {
-        String script = "(function(){if(window.__mukuyuBlobHook)return;window.__mukuyuBlobHook=true;document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;if(!a||!a.href||(!a.href.startsWith('blob:')&&!a.href.startsWith('data:')))return;e.preventDefault();var name=a.getAttribute('download')||'Mukuyu-download';fetch(a.href).then(function(r){return r.blob()}).then(function(b){if(b.size>31457280){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('This file is larger than the 30 MB in-app save limit.');return}var reader=new FileReader();reader.onloadend=function(){var d=String(reader.result).split(',')[1]||'';if(window.MukuyuDownloads)MukuyuDownloads.saveBase64(name,b.type||'application/octet-stream',d)};reader.readAsDataURL(b)}).catch(function(){if(window.MukuyuDownloads)MukuyuDownloads.showMessage('The document could not be prepared for download.')})},true)})();";
+        String capability = downloadBridgeCapability;
+        if (view != portalWebView || capability == null || !isTrustedUrl(view.getUrl())) return;
+        String script = "(function(){"
+            + "if(window.__mukuyuBlobHook)return;window.__mukuyuBlobHook=true;var capability=" + JSONObject.quote(capability) + ";"
+            + "var nativeBridge=window.MukuyuDownloads;"
+            + "if(nativeBridge){var facade={};var methods=['cacheWorkspaceSnapshot','saveOfflineSyncToken','hasOfflineSyncToken','getOfflineEnrollmentFailureMessage','cacheAuthorizedModule','getAuthorizedModule','beginBlobSave','appendBlobChunk','finishBlobSave','cancelBlobSave','reserveInlineBlobFetch','takePendingBlobUrl','showDownloadMessage'];"
+            + "for(var i=0;i<methods.length;i++){(function(k){if(typeof nativeBridge[k]==='function')facade[k]=function(){return nativeBridge[k].apply(nativeBridge,arguments)}})(methods[i])}"
+            + "facade.showMessage=function(message){return nativeBridge.showMessage(capability,message)};"
+            + "facade.getInstallationId=function(){return nativeBridge.getInstallationId(capability)};"
+            + "facade.saveBase64=function(name,mime,encoded){if(typeof encoded!=='string'||encoded.length>" + MAX_DATA_URL_ENCODED_CHARS + "){facade.showMessage('The generated file exceeds the safe mobile size limit.');return false}"
+            + "var type=mime||'application/octet-stream',url='data:'+type+';base64,'+encoded,reservation=nativeBridge.reserveInlineBlobFetch(capability,url);"
+            + "if(!reservation){facade.showMessage('The generated file could not be prepared for saving.');return false}fetchGenerated(url,name||'Mukuyu-download',type,reservation);return true};"
+            + "try{Object.defineProperty(window,'MukuyuDownloads',{value:facade,writable:false,configurable:true})}catch(e){window.MukuyuDownloads=facade}}"
+            + "var activeUrls=Object.create(null);function fetchGenerated(url,name,mime,reservation){if(activeUrls[url]){fail(reservation,'This generated file is already being prepared.');return}activeUrls[url]=true;"
+            + "fetch(url).then(function(r){if(!r.ok)throw Error('download failed');return r.blob()}).then(function(x){if(!x.type&&mime)x=new Blob([x],{type:mime});saveBlob(name,x,reservation)})"
+            + ".catch(function(){fail(reservation,'The generated file could not be prepared for download.')}).then(function(){delete activeUrls[url]})}"
+            + "function fail(id,text){var b=window.MukuyuDownloads;if(b){if(id)b.cancelBlobSave(capability,id);b.showDownloadMessage(capability,text||'The generated file could not be prepared')}}"
+            + "function saveBlob(name,blob,reservation){var b=window.MukuyuDownloads;if(!b||!b.beginBlobSave){fail(reservation,'Android file saving is unavailable.');return}"
+            + "var id=b.beginBlobSave(capability,reservation,name||'Mukuyu-download',blob.type||'application/octet-stream',blob.size);"
+            + "if(!id){fail(reservation,'The file could not be prepared for saving. Check storage and try again.');return}"
+            + "var pos=0,chunkSize=262144;function next(){if(pos>=blob.size){if(!b.finishBlobSave(capability,id))fail(id,'The file could not be completed.');return}"
+            + "var end=Math.min(pos+chunkSize,blob.size),reader=new FileReader();reader.onerror=function(){fail(id,'The generated file could not be read.');};"
+            + "reader.onload=function(){try{var bytes=new Uint8Array(reader.result),binary='';for(var i=0;i<bytes.length;i++)binary+=String.fromCharCode(bytes[i]);"
+            + "if(!b.appendBlobChunk(capability,id,btoa(binary))){fail(id,'The generated file could not be saved. Check available storage.');return}pos=end;next()}catch(e){fail(id,'The generated file could not be saved.')}};"
+            + "reader.readAsArrayBuffer(blob.slice(pos,end))}next()}"
+            + "window.__mukuyuSaveDownloadUrl=function(id,name,mime){var b=window.MukuyuDownloads;if(!b)return;var url=b.takePendingBlobUrl(capability,id);"
+            + "if(!url){fail(id,'The generated file link expired. Please prepare it again.');return}"
+            + "fetchGenerated(url,name,mime,id)};"
+            + "document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;"
+            + "if(!a||!a.href||(!a.href.startsWith('blob:')&&!a.href.startsWith('data:'))||!window.MukuyuDownloads)return;"
+            + "e.preventDefault();var name=a.getAttribute('download')||'Mukuyu-download';"
+            + "if(a.href.startsWith('data:')&&a.href.length>" + MAX_DATA_URL_ENCODED_CHARS + "){fail(null,'This generated data URL exceeds the safe mobile size limit. Try the portal\\'s standard download or export a smaller file.');return}"
+            + "var reservation=window.MukuyuDownloads.reserveInlineBlobFetch(capability,a.href);if(!reservation){fail(null,'Finish the current file save before starting another download.');return}"
+            + "fetchGenerated(a.href,name,'',reservation)},true)})();";
         view.evaluateJavascript(script, null);
     }
 
     private void injectWorkspaceCacheBridge(WebView view) {
         if (view != portalWebView || !isTrustedUrl(view.getUrl())) return;
+        long documentGeneration = portalDocumentGeneration;
+        if (workspaceCacheNonce != null
+            && workspaceCacheNonceDocumentGeneration == documentGeneration) return;
         workspaceCacheNonce = UUID.randomUUID().toString();
+        workspaceCacheNonceDocumentGeneration = documentGeneration;
         workspaceCacheNonceGeneration = OfflineCacheStore.currentAuthorizedWorkspaceGeneration();
         String nonce = JSONObject.quote(workspaceCacheNonce);
         view.evaluateJavascript("window.__MUKUYU_WORKSPACE_CACHE_NONCE=" + nonce
@@ -646,7 +1059,7 @@ public class MainActivity extends Activity {
             + "var styleId='mukuyu-native-android-layout';var style=document.getElementById(styleId);"
             + "if(!style){style=document.createElement('style');style.id=styleId;style.textContent='"
             + "html{min-width:0!important;}"
-            + "body{overflow-x:hidden!important;}"
+            + "body{overflow-x:auto!important;}"
             + "[role=dialog],dialog,.modal,.modal-dialog,.drawer,[class*=modal],[class*=drawer],[class*=popover]{"
             + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow:auto!important;}"
             + "#offline-cache-panel{position:fixed!important;right:max(12px,env(safe-area-inset-right))!important;top:max(64px,calc(env(safe-area-inset-top) + 56px))!important;bottom:auto!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 88px - env(safe-area-inset-bottom))!important;overflow-y:auto!important;overscroll-behavior:contain!important;}"
@@ -665,59 +1078,306 @@ public class MainActivity extends Activity {
 
     private final class BlobDownloadBridge {
         @JavascriptInterface
-        public void saveBase64(String fileName, String mimeType, String base64) {
-            long maxBase64Length = ((long) MAX_BLOB_BYTES * 4L / 3L) + 8L;
-            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
-                || base64 == null || base64.length() > maxBase64Length) return;
-            runOnUiThread(() -> saveBlobFromPage(fileName, mimeType, base64));
+        public String beginBlobSave(String capability, String reservationId, String fileName, String mimeType, long expectedBytes) {
+            if (!isValidDownloadBridgeCall(capability) || reservationId == null
+                || expectedBytes < 0 || expectedBytes > MAX_GENERATED_FILE_BYTES) return null;
+            synchronized (blobTransferLock) {
+                if (!reservationId.equals(inlineBlobFetchId) || activeBlobTransferId != null || pendingBlobFile != null
+                    || pendingInlineBlobUrl != null || dataDownloadPreparing) return null;
+                try {
+                    activeBlobFile = File.createTempFile("mukuyu-generated-", ".tmp", getCacheDir());
+                    activeBlobOutput = new FileOutputStream(activeBlobFile);
+                    activeBlobTransferId = UUID.randomUUID().toString();
+                    activeBlobName = guessGeneratedFilename(fileName, null, mimeType);
+                    activeBlobMime = normalizeMimeType(mimeType);
+                    activeBlobExpectedBytes = expectedBytes;
+                    activeBlobWrittenBytes = 0;
+                    activeBlobWrittenAt = System.currentTimeMillis();
+                    inlineBlobFetchId = null;
+                    scheduleBlobTransferTimeoutLocked(activeBlobTransferId);
+                    return activeBlobTransferId;
+                } catch (Exception exception) {
+                    clearActiveBlobTransferLocked(true);
+                    return null;
+                }
+            }
         }
 
         @JavascriptInterface
-        public void showMessage(String message) {
-            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl()) || message == null) return;
+        public boolean appendBlobChunk(String capability, String transferId, String encodedChunk) {
+            if (!isValidDownloadBridgeCall(capability) || encodedChunk == null
+                || encodedChunk.length() > ((MAX_BLOB_CHUNK_BYTES * 4L / 3L) + 16L)) return false;
+            synchronized (blobTransferLock) {
+                if (!isActiveBlobTransfer(transferId) || activeBlobOutput == null) return false;
+                try {
+                    byte[] chunk = Base64.decode(encodedChunk, Base64.DEFAULT);
+                    if (chunk.length == 0 || chunk.length > MAX_BLOB_CHUNK_BYTES
+                        || activeBlobWrittenBytes + chunk.length > activeBlobExpectedBytes) return false;
+                    activeBlobOutput.write(chunk);
+                    activeBlobWrittenBytes += chunk.length;
+                    activeBlobWrittenAt = System.currentTimeMillis();
+                    scheduleBlobTransferTimeoutLocked(transferId);
+                    return true;
+                } catch (Exception exception) {
+                    clearActiveBlobTransferLocked(true);
+                    return false;
+                }
+            }
+        }
+
+        @JavascriptInterface
+        public boolean finishBlobSave(String capability, String transferId) {
+            if (!isValidDownloadBridgeCall(capability)) return false;
+            File file;
+            String fileName;
+            String mime;
+            synchronized (blobTransferLock) {
+                if (!isActiveBlobTransfer(transferId) || activeBlobOutput == null
+                    || activeBlobWrittenBytes != activeBlobExpectedBytes) {
+                    if (isActiveBlobTransfer(transferId)) clearActiveBlobTransferLocked(true);
+                    return false;
+                }
+                try {
+                    activeBlobOutput.flush();
+                    activeBlobOutput.close();
+                } catch (Exception exception) {
+                    clearActiveBlobTransferLocked(true);
+                    return false;
+                }
+                activeBlobOutput = null;
+                if (activeBlobTransferTimeout != null) updateHandler.removeCallbacks(activeBlobTransferTimeout);
+                activeBlobTransferTimeout = null;
+                file = activeBlobFile;
+                fileName = activeBlobName;
+                mime = activeBlobMime;
+            }
+            File finished = file;
+            String finishedName = fileName;
+            String finishedMime = mime;
+            runOnUiThread(() -> startGeneratedFileSave(finished, finishedName, finishedMime));
+            return true;
+        }
+
+        @JavascriptInterface
+        public void cancelBlobSave(String capability, String transferId) {
+            if (!isValidDownloadBridgeCall(capability)) return;
+            synchronized (blobTransferLock) {
+                if (transferId != null && transferId.equals(inlineBlobFetchId)) inlineBlobFetchId = null;
+                if (isActiveBlobTransfer(transferId)) clearActiveBlobTransferLocked(true);
+            }
+        }
+
+        @JavascriptInterface
+        public String reserveInlineBlobFetch(String capability, String url) {
+            if (!isValidDownloadBridgeCall(capability) || url == null || url.length() > MAX_DATA_URL_ENCODED_CHARS + 1024) return null;
+            DownloadUrlPolicy.Kind kind = DownloadUrlPolicy.classify(url);
+            if (kind == DownloadUrlPolicy.Kind.BLOB) {
+                if (!isTrustedUrl(url.substring("blob:".length()))) return null;
+            } else if (kind != DownloadUrlPolicy.Kind.DATA) {
+                return null;
+            }
+            String requestId = UUID.randomUUID().toString();
+            synchronized (blobTransferLock) {
+                if (activeBlobTransferId != null || pendingBlobFile != null || pendingInlineBlobUrl != null
+                    || inlineBlobFetchId != null || dataDownloadPreparing) return null;
+                inlineBlobFetchId = requestId;
+            }
+            scheduleInlineBlobFetchTimeout(requestId);
+            return requestId;
+        }
+
+        @JavascriptInterface
+        public String takePendingBlobUrl(String capability, String requestId) {
+            if (!isValidDownloadBridgeCall(capability)) return null;
+            String url;
+            synchronized (blobTransferLock) {
+                if (requestId == null || !requestId.equals(pendingInlineBlobId) || pendingInlineBlobUrl == null
+                    || DownloadUrlPolicy.classify(pendingInlineBlobUrl) != DownloadUrlPolicy.Kind.BLOB
+                    || !isTrustedUrl(pendingInlineBlobUrl.substring("blob:".length()))
+                    || activeBlobTransferId != null || pendingBlobFile != null || inlineBlobFetchId != null || dataDownloadPreparing) return null;
+                url = pendingInlineBlobUrl;
+                pendingInlineBlobUrl = null;
+                pendingInlineBlobId = null;
+                inlineBlobFetchId = requestId;
+            }
+            scheduleInlineBlobFetchTimeout(requestId);
+            return url;
+        }
+
+        @JavascriptInterface
+        public void showMessage(String capability, String message) {
+            if (!isValidDownloadBridgeCall(capability) || message == null) return;
+            String displayedMessage = OfflineEnrollmentDiagnostics.messageForToast(
+                message, offlineEnrollmentFailureMessage);
+            if (OfflineEnrollmentDiagnostics.GENERIC_SAVE_FAILURE.equals(message)) {
+                offlineEnrollmentFailureMessage = null;
+            }
+            String safeMessage = displayedMessage.length() > 240 ? displayedMessage.substring(0, 240) : displayedMessage;
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, safeMessage, Toast.LENGTH_LONG).show());
+        }
+
+        @JavascriptInterface
+        public void showDownloadMessage(String capability, String message) {
+            if (!isValidDownloadBridgeCall(capability) || message == null) return;
             String safeMessage = message.length() > 240 ? message.substring(0, 240) : message;
             runOnUiThread(() -> Toast.makeText(MainActivity.this, safeMessage, Toast.LENGTH_LONG).show());
         }
 
         @JavascriptInterface
-        public void cacheWorkspaceSnapshot(String nonce, String actorId, String workspaceJson) {
-            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
-                || nonce == null || !nonce.equals(workspaceCacheNonce)
-                || actorId == null || workspaceJson == null
-                || workspaceJson.getBytes(StandardCharsets.UTF_8).length > AuthorizedWorkspaceValidator.MAX_BYTES
-                || offlineCacheStore == null || syncExecutor.isShutdown()) return;
-            long cacheGeneration = workspaceCacheNonceGeneration;
-            syncExecutor.execute(() -> {
-                try {
-                    offlineCacheStore.saveAuthorizedWorkspace(actorId, workspaceJson, cacheGeneration);
-                } catch (Exception exception) {
-                    android.util.Log.w("MukuyuOffline", "Authorized workspace cache was rejected or not saved ("
-                        + exception.getClass().getSimpleName() + ").");
-                }
-            });
+        public String getInstallationId(String capability) {
+            if (!isValidDownloadBridgeCall(capability)) return null;
+            android.content.SharedPreferences preferences = getSharedPreferences(INSTALLATION_PREFS, MODE_PRIVATE);
+            String existing = preferences.getString(INSTALLATION_ID_KEY, null);
+            if (existing != null && existing.matches("[A-Za-z0-9_-]{16,128}")) return existing;
+            String created = UUID.randomUUID().toString().replace("-", "");
+            preferences.edit().putString(INSTALLATION_ID_KEY, created).apply();
+            return created;
         }
 
         @JavascriptInterface
-        public void cacheAuthorizedModule(String nonce, String actorId, String moduleKey, String moduleJson) {
-            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
+        public boolean saveOfflineSyncToken(String nonce, String actorId, String token) {
+            offlineEnrollmentFailureMessage = null;
+            if (!isTrustedPortalBridgePage()) return rejectEnrollment("untrusted page");
+            if (nonce == null || !nonce.equals(workspaceCacheNonce)) return rejectEnrollment("stale page nonce");
+            if (actorId == null || actorId.trim().isEmpty()) return rejectEnrollment("missing account identifier");
+            if (!OfflineCacheStore.isValidOfflineSyncToken(token)) return rejectEnrollment("invalid token format");
+            if (offlineCacheStore == null) return rejectEnrollment("encrypted store unavailable");
+            if (!waitForAuthorizedWorkspace(actorId)) {
+                offlineEnrollmentFailureMessage = "The encrypted account workspace is still being saved. Keep the portal open and retry in a moment.";
+                android.util.Log.w("MukuyuOffline", "Enrollment was deferred because the account workspace was not readable yet.");
+                return false;
+            }
+            try {
+                offlineCacheStore.saveTokenForActor(token, actorId);
+            } catch (Exception exception) {
+                offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forException(exception);
+                android.util.Log.w("MukuyuOffline", "Automatic device enrollment credential was not saved ("
+                    + exception.getClass().getSimpleName() + ").");
+                return false;
+            }
+            try {
+                schedulePeriodicSyncIfEnrolled();
+                OfflineSyncWorker.schedule(MainActivity.this);
+            } catch (RuntimeException exception) {
+                android.util.Log.w("MukuyuOffline", "Enrollment token was saved, but initial sync scheduling failed ("
+                    + exception.getClass().getSimpleName() + ").");
+            }
+            return true;
+        }
+
+        private boolean waitForAuthorizedWorkspace(String actorId) {
+            for (int attempt = 0; attempt < 8; attempt++) {
+                try {
+                    String saved = offlineCacheStore.getAuthorizedWorkspace();
+                    if (saved != null && actorId.equals(new JSONObject(saved).optString("actorId", ""))) return true;
+                } catch (Exception ignored) {
+                    // The workspace may still be completing its encrypted Room commit.
+                }
+                if (attempt < 7) SystemClock.sleep(150L);
+            }
+            return false;
+        }
+
+        @JavascriptInterface
+        public boolean hasOfflineSyncToken(String nonce, String actorId) {
+            if (!isTrustedPortalBridgePage() || nonce == null || !nonce.equals(workspaceCacheNonce)
+                || actorId == null || actorId.trim().isEmpty() || offlineCacheStore == null) return false;
+            try {
+                String token = offlineCacheStore.getTokenForActor(actorId);
+                return token != null && !token.trim().isEmpty();
+            } catch (Exception exception) {
+                android.util.Log.w("MukuyuOffline", "Saved enrollment credential could not be checked ("
+                    + exception.getClass().getSimpleName() + ").");
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public String getOfflineEnrollmentFailureMessage(String nonce) {
+            if (!isTrustedPortalBridgePage() || nonce == null || !nonce.equals(workspaceCacheNonce)) return null;
+            String message = offlineEnrollmentFailureMessage;
+            offlineEnrollmentFailureMessage = null;
+            return message;
+        }
+
+        private boolean rejectEnrollment(String reason) {
+            offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forRejection(reason);
+            android.util.Log.w("MukuyuOffline", "Automatic device enrollment was rejected (" + reason + ").");
+            return false;
+        }
+
+        @JavascriptInterface
+        public boolean cacheWorkspaceSnapshot(String nonce, String actorId, String workspaceJson) {
+            offlineEnrollmentFailureMessage = null;
+            if (!isTrustedPortalBridgePage()) {
+                offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forRejection("untrusted page");
+                return false;
+            }
+            if (nonce == null || !nonce.equals(workspaceCacheNonce)) {
+                offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forRejection("stale page nonce");
+                return false;
+            }
+            if (actorId == null || actorId.trim().isEmpty()) {
+                offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forRejection("missing account identifier");
+                return false;
+            }
+            if (workspaceJson == null) {
+                offlineEnrollmentFailureMessage = "The school portal did not provide authorized records. Reload the portal and retry while online.";
+                return false;
+            }
+            if (workspaceJson.getBytes(StandardCharsets.UTF_8).length > AuthorizedWorkspaceValidator.MAX_BYTES) {
+                offlineEnrollmentFailureMessage = "The authorized school records are too large for the phone's safe offline cache limit.";
+                return false;
+            }
+            if (offlineCacheStore == null) {
+                offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forRejection("encrypted store unavailable");
+                return false;
+            }
+            long cacheGeneration = workspaceCacheNonceGeneration;
+            try {
+                // The website must receive confirmation only after encrypted Room has committed.
+                offlineCacheStore.saveAuthorizedWorkspace(actorId, workspaceJson, cacheGeneration);
+                // Token and workspace handoffs can complete in either order. Scheduling again
+                // after the workspace commit closes the race where an earlier worker saw no cache.
+                schedulePeriodicSyncIfEnrolled();
+                try {
+                    OfflineSyncWorker.schedule(MainActivity.this);
+                } catch (RuntimeException exception) {
+                    android.util.Log.w("MukuyuOffline", "Workspace was saved, but immediate sync scheduling failed ("
+                        + exception.getClass().getSimpleName() + ").");
+                }
+                return true;
+            } catch (Exception exception) {
+                offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forException(exception);
+                android.util.Log.w("MukuyuOffline", "Authorized workspace cache was rejected or not saved ("
+                    + exception.getClass().getSimpleName() + ").");
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean cacheAuthorizedModule(String nonce, String actorId, String moduleKey, String moduleJson) {
+            if (!isTrustedPortalBridgePage()
                 || nonce == null || !nonce.equals(workspaceCacheNonce)
                 || actorId == null || moduleKey == null || moduleJson == null
                 || moduleJson.getBytes(StandardCharsets.UTF_8).length > 4 * 1024 * 1024
-                || offlineCacheStore == null || syncExecutor.isShutdown()) return;
+                || offlineCacheStore == null || syncExecutor.isShutdown()) return false;
             long cacheGeneration = workspaceCacheNonceGeneration;
-            syncExecutor.execute(() -> {
-                try {
-                    offlineCacheStore.saveAuthorizedModule(actorId, moduleKey, moduleJson, cacheGeneration);
-                } catch (Exception exception) {
-                    android.util.Log.w("MukuyuOffline", "Authorized module cache was rejected or not saved ("
-                        + exception.getClass().getSimpleName() + ").");
-                }
-            });
+            try {
+                // JavascriptInterface methods run off the UI thread. Persist synchronously so
+                // the website receives true only after encrypted Room accepted the module.
+                offlineCacheStore.saveAuthorizedModule(actorId, moduleKey, moduleJson, cacheGeneration);
+                return true;
+            } catch (Exception exception) {
+                android.util.Log.w("MukuyuOffline", "Authorized module cache was rejected or not saved ("
+                    + exception.getClass().getSimpleName() + ").");
+                return false;
+            }
         }
 
         @JavascriptInterface
         public String getAuthorizedModule(String nonce, String actorId, String moduleKey, long maxAgeMs) {
-            if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())
+            if (!isTrustedPortalBridgePage()
                 || nonce == null || !nonce.equals(workspaceCacheNonce)
                 || actorId == null || moduleKey == null || offlineCacheStore == null) return null;
             try {
@@ -730,27 +1390,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void saveBlobFromPage(String fileName, String mimeType, String base64) {
-        try {
-            byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
-            if (bytes.length == 0 || bytes.length > MAX_BLOB_BYTES) {
-                Toast.makeText(this, "This file is empty or exceeds the 30 MB save limit.", Toast.LENGTH_LONG).show();
-                return;
-            }
-            pendingBlobBytes = bytes;
-            pendingBlobMime = mimeType == null || mimeType.trim().isEmpty() ? "application/octet-stream" : mimeType;
-            pendingBlobName = sanitizeFilename(fileName == null ? "Mukuyu-download" : fileName);
-            Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);
-            intent.setType(pendingBlobMime);
-            intent.putExtra(Intent.EXTRA_TITLE, pendingBlobName);
-            startActivityForResult(intent, REQUEST_SAVE_FILE);
-        } catch (Exception exception) {
-            pendingBlobBytes = null;
-            Toast.makeText(this, "Could not prepare the download.", Toast.LENGTH_LONG).show();
-        }
-    }
-
     private String sanitizeFilename(String name) {
         String cleaned = name == null ? "Mukuyu-download" : name.replaceAll("[^A-Za-z0-9._ -]", "_").trim();
         if (cleaned.isEmpty() || cleaned.equals(".") || cleaned.equals("..")) cleaned = "Mukuyu-download";
@@ -760,6 +1399,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_OFFLINE_DEVICE_UNLOCK) {
+            if (resultCode == RESULT_OK) {
+                Intent nativePortal = new Intent(this, NativePortalActivity.class);
+                String workspaceJson = getIntent() == null ? null : getIntent().getStringExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON);
+                if (workspaceJson != null) nativePortal.putExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON, workspaceJson);
+                startActivity(nativePortal);
+            }
+            finish();
+            return;
+        }
         if (requestCode == REQUEST_PICK_FILES) {
             if (filePathCallback != null) {
                 Uri[] results = resultCode == RESULT_OK && data != null ? WebChromeClient.FileChooserParams.parseResult(resultCode, data) : null;
@@ -769,22 +1418,45 @@ public class MainActivity extends Activity {
             return;
         }
         if (requestCode == REQUEST_SAVE_FILE) {
-            byte[] bytes = pendingBlobBytes;
-            String mime = pendingBlobMime;
-            pendingBlobBytes = null;
-            pendingBlobMime = null;
-            pendingBlobName = null;
-            if (resultCode != RESULT_OK || data == null || data.getData() == null || bytes == null) return;
-            Uri target = data.getData();
-            try (OutputStream output = getContentResolver().openOutputStream(target, "w")) {
-                if (output == null) throw new IllegalStateException("No output stream");
-                output.write(bytes);
-                output.flush();
-                Toast.makeText(this, "File saved.", Toast.LENGTH_SHORT).show();
-                if (mime != null && mime.toLowerCase(Locale.ROOT).contains("pdf")) openPdfViewer(target);
-            } catch (Exception exception) {
-                Toast.makeText(this, "Could not save the selected file.", Toast.LENGTH_LONG).show();
+            File file;
+            String mime;
+            synchronized (blobTransferLock) {
+                file = pendingBlobFile;
+                mime = pendingBlobMime;
+                pendingBlobFile = null;
+                pendingBlobMime = null;
+                pendingBlobName = null;
             }
+            if (resultCode != RESULT_OK || data == null || data.getData() == null || file == null) {
+                if (file != null) file.delete();
+                return;
+            }
+            Uri target = data.getData();
+            String savedMime = mime;
+            downloadExecutor.execute(() -> {
+                boolean saved = false;
+                try (InputStream input = new java.io.FileInputStream(file);
+                     OutputStream output = getContentResolver().openOutputStream(target, "w")) {
+                    if (output == null) throw new IOException("No output stream");
+                    byte[] buffer = new byte[16 * 1024];
+                    int read;
+                    while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
+                    output.flush();
+                    saved = true;
+                } catch (Exception ignored) {
+                } finally {
+                    file.delete();
+                }
+                boolean success = saved;
+                runOnUiThread(() -> {
+                    if (!success) {
+                        Toast.makeText(MainActivity.this, "Could not save the selected file. Check available storage and try again.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    Toast.makeText(MainActivity.this, "File saved.", Toast.LENGTH_SHORT).show();
+                    if (savedMime != null && savedMime.toLowerCase(Locale.ROOT).contains("pdf")) openPdfViewer(target);
+                });
+            });
         }
     }
 
@@ -842,20 +1514,26 @@ public class MainActivity extends Activity {
 
     private void loadPortalHome() {
         closeLoginPopup();
+        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        if (urlToLoad == null) {
+            if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openOfflineFallback();
+            else showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+            return;
+        }
         offlinePanel.setVisibility(View.GONE);
-        portalWebView.loadUrl(PORTAL_URL);
+        portalWebView.loadUrl(urlToLoad);
     }
 
     private void retryPortal() {
-        if (isNetworkAvailable()) {
-            portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
-            offlinePanel.setVisibility(View.GONE);
-            portalWebView.reload();
-        } else {
-            portalWebView.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
-            showOfflineError("Offline: showing the same school portal from saved local data where available.");
-            portalWebView.loadUrl(PORTAL_URL);
+        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        if (urlToLoad == null) {
+            if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openOfflineFallback();
+            else showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+            return;
         }
+        portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
+        offlinePanel.setVisibility(View.GONE);
+        portalWebView.loadUrl(urlToLoad);
     }
 
     private void openUpdatePage() {
@@ -871,8 +1549,27 @@ public class MainActivity extends Activity {
     }
 
     private void openOfflineFallback() {
-        if (isFinishing() || isDestroyed()) return;
-        showOfflineError("Offline: the same school portal remains open; saved local data is used where available.");
+        if (isFinishing() || isDestroyed() || offlineFallbackOpened) return;
+        offlineFallbackOpened = true;
+        if (offlineCacheStore == null || syncExecutor.isShutdown()) {
+            showOfflineError("Offline: the encrypted local database is unavailable, so the desktop portal remains open.");
+            return;
+        }
+        syncExecutor.execute(() -> {
+            boolean hasWorkspace = false;
+            try { hasWorkspace = offlineCacheStore.getAuthorizedWorkspace() != null; }
+            catch (Exception ignored) { }
+            final boolean openNative = hasWorkspace;
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!openNative) {
+                    showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+                    return;
+                }
+                startActivity(new Intent(MainActivity.this, NativePortalActivity.class));
+                finish();
+            });
+        });
     }
 
     private void beginOfflineSync() {
@@ -883,8 +1580,8 @@ public class MainActivity extends Activity {
                 : offlineDatabaseError, Toast.LENGTH_LONG).show();
             return;
         }
-        if (!isNetworkAvailable()) {
-            Toast.makeText(this, "You are offline. The same school portal remains available with saved local data where supported.", Toast.LENGTH_LONG).show();
+        if (!OfflineSupport.allowNetworkCall(this, offlineCacheStore, OfflineSupport.Feature.SYNC)) {
+            Toast.makeText(this, OfflineSupport.offlineMessage(OfflineSupport.Feature.SYNC), Toast.LENGTH_LONG).show();
             retryPortal();
             return;
         }
@@ -895,39 +1592,17 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Secure phone storage could not be opened. No local records were deleted; contact the school administrator before clearing or reinstalling the app.", Toast.LENGTH_LONG).show();
             return;
         }
-        if (token == null || token.isEmpty()) promptForPairingCode(null);
-        else performOfflineSync(null);
+        if (token == null || token.isEmpty()) {
+            Toast.makeText(this, "Sign in online once to enroll this phone automatically.", Toast.LENGTH_LONG).show();
+            retryPortal();
+        } else performOfflineSync(null);
     }
 
-    private void promptForPairingCode(String initialCode) {
-        EditText codeInput = new EditText(this);
-        codeInput.setSingleLine(true);
-        codeInput.setHint("24-character one-use code");
-        codeInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
-        codeInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.AllCaps(), new android.text.InputFilter.LengthFilter(24)});
-        codeInput.setPadding(dp(16), dp(8), dp(16), dp(8));
-        if (initialCode != null) codeInput.setText(initialCode);
-        new AlertDialog.Builder(this)
-            .setTitle(initialCode == null ? "Pair this phone" : "Confirm phone pairing")
-            .setMessage("This one-use code authorizes this phone with the school HTTPS service; it is not a direct Wi-Fi or hotspot link. It expires after 10 minutes. Pairing requires internet, and confirming a new code replaces this phone's previous pairing token.")
-            .setView(codeInput)
-            .setNegativeButton("Cancel", (dialog, which) -> dialog.dismiss())
-            .setPositiveButton("Pair and sync", (dialog, which) -> {
-                String code = codeInput.getText().toString().trim().replaceAll("[^A-Fa-f0-9]", "").toUpperCase(Locale.ROOT);
-                if (!code.matches("[A-F0-9]{24}")) {
-                    Toast.makeText(this, "Enter the complete 24-character pairing code.", Toast.LENGTH_LONG).show();
-                    return;
-                }
-                performOfflineSync(code);
-            })
-            .show();
+    private void performOfflineSync(String ignoredLegacyEnrollmentHint) {
+        performOfflineSync(null, false);
     }
 
-    private void performOfflineSync(String pairingCode) {
-        performOfflineSync(pairingCode, false);
-    }
-
-    private void performOfflineSync(String pairingCode, boolean backgroundRefresh) {
+    private void performOfflineSync(String ignoredLegacyEnrollmentHint, boolean backgroundRefresh) {
         if (syncInProgress) return;
         if (offlineCacheStore == null) {
             if (!backgroundRefresh) Toast.makeText(this, offlineDatabaseError == null
@@ -947,17 +1622,12 @@ public class MainActivity extends Activity {
             boolean syncResultCommitted = false;
             try {
                 syncAttemptAt = offlineCacheStore.recordSyncStarted();
-                String token = pairingCode == null ? offlineCacheStore.getToken() : null;
-                if (pairingCode != null) {
-                    JSONObject pairRequest = new JSONObject();
-                    pairRequest.put("code", pairingCode);
-                    pairRequest.put("deviceName", "Mukuyu Android phone");
-                    JSONObject pairResponse = postSyncJson("/api/offline-sync/pair", pairRequest, null);
-                    token = pairResponse.optString("token", "");
-                    if (token.length() < 40) throw new java.io.IOException("The school server did not return a valid phone pairing token.");
-                    offlineCacheStore.saveToken(token);
-                }
-                if (token == null || token.isEmpty()) throw new java.io.IOException("Pair this phone with a Super Admin one-use code before syncing.");
+                String workspaceJson = offlineCacheStore.getAuthorizedWorkspace();
+                if (workspaceJson == null) throw new java.io.IOException("Sign in online once to prepare an authorized account workspace.");
+                String actorId = new JSONObject(workspaceJson).optString("actorId", "");
+                if (actorId.isEmpty()) throw new java.io.IOException("The authorized account identifier is missing.");
+                String token = offlineCacheStore.getTokenForActor(actorId);
+                if (token == null || token.isEmpty()) throw new java.io.IOException("Sign in online once to enroll this phone automatically.");
                 JSONObject syncRequest = new JSONObject();
                 JSONArray queuedChanges = offlineCacheStore.getSyncChanges();
                 syncRequest.put("changes", queuedChanges);
@@ -967,7 +1637,7 @@ public class MainActivity extends Activity {
                 } catch (SyncHttpException exception) {
                     if (exception.statusCode == 401) {
                         offlineCacheStore.clearToken();
-                        throw new java.io.IOException("This phone's pairing is no longer valid. Its saved offline snapshot was kept. Tap Sync and pair again with a new Super Admin code.", exception);
+                        throw new java.io.IOException("This phone's offline authorization was revoked. Its saved offline snapshot was kept. Sign in online again to request authorization.", exception);
                     }
                     throw exception;
                 }
@@ -980,7 +1650,7 @@ public class MainActivity extends Activity {
                 SimpleDateFormat timestampFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
                 timestampFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
                 String timestamp = timestampFormat.format(new Date());
-                offlineCacheStore.applySyncResult(snapshot, applied, conflicts, timestamp);
+                offlineCacheStore.applySyncResult(actorId, token, snapshot, applied, conflicts, timestamp);
                 syncResultCommitted = true;
                 learnerCount = snapshot.optJSONArray("learners").length();
                 unresolvedCount = offlineCacheStore.pendingOperationCount();
@@ -1160,7 +1830,7 @@ public class MainActivity extends Activity {
         String message = readiness
             + "\n\nThe normal desktop school portal remains the only workspace. "
             + (online
-                ? "Pending local changes will synchronize automatically while this phone is paired."
+                ? "Pending local changes will synchronize automatically while this phone is enrolled."
                 : "Saved portal data and queued changes remain on this phone until connectivity returns.");
         new AlertDialog.Builder(this)
             .setTitle("Connection and offline readiness")
@@ -1176,9 +1846,13 @@ public class MainActivity extends Activity {
         if (now - lastAutoSnapshotCheckAt < AUTO_REFRESH_CHECK_COOLDOWN_MS) return;
         lastAutoSnapshotCheckAt = now;
         try {
+            String workspaceJson = offlineCacheStore.getAuthorizedWorkspace();
+            if (workspaceJson == null) return;
+            String actorId = new JSONObject(workspaceJson).optString("actorId", "");
+            if (actorId.isEmpty()) return;
             String token = offlineCacheStore.getToken();
             if (token == null || token.isEmpty()) return;
-            String savedAt = offlineCacheStore.getSavedAt();
+            String savedAt = offlineCacheStore.getSavedAtForActor(actorId);
             boolean stale = savedAt == null || savedAt.trim().isEmpty();
             if (!stale) {
                 SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
@@ -1234,6 +1908,7 @@ public class MainActivity extends Activity {
         super.onStart();
         registerNetworkCallback();
         refreshConnectionStatus();
+        schedulePeriodicSyncIfEnrolled();
         if (isNetworkAvailable()) OfflineSyncWorker.schedule(this);
         maybeAutoRefreshSnapshot();
         updateHandler.removeCallbacks(periodicUpdateCheck);
@@ -1249,6 +1924,22 @@ public class MainActivity extends Activity {
         super.onStop();
     }
 
+    private void schedulePeriodicSyncIfEnrolled() {
+        if (offlineCacheStore == null) return;
+        try {
+            String workspaceJson = offlineCacheStore.getAuthorizedWorkspace();
+            if (workspaceJson == null) return;
+            String actorId = new JSONObject(workspaceJson).optString("actorId", "");
+            if (actorId.isEmpty()) return;
+            String token = offlineCacheStore.getTokenForActor(actorId);
+            if (token == null || token.isEmpty()) return;
+            OfflineSyncWorker.schedulePeriodic(this);
+        } catch (Exception exception) {
+            android.util.Log.w("MukuyuOffline", "Periodic refresh could not be scheduled for the cached account ("
+                + exception.getClass().getSimpleName() + ").");
+        }
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         portalWebView.saveState(outState);
@@ -1257,8 +1948,19 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        downloadBridgeCapability = null;
+        portalDocumentGeneration++;
         updateHandler.removeCallbacksAndMessages(null);
         syncExecutor.shutdownNow();
+        downloadExecutor.shutdownNow();
+        synchronized (blobTransferLock) {
+            clearActiveBlobTransferLocked(true);
+            pendingInlineBlobUrl = null;
+            pendingInlineBlobId = null;
+            inlineBlobFetchId = null;
+            dataDownloadPreparing = false;
+        }
+        clearPendingGeneratedFile(true);
         if (syncProgressDialog != null) {
             syncProgressDialog.dismiss();
             syncProgressDialog = null;
@@ -1273,6 +1975,7 @@ public class MainActivity extends Activity {
         }
         if (portalWebView != null) {
             portalWebView.stopLoading();
+            portalWebView.removeJavascriptInterface("MukuyuDownloads");
             portalWebView.setWebChromeClient(null);
             portalWebView.setWebViewClient(null);
             portalWebView.destroy();

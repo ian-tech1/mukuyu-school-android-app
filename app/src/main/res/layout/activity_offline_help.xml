@@ -17,7 +17,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Offline sync guide"
+            android:text="Offline access and sync guide"
             android:textColor="@color/school_white"
             android:textSize="18sp"
             android:textStyle="bold" />
@@ -49,7 +49,7 @@
                 android:layout_height="220dp"
                 android:adjustViewBounds="true"
                 android:background="@android:color/white"
-                android:contentDescription="Offline sync guide illustration"
+                android:contentDescription="Offline access and sync guide illustration"
                 android:padding="4dp"
                 android:scaleType="fitCenter" />
 
@@ -68,7 +68,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="Pair an approved phone"
+                android:text="Sign in to enroll this phone"
                 android:textColor="@color/school_navy"
                 android:textSize="22sp"
                 android:textStyle="bold" />
@@ -79,7 +79,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:lineSpacingExtra="3dp"
-                android:text="Pairing instructions."
+                android:text="Sign-in and offline access instructions."
                 android:textColor="@color/text_dark"
                 android:textSize="16sp" />
         </LinearLayout>

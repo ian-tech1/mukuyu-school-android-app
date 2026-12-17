@@ -25,7 +25,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /** Portable, password-encrypted snapshot-only backup for the Android offline cache.
- * The pairing token, pending edit queue, and device Keystore key are deliberately never included.
+ * The enrollment token, pending edit queue, and device Keystore key are deliberately never included.
  */
 public final class PortableSnapshotBackup {
     public static final int MIN_PASSPHRASE_CHARS = 12;
@@ -44,15 +44,33 @@ public final class PortableSnapshotBackup {
     public static final class RestoredSnapshot {
         public final String snapshotJson;
         public final String savedAt;
+        /** Null for older backup files that did not authenticate an account binding. */
+        public final String actorHash;
 
-        private RestoredSnapshot(String snapshotJson, String savedAt) {
+        private RestoredSnapshot(String snapshotJson, String savedAt, String actorHash) {
             this.snapshotJson = snapshotJson;
             this.savedAt = savedAt;
+            this.actorHash = actorHash;
         }
     }
 
-    /** Serialize and encrypt one valid snapshot. The caller should clear the passphrase array. */
+    /** Legacy v1 writer retained for compatibility tests and explicit migration tooling. */
     public static byte[] create(String snapshotJson, String savedAt, char[] passphrase)
+            throws GeneralSecurityException, JSONException {
+        return createInternal(snapshotJson, savedAt, null, passphrase, 1);
+    }
+
+    /** Serialize and encrypt one valid snapshot bound to its school account. */
+    public static byte[] create(String snapshotJson, String savedAt, String actorHash, char[] passphrase)
+            throws GeneralSecurityException, JSONException {
+        if (actorHash == null || !actorHash.matches("[a-f0-9]{64}")) {
+            throw new GeneralSecurityException("A verified account binding is required for this backup.");
+        }
+        return createInternal(snapshotJson, savedAt, actorHash, passphrase, 2);
+    }
+
+    private static byte[] createInternal(String snapshotJson, String savedAt, String actorHash,
+                                         char[] passphrase, int version)
             throws GeneralSecurityException, JSONException {
         validatePassphrase(passphrase);
         if (snapshotJson == null || snapshotJson.getBytes(StandardCharsets.UTF_8).length > MAX_SNAPSHOT_BYTES) {
@@ -64,9 +82,10 @@ public final class PortableSnapshotBackup {
 
         JSONObject payload = new JSONObject()
             .put("format", FORMAT)
-            .put("version", 1)
+            .put("version", version)
             .put("savedAt", savedAt)
             .put("snapshot", snapshot);
+        if (version == 2) payload.put("actorHash", actorHash);
         byte[] clear = payload.toString().getBytes(StandardCharsets.UTF_8);
         if (clear.length > MAX_SNAPSHOT_BYTES + 1024) {
             throw new GeneralSecurityException("The backup contents exceed the safety limit.");
@@ -130,9 +149,16 @@ public final class PortableSnapshotBackup {
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(clear)).toString();
             JSONObject payload = new JSONObject(payloadText);
-            requireExactKeys(payload, "format", "version", "savedAt", "snapshot");
-            if (!FORMAT.equals(payload.getString("format")) || payload.getInt("version") != 1) {
+            int version = payload.optInt("version", -1);
+            if (version == 1) requireExactKeys(payload, "format", "version", "savedAt", "snapshot");
+            else if (version == 2) requireExactKeys(payload, "format", "version", "savedAt", "snapshot", "actorHash");
+            else throw new GeneralSecurityException("The backup format version is not supported.");
+            if (!FORMAT.equals(payload.getString("format"))) {
                 throw new GeneralSecurityException("The backup format version is not supported.");
+            }
+            String actorHash = version == 2 ? payload.getString("actorHash") : null;
+            if (version == 2 && !actorHash.matches("[a-f0-9]{64}")) {
+                throw new GeneralSecurityException("The backup account binding is invalid.");
             }
             String savedAt = payload.getString("savedAt");
             validateTimestamp(savedAt);
@@ -142,7 +168,7 @@ public final class PortableSnapshotBackup {
             if (snapshotJson.getBytes(StandardCharsets.UTF_8).length > MAX_SNAPSHOT_BYTES) {
                 throw new GeneralSecurityException("The restored snapshot exceeds the safety limit.");
             }
-            return new RestoredSnapshot(snapshotJson, savedAt);
+            return new RestoredSnapshot(snapshotJson, savedAt, actorHash);
         } catch (CharacterCodingException exception) {
             throw new GeneralSecurityException("The backup contents are not valid UTF-8.", exception);
         } finally {

@@ -32,17 +32,47 @@ public final class OfflineReadiness {
     public static boolean hasUsableSnapshot(OfflineCacheStore store) {
         if (store == null) return false;
         try {
-            String snapshot = store.getSnapshot();
-            return snapshot != null && snapshot.trim().length() > 20;
+            String workspace = store.getAuthorizedWorkspace();
+            if (!isUsableAuthorizedWorkspace(workspace)) return false;
+            org.json.JSONObject envelope = new org.json.JSONObject(workspace);
+            String actorId = envelope.optString("actorId", "");
+            String snapshot = store.getSnapshotForActor(actorId);
+            if (snapshot != null && !snapshot.trim().isEmpty()) {
+                try {
+                    OfflineSnapshotValidator.validate(new org.json.JSONObject(snapshot));
+                    return true;
+                } catch (Exception ignored) {
+                    // Fall back to the validated snapshot embedded in the workspace.
+                }
+            }
+            org.json.JSONObject embedded = envelope.optJSONObject("offlineSnapshot");
+            if (embedded == null) return false;
+            OfflineSnapshotValidator.validate(embedded);
+            return true;
         } catch (Exception ignored) {
             return false;
         }
     }
 
-    public static boolean isPaired(OfflineCacheStore store) {
+    /** Validate the same complete envelope that is accepted by the encrypted cache bridge. */
+    static boolean isUsableAuthorizedWorkspace(String rawWorkspace) {
+        if (rawWorkspace == null || rawWorkspace.trim().isEmpty()) return false;
+        try {
+            org.json.JSONObject envelope = new org.json.JSONObject(rawWorkspace);
+            String actorId = envelope.optString("actorId", "");
+            AuthorizedWorkspaceValidator.validate(actorId, rawWorkspace);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isEnrolled(OfflineCacheStore store) {
         if (store == null) return false;
         try {
-            String token = store.getToken();
+            String workspace = store.getAuthorizedWorkspace();
+            String actorId = workspace == null ? "" : new org.json.JSONObject(workspace).optString("actorId", "");
+            String token = store.getTokenForActor(actorId);
             return token != null && !token.trim().isEmpty();
         } catch (Exception ignored) {
             return false;
@@ -54,12 +84,18 @@ public final class OfflineReadiness {
             return online ? "Online · local database unavailable" : "Offline · local database unavailable";
         }
         boolean snapshot = hasUsableSnapshot(store);
-        boolean paired = isPaired(store);
+        boolean enrolled = isEnrolled(store);
         String savedAt = null;
         String lastOk = null;
         int pending = 0;
         try {
-            savedAt = store.getSavedAt();
+            String workspace = store.getAuthorizedWorkspace();
+            if (workspace != null) {
+                org.json.JSONObject envelope = new org.json.JSONObject(workspace);
+                String actorId = envelope.optString("actorId", "");
+                savedAt = store.getSavedAtForActor(actorId);
+                if (savedAt == null) savedAt = store.getAuthorizedWorkspaceSavedAt();
+            }
             lastOk = store.getLastSuccessfulSyncAt();
             pending = store.pendingOperationCount();
         } catch (Exception ignored) { }
@@ -74,11 +110,11 @@ public final class OfflineReadiness {
         if (!online) {
             return "Offline · no saved portal data yet · connect once to prepare it";
         }
-        if (snapshot && paired) {
+        if (snapshot && enrolled) {
             if (pending > 0) {
-                return "Online · paired · saved portal data ready · " + pending + " pending upload(s)";
+                return "Online · enrolled · saved portal data ready · " + pending + " pending upload(s)";
             }
-            return "Online · paired · Offline Ready";
+            return "Online · enrolled · Offline Ready";
         }
         if (snapshot) return "Online · saved portal data present · complete Sync if required";
         return "Online · complete Sync to prepare saved portal data";

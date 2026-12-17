@@ -33,12 +33,17 @@ public final class OfflineRoomMigrationTest {
             database.getOpenHelper().getWritableDatabase();
             assertNull(database.cacheDao().getState());
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(6, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(8, database.getOpenHelper().getReadableDatabase().getVersion());
             assertTrue(OfflineRoomDatabase.integrityCheckOk(database.getOpenHelper().getReadableDatabase()));
             assertEquals(0, database.cacheDao().getOperations().size());
             byte[] encryptedOperation = new byte[]{12, 77, 4, 19, 58, 11};
             long operationId = database.cacheDao().saveOperation(new OfflinePendingOperationEntity(
                 0, encryptedOperation, OfflineCacheStore.OP_PENDING, "2026-11-04T10:15:00Z"));
+            long genericInsert = database.cacheDao().insertLocalFirstOperation(new LocalFirstOperationEntity(
+                "generic-room-reopen", "school-1", "actor-1", "dailyAttendance", "attendance-1", "update",
+                new byte[]{9, 8, 7}, null, null, "pending", 0, null, null,
+                "2026-11-04T10:15:00Z", "2026-11-04T10:15:00Z", null));
+            assertEquals(1, genericInsert);
             database.close();
             database = Room.databaseBuilder(context, OfflineRoomDatabase.class, name)
                 .addMigrations(OfflineRoomDatabase.ALL_MIGRATIONS)
@@ -46,6 +51,11 @@ public final class OfflineRoomMigrationTest {
             assertEquals(1, database.cacheDao().getOperations().size());
             assertEquals(operationId, database.cacheDao().getOperations().get(0).id);
             assertArrayEquals(encryptedOperation, database.cacheDao().getOperations().get(0).payloadCipher);
+            LocalFirstOperationEntity generic = database.cacheDao().getLocalFirstOperation("generic-room-reopen");
+            assertNotNull(generic);
+            assertEquals("pending", generic.status);
+            assertNull(generic.claimedAt);
+            assertArrayEquals(new byte[]{9, 8, 7}, generic.payloadCipher);
         } finally {
             database.close();
             context.deleteDatabase(name);
@@ -83,7 +93,7 @@ public final class OfflineRoomMigrationTest {
             assertArrayEquals(snapshotCipher, state.snapshotCipher);
             assertEquals(savedAt, state.savedAt);
             assertNotNull(database.cacheDao().getInitializedAt());
-            assertEquals(6, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(8, database.getOpenHelper().getReadableDatabase().getVersion());
             assertEquals(0, database.cacheDao().getOperations().size());
         } finally {
             database.close();
@@ -122,7 +132,7 @@ public final class OfflineRoomMigrationTest {
             assertArrayEquals(tokenCipher, state.tokenCipher);
             assertArrayEquals(snapshotCipher, state.snapshotCipher);
             assertEquals(savedAt, state.savedAt);
-            assertEquals(6, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(8, database.getOpenHelper().getReadableDatabase().getVersion());
             assertNotNull(database.cacheDao().getInitializedAt());
             assertEquals(0, database.cacheDao().getOperations().size());
         } finally {
@@ -170,7 +180,7 @@ public final class OfflineRoomMigrationTest {
             assertEquals(downloadedAt, state.savedAt);
             assertEquals(9, dao.getOperations().get(0).id);
             assertArrayEquals(queueCipher, dao.getOperations().get(0).payloadCipher);
-            assertEquals(6, database.getOpenHelper().getReadableDatabase().getVersion());
+            assertEquals(8, database.getOpenHelper().getReadableDatabase().getVersion());
             assertNull(dao.getLastSyncAttemptAt());
             assertNull(dao.getLastSuccessfulSyncAt());
             assertNull(dao.getLastSyncStatus());
@@ -182,13 +192,13 @@ public final class OfflineRoomMigrationTest {
             dao.recordSyncFailed("2026-11-04T10:21:00Z");
             assertEquals("failed", dao.getLastSyncStatus());
             assertNull(dao.getLastSuccessfulSyncAt());
-            dao.saveSyncResult(new byte[]{6, 8, 10}, "2026-11-04T10:22:00Z",
-                Collections.emptyList(), Collections.emptyList());
+            dao.saveSyncResult(new byte[]{6, 8, 10}, "2026-11-04T10:22:00Z", null,
+                Collections.emptyList(), Collections.emptyList(), null);
             assertEquals("completed_with_pending", dao.getLastSyncStatus());
             assertNull(dao.getLastSuccessfulSyncAt());
             dao.deleteOperation(9);
-            dao.saveSyncResult(new byte[]{7, 9, 11}, "2026-11-04T10:23:00Z",
-                Collections.emptyList(), Collections.emptyList());
+            dao.saveSyncResult(new byte[]{7, 9, 11}, "2026-11-04T10:23:00Z", null,
+                Collections.emptyList(), Collections.emptyList(), null);
             assertEquals("completed", dao.getLastSyncStatus());
             assertEquals("2026-11-04T10:23:00Z", dao.getLastSuccessfulSyncAt());
             dao.recordSyncStarted("2026-11-04T10:24:00Z");

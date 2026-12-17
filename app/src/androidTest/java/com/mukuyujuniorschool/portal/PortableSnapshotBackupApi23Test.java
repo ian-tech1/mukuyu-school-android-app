@@ -22,10 +22,12 @@ public final class PortableSnapshotBackupApi23Test extends TestCase {
             .put("learnerTermNotes", new JSONArray());
         char[] passphrase = "Android 6 backup test phrase".toCharArray();
         String savedAt = "2026-11-04T10:15:00Z";
+        String actorHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         try {
-            byte[] bytes = PortableSnapshotBackup.create(snapshot.toString(), savedAt, passphrase);
+            byte[] bytes = PortableSnapshotBackup.create(snapshot.toString(), savedAt, actorHash, passphrase);
             PortableSnapshotBackup.RestoredSnapshot restored = PortableSnapshotBackup.restore(bytes, passphrase);
             assertEquals(savedAt, restored.savedAt);
+            assertEquals(actorHash, restored.actorHash);
             assertEquals(snapshot.toString(), new JSONObject(restored.snapshotJson).toString());
         } finally {
             java.util.Arrays.fill(passphrase, '\0');

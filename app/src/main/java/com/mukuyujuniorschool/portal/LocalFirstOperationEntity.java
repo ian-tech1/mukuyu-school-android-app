@@ -35,6 +35,7 @@ public final class LocalFirstOperationEntity {
     @NonNull @ColumnInfo(name = "status") public String status;
     @ColumnInfo(name = "attempts") public int attempts;
     @Nullable @ColumnInfo(name = "next_attempt_at") public String nextAttemptAt;
+    @Nullable @ColumnInfo(name = "claimed_at") public String claimedAt;
     @NonNull @ColumnInfo(name = "created_at") public String createdAt;
     @NonNull @ColumnInfo(name = "updated_at") public String updatedAt;
     @Nullable @ColumnInfo(name = "last_error") public String lastError;
@@ -44,7 +45,7 @@ public final class LocalFirstOperationEntity {
                                      @NonNull String entityId, @NonNull String kind,
                                      @NonNull byte[] payloadCipher, @Nullable Long baseRevision,
                                      @Nullable String baseHash, @NonNull String status,
-                                     int attempts, @Nullable String nextAttemptAt,
+                                     int attempts, @Nullable String nextAttemptAt, @Nullable String claimedAt,
                                      @NonNull String createdAt, @NonNull String updatedAt,
                                      @Nullable String lastError) {
         this.operationId = operationId;
@@ -59,6 +60,7 @@ public final class LocalFirstOperationEntity {
         this.status = status;
         this.attempts = attempts;
         this.nextAttemptAt = nextAttemptAt;
+        this.claimedAt = claimedAt;
         this.createdAt = createdAt;
         this.updatedAt = updatedAt;
         this.lastError = lastError;
