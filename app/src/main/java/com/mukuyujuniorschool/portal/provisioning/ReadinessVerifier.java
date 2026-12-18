@@ -1,0 +1,255 @@
+package com.mukuyujuniorschool.portal.provisioning;
+
+import android.database.Cursor;
+import androidx.sqlite.db.SupportSQLiteDatabase;
+import com.mukuyujuniorschool.portal.structured.AccountProfileEntity;
+import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.OfflineAuthEntity;
+import com.mukuyujuniorschool.portal.structured.PermissionSnapshotEntity;
+import com.mukuyujuniorschool.portal.structured.SyncStateEntity;
+import com.mukuyujuniorschool.portal.sync.RowApplier;
+import com.mukuyujuniorschool.portal.sync.SyncEntityRegistry;
+import com.mukuyujuniorschool.portal.sync.SyncManifestStore;
+import com.mukuyujuniorschool.portal.sync.SyncStatus;
+import com.mukuyujuniorschool.portal.sync.SyncTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * OFFLINE MODE READY verification (design section 1.3): a verified
+ * local state, never a success toast. READY is reported only when
+ * account/device binding, permission snapshot, bootstrap manifest
+ * agreement, database integrity, scope counts, reference data, outbox
+ * readability, offline verifier enrolment, authorisation window,
+ * durable cursor and last server-confirmed sync all pass. Every
+ * failure is a distinct honest state; nothing is deleted on failure.
+ * Works with no network (the "test offline readiness" re-check).
+ */
+public final class ReadinessVerifier {
+    public enum ReadyState {
+        NOT_ENROLLED, BOOTSTRAP_INCOMPLETE, READY, READY_WITH_PENDING,
+        READY_WITH_CONFLICTS, AUTHORISATION_EXPIRED, ACCOUNT_CHANGED,
+        DEVICE_REVOKED, DATABASE_ERROR, KEY_UNAVAILABLE, STORAGE_LOW,
+        PROTOCOL_TOO_OLD, PARTIAL_SCOPE, CLOCK_UNTRUSTED
+    }
+
+    public static final class ReadyReport {
+        public ReadyState state = ReadyState.NOT_ENROLLED;
+        public final List<String> failedChecks = new ArrayList<String>();
+        public String accountId;
+        public String role;
+        public String lastSuccessfulSyncAt;
+        public String grantValidUntil;
+        public int pending;
+        public int failed;
+        public int conflicts;
+        public int blocked;
+        public int expectedRows;
+        public int localRows;
+
+        public boolean isReady() {
+            return state == ReadyState.READY
+                    || state == ReadyState.READY_WITH_PENDING
+                    || state == ReadyState.READY_WITH_CONFLICTS;
+        }
+
+        /** The exact banner text, shown only for verified ready states. */
+        public String banner() {
+            return isReady() ? "OFFLINE MODE READY" : "Offline mode not ready";
+        }
+    }
+
+    /** Inputs gathered from durable state; decision logic is pure. */
+    static final class Inputs {
+        boolean enrolled;
+        boolean deviceRevoked;
+        boolean accountMatches;
+        boolean permissionSnapshotPresent;
+        boolean bootstrapComplete;
+        boolean manifestPresent;
+        boolean manifestComplete;
+        boolean countsAgree;
+        boolean unmappedScopeRows;
+        boolean referenceDataPresent;
+        boolean integrityOk;
+        boolean foreignKeysOk;
+        boolean verifierEnrolled;
+        boolean keyAvailable;
+        boolean grantInFuture;
+        boolean cursorDurable;
+        boolean lastSyncPresent;
+        boolean storageOk = true;
+        boolean protocolOk = true;
+        boolean clockTrusted = true;
+        int pending;
+        int conflicts;
+        int blocked;
+    }
+
+    static ReadyState decide(Inputs in, List<String> failedChecks) {
+        if (!in.enrolled) { failedChecks.add("not_enrolled"); return ReadyState.NOT_ENROLLED; }
+        if (in.deviceRevoked) { failedChecks.add("device_revoked"); return ReadyState.DEVICE_REVOKED; }
+        if (!in.accountMatches) { failedChecks.add("account_changed"); return ReadyState.ACCOUNT_CHANGED; }
+        if (!in.integrityOk || !in.foreignKeysOk) {
+            failedChecks.add("database_integrity");
+            return ReadyState.DATABASE_ERROR;
+        }
+        if (!in.keyAvailable) { failedChecks.add("key_unavailable"); return ReadyState.KEY_UNAVAILABLE; }
+        if (!in.protocolOk) { failedChecks.add("protocol_too_old"); return ReadyState.PROTOCOL_TOO_OLD; }
+        if (!in.storageOk) { failedChecks.add("storage_low"); return ReadyState.STORAGE_LOW; }
+        if (!in.clockTrusted) { failedChecks.add("clock_untrusted"); return ReadyState.CLOCK_UNTRUSTED; }
+        if (!in.bootstrapComplete || !in.manifestPresent || !in.manifestComplete
+                || !in.cursorDurable || !in.lastSyncPresent) {
+            failedChecks.add("bootstrap_incomplete");
+            return ReadyState.BOOTSTRAP_INCOMPLETE;
+        }
+        if (!in.countsAgree || in.unmappedScopeRows || !in.referenceDataPresent
+                || !in.permissionSnapshotPresent) {
+            failedChecks.add("partial_scope");
+            return ReadyState.PARTIAL_SCOPE;
+        }
+        if (!in.verifierEnrolled) {
+            failedChecks.add("offline_verifier_not_enrolled");
+            return ReadyState.BOOTSTRAP_INCOMPLETE;
+        }
+        if (!in.grantInFuture) {
+            failedChecks.add("authorisation_expired");
+            return ReadyState.AUTHORISATION_EXPIRED;
+        }
+        if (in.conflicts > 0 || in.blocked > 0) return ReadyState.READY_WITH_CONFLICTS;
+        if (in.pending > 0) return ReadyState.READY_WITH_PENDING;
+        return ReadyState.READY;
+    }
+
+    private final MukuyuNativeDatabase db;
+    private final SyncManifestStore manifestStore;
+    private final long minFreeBytes;
+
+    public ReadinessVerifier(MukuyuNativeDatabase db, SyncManifestStore manifestStore) {
+        this(db, manifestStore, 20L * 1024 * 1024);
+    }
+
+    ReadinessVerifier(MukuyuNativeDatabase db, SyncManifestStore manifestStore,
+                      long minFreeBytes) {
+        this.db = db;
+        this.manifestStore = manifestStore;
+        this.minFreeBytes = minFreeBytes;
+    }
+
+    /**
+     * @param expectedAccountId account the UI believes is signed in
+     * @param freeBytes available storage, or -1 when unknown (treated ok)
+     * @param nowMs current time for grant-expiry evaluation
+     */
+    public ReadyReport verify(String expectedAccountId, long freeBytes, long nowMs) {
+        ReadyReport report = new ReadyReport();
+        Inputs in = new Inputs();
+        try {
+            DeviceEnrolmentEntity enrolment = expectedAccountId == null ? null
+                    : db.syncDao().deviceEnrolment(expectedAccountId);
+            in.enrolled = enrolment != null && enrolment.deviceId != null;
+            in.deviceRevoked = enrolment != null && enrolment.revokedAt != null;
+            in.accountMatches = enrolment != null
+                    && expectedAccountId != null
+                    && expectedAccountId.equals(enrolment.accountId);
+            report.accountId = expectedAccountId;
+            if (enrolment != null) report.grantValidUntil = enrolment.grantValidUntil;
+
+            AccountProfileEntity profile = expectedAccountId == null ? null
+                    : db.accountDao().accountProfile(expectedAccountId);
+            if (profile != null) report.role = profile.role;
+            PermissionSnapshotEntity snapshot = expectedAccountId == null ? null
+                    : db.accountDao().permissionSnapshot(expectedAccountId);
+            in.permissionSnapshotPresent = snapshot != null;
+
+            SyncStateEntity state = expectedAccountId == null ? null
+                    : db.syncDao().syncState(expectedAccountId);
+            in.bootstrapComplete = state != null && state.bootstrapComplete;
+            in.cursorDurable = state != null && state.epoch != null;
+            in.lastSyncPresent = state != null && state.lastSuccessfulSyncAt != null;
+            if (state != null) report.lastSuccessfulSyncAt = state.lastSuccessfulSyncAt;
+
+            SyncManifestStore.Manifest manifest = expectedAccountId == null ? null
+                    : manifestStore.load(expectedAccountId);
+            in.manifestPresent = manifest != null;
+            in.manifestComplete = manifest != null && manifest.completedAt != null;
+            if (manifest != null) {
+                report.expectedRows = manifest.totalExpected();
+                RowApplier applier = new RowApplier(db, expectedAccountId, "");
+                in.countsAgree = true;
+                in.referenceDataPresent = true;
+                for (Map.Entry<String, Integer> entry : manifest.counts.entrySet()) {
+                    SyncEntityRegistry.EntityDef def =
+                            SyncEntityRegistry.get(entry.getKey());
+                    if (def == null) continue;
+                    if (!def.isMapped()) {
+                        if (entry.getValue() > 0) in.unmappedScopeRows = true;
+                        continue;
+                    }
+                    int local = applier.localCount(entry.getKey());
+                    report.localRows += Math.max(0, local);
+                    if (local != entry.getValue()) in.countsAgree = false;
+                    if (isReferenceEntity(entry.getKey())
+                            && entry.getValue() > 0 && local == 0) {
+                        in.referenceDataPresent = false;
+                    }
+                }
+            }
+
+            SupportSQLiteDatabase sql = db.getOpenHelper().getWritableDatabase();
+            in.integrityOk = pragmaOk(sql, "PRAGMA integrity_check", "ok");
+            in.foreignKeysOk = pragmaEmpty(sql, "PRAGMA foreign_key_check");
+
+            OfflineAuthEntity auth = expectedAccountId == null ? null
+                    : db.syncDao().offlineAuth(expectedAccountId);
+            in.verifierEnrolled = auth != null && auth.wrappedKey != null;
+            // Key availability is proven by the verifier record existing;
+            // actual unwrap is exercised at unlock (A4), never here.
+            in.keyAvailable = auth == null || auth.wrappedKey != null;
+
+            long grantUntil = SyncTime.parseIso(report.grantValidUntil);
+            in.grantInFuture = grantUntil > nowMs;
+            in.storageOk = freeBytes < 0 || freeBytes >= minFreeBytes;
+
+            SyncStatus status = SyncStatus.read(db, expectedAccountId, true, in.enrolled);
+            report.pending = status.pending;
+            report.failed = status.failed;
+            report.conflicts = status.conflicts;
+            report.blocked = status.blocked;
+            in.pending = status.outstanding();
+            in.conflicts = status.conflicts;
+            in.blocked = status.blocked;
+        } catch (RuntimeException e) {
+            report.state = ReadyState.DATABASE_ERROR;
+            report.failedChecks.add("database_error");
+            return report;
+        }
+        report.state = decide(in, report.failedChecks);
+        return report;
+    }
+
+    private static boolean isReferenceEntity(String entity) {
+        return "grades".equals(entity) || "terms".equals(entity)
+                || "academic_years".equals(entity) || "subjects".equals(entity);
+    }
+
+    private static boolean pragmaOk(SupportSQLiteDatabase sql, String pragma, String expected) {
+        Cursor cursor = sql.query(pragma, new Object[0]);
+        try {
+            return cursor.moveToFirst() && expected.equalsIgnoreCase(cursor.getString(0));
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private static boolean pragmaEmpty(SupportSQLiteDatabase sql, String pragma) {
+        Cursor cursor = sql.query(pragma, new Object[0]);
+        try {
+            return !cursor.moveToFirst();
+        } finally {
+            cursor.close();
+        }
+    }
+}
