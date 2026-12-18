@@ -43,6 +43,7 @@ public class SplashActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(getResources().getColor(R.color.school_navy));
         getWindow().setNavigationBarColor(getResources().getColor(R.color.school_navy));
+        NativeSessionStore.removeLegacyPlaintextWorkspace(this);
         setContentView(R.layout.activity_splash);
         View root = findViewById(R.id.splash_content);
         ImageView logo = findViewById(R.id.splash_logo);

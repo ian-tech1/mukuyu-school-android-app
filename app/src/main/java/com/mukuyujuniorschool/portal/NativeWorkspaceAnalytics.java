@@ -195,6 +195,80 @@ public final class NativeWorkspaceAnalytics {
         return out;
     }
 
+    /**
+     * Learner record lines for the Learners tab, from the cached snapshot learners
+     * (id, roll, fullName, gender, gradeId, streamId, status, admissionNumber,
+     * cohortYear). This is deliberately not a mark list: no scores are shown.
+     * The snapshot contract carries no guardian fields and the learner publicCode
+     * is a report-access credential, so neither is rendered here. Family scope
+     * (parent/student) is applied by effectiveLearners, exactly as for summaries,
+     * so this read path never widens who can see which learners.
+     */
+    public List<String> learnerRecordLines(String yearId, String gradeId, String streamId, String query) {
+        List<JSONObject> learners = effectiveLearners(yearId == null ? "" : yearId);
+        Map<String, String> gradeNames = nameMap("grades");
+        Map<String, String> streamNames = nameMap("streams");
+        String needle = query == null ? "" : query.trim().toLowerCase(java.util.Locale.US);
+        List<JSONObject> matched = new ArrayList<>();
+        for (JSONObject learner : learners) {
+            String grade = learner.optString("gradeId");
+            String stream = learner.optString("streamId");
+            if (gradeId != null && !gradeId.isEmpty() && !gradeId.equals(grade)) continue;
+            if (streamId != null && !streamId.isEmpty() && !streamId.equals(stream)) continue;
+            if (!needle.isEmpty() && !learnerSearchText(learner, gradeNames, streamNames).contains(needle)) continue;
+            matched.add(learner);
+        }
+        Collections.sort(matched, new Comparator<JSONObject>() {
+            @Override public int compare(JSONObject a, JSONObject b) {
+                int byRoll = Integer.compare(a.optInt("roll"), b.optInt("roll"));
+                if (byRoll != 0) return byRoll;
+                return a.optString("fullName").compareToIgnoreCase(b.optString("fullName"));
+            }
+        });
+        List<String> out = new ArrayList<>();
+        for (JSONObject learner : matched) out.add(learnerRecordLine(learner, gradeNames, streamNames));
+        if (out.isEmpty()) {
+            if (learners.isEmpty()) out.add("No learner records are present in the cached offline snapshot. Reconnect and refresh the workspace to download them.");
+            else out.add("No cached learner records match the selected grade, stream, or search.");
+        }
+        return out;
+    }
+
+    private String learnerRecordLine(JSONObject learner, Map<String, String> gradeNames, Map<String, String> streamNames) {
+        StringBuilder line = new StringBuilder();
+        int roll = learner.optInt("roll");
+        if (roll > 0) line.append(roll).append(". ");
+        String name = learner.optString("fullName").trim();
+        line.append(name.isEmpty() ? "Unnamed learner" : name);
+        String admission = learner.isNull("admissionNumber") ? "" : learner.optString("admissionNumber").trim();
+        line.append(" · Admission: ").append(admission.isEmpty() || "null".equals(admission) ? "not in cached record" : admission);
+        String gradeName = gradeNames.get(learner.optString("gradeId"));
+        String streamName = streamNames.get(learner.optString("streamId"));
+        if (gradeName != null && !gradeName.isEmpty()) line.append(" · ").append(gradeName);
+        if (streamName != null && !streamName.isEmpty()) line.append(" / ").append(streamName);
+        String gender = learner.optString("gender").trim();
+        if (!gender.isEmpty()) line.append(" · ").append(gender);
+        String status = learner.optString("status").trim();
+        if (!status.isEmpty()) line.append(" · ").append(status);
+        String cohort = learner.optString("cohortYear").trim();
+        if (!cohort.isEmpty()) line.append(" · Cohort ").append(cohort);
+        return line.toString();
+    }
+
+    private String learnerSearchText(JSONObject learner, Map<String, String> gradeNames, Map<String, String> streamNames) {
+        String admission = learner.isNull("admissionNumber") ? "" : learner.optString("admissionNumber");
+        return (learner.optString("fullName") + " " + admission + " " + learner.optInt("roll") + " "
+            + gradeNames.get(learner.optString("gradeId")) + " " + streamNames.get(learner.optString("streamId")) + " "
+            + learner.optString("gender") + " " + learner.optString("status") + " " + learner.optString("cohortYear"))
+            .toLowerCase(java.util.Locale.US);
+    }
+
+    private Map<String, String> nameMap(String key) {
+        Map<String, String> names = new HashMap<>();
+        for (JSONObject row : rows(key)) names.put(row.optString("id"), row.optString("name"));
+        return names;
+    }
+
     private List<JSONObject> effectiveLearners(String yearId) {
         List<JSONObject> base=rows("learners");
         List<JSONObject> out=new ArrayList<>();

@@ -170,24 +170,42 @@ public final class AuthorizedWorkspaceCacheTest {
         store.forgetAll();
         try {
             store.saveAuthorizedWorkspace("staff-129", payload("staff-129").toString());
-            String workspaceSavedAt = store.getAuthorizedWorkspaceSavedAt();
-            String feedback = "[{\"id\":\"fb-1\",\"learnerName\":\"Test Learner\",\"message\":\"Test only\"}]";
-            store.saveAuthorizedModule("staff-129", "parent_feedback", feedback,
-                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            String[] moduleKeys = {"newsletters_inbox", "newsletters_sent", "communications_inbox",
+                "communications_sent", "communications_options", "communications_drafts",
+                "school_services_latest", "school_services_sensitive", "school_services_private",
+                "school_services_drafts", "parent_feedback", "parent_feedback_status_queue",
+                "parent_feedback_reply_drafts"};
+            for (String key : moduleKeys) {
+                String moduleData = "parent_feedback".equals(key)
+                    ? "[{\"id\":\"fb-1\",\"learnerName\":\"Test Learner\",\"message\":\"Test only\"}]"
+                    : "{\"testFixture\":true,\"module\":\"" + key + "\"}";
+                store.saveAuthorizedModule("staff-129", key, moduleData,
+                    OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            }
+            String feedbackSavedAt = new JSONObject(store.getAuthorizedModule(
+                "staff-129", "parent_feedback", 7L * 24L * 60L * 60L * 1000L)).getString("savedAt");
+            String workspaceSavedAtBeforeResave = store.getAuthorizedWorkspaceSavedAt();
+            assertNotNull(workspaceSavedAtBeforeResave);
+
+            // A newer same-actor login/workspace handoff must not erase the
+            // separate service GET caches, and must keep each module entry's
+            // original savedAt so age limits still apply from first caching.
+            // The workspace row timestamp itself advances to the re-save.
+            store.saveAuthorizedWorkspace("staff-129", payload("staff-129").toString());
+            String workspaceSavedAtAfterResave = store.getAuthorizedWorkspaceSavedAt();
+            assertNotNull(workspaceSavedAtAfterResave);
+            assertTrue(workspaceSavedAtAfterResave.compareTo(workspaceSavedAtBeforeResave) >= 0);
 
             OfflineCacheStore reopened = new OfflineCacheStore(context);
             JSONObject cached = new JSONObject(reopened.getAuthorizedModule("staff-129", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
             assertEquals("Test Learner", cached.getJSONArray("data").getJSONObject(0).getString("learnerName"));
-            assertEquals(workspaceSavedAt, reopened.getAuthorizedWorkspaceSavedAt());
+            assertEquals(feedbackSavedAt, cached.getString("savedAt"));
             assertEquals(null, reopened.getAuthorizedModule("staff-130", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
             assertEquals(null, reopened.getAuthorizedModule("staff-129", "unknown_module", 7L * 24L * 60L * 60L * 1000L));
-
-            reopened.saveAuthorizedModule("staff-129", "communications_inbox", "[]",
-                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
-            reopened.saveAuthorizedModule("staff-129", "communications_sent", "[]",
-                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
-            assertNotNull(reopened.getAuthorizedModule("staff-129", "communications_inbox", 7L * 24L * 60L * 60L * 1000L));
-            assertNotNull(reopened.getAuthorizedModule("staff-129", "communications_sent", 7L * 24L * 60L * 60L * 1000L));
+            for (String key : moduleKeys) {
+                assertNotNull("Expected durable module snapshot for " + key,
+                    reopened.getAuthorizedModule("staff-129", key, 7L * 24L * 60L * 60L * 1000L));
+            }
 
             try {
                 reopened.saveAuthorizedModule("staff-129", "unknown_module", "{}",
@@ -195,6 +213,16 @@ public final class AuthorizedWorkspaceCacheTest {
                 fail("Unapproved module keys must not enter the local cache.");
             } catch (JSONException expected) {
                 // The allowlist rejects unknown module names before writing.
+            }
+
+            // A different actor must not inherit the previous actor's module
+            // caches when their workspace replaces it.
+            reopened.saveAuthorizedWorkspace("staff-130", payload("staff-130").toString());
+            for (String key : moduleKeys) {
+                assertEquals("Different actor must not inherit module cache " + key, null,
+                    reopened.getAuthorizedModule("staff-130", key, 7L * 24L * 60L * 60L * 1000L));
+                assertEquals(null,
+                    reopened.getAuthorizedModule("staff-129", key, 7L * 24L * 60L * 60L * 1000L));
             }
         } finally {
             store.forgetAll();
