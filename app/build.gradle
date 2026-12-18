@@ -24,8 +24,17 @@ android {
         versionName = configuredVersionName
         javaCompileOptions {
             annotationProcessorOptions {
+                // Exported Room schemas are committed under app/schemas/ for every
+                // database version; a version bump must commit its generated <version>.json.
                 arguments += ["room.schemaLocation": "$projectDir/schemas".toString()]
             }
+        }
+    }
+
+    sourceSets {
+        androidTest {
+            // MigrationTestHelper reads exported schemas from test assets.
+            assets.srcDirs += ["$projectDir/schemas".toString()]
         }
     }
 
@@ -52,4 +61,5 @@ dependencies {
     testImplementation 'org.json:json:20240303'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.room:room-testing:2.7.2'
 }

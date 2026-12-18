@@ -23,7 +23,7 @@ public interface OfflineCacheDao {
         AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
         boolean sameActor = current != null && current.actorHash != null
             && current.actorHash.equals(workspace.actorHash);
-        if (countOperations() > 0 && !sameActor) return false;
+        if (hasQueuedOperations() && !sameActor) return false;
         saveAuthorizedWorkspace(workspace);
         return true;
     }
@@ -63,7 +63,7 @@ public interface OfflineCacheDao {
         AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
         boolean sameActor = current != null && current.actorHash != null
             && current.actorHash.equals(actorHash);
-        if (countOperations() > 0 && !sameActor) return false;
+        if (hasQueuedOperations() && !sameActor) return false;
         saveTokenCipher(cipher, actorHash);
         return true;
     }
@@ -102,11 +102,11 @@ public interface OfflineCacheDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     long insertLocalFirstOperation(LocalFirstOperationEntity operation);
 
-    @Query("SELECT * FROM local_first_operations WHERE "
+    @Query("SELECT * FROM local_first_operations WHERE actor_id = :actorId AND ("
         + "((status = 'pending' OR status = 'failed') AND (next_attempt_at IS NULL OR next_attempt_at <= :now)) "
-        + "OR (status = 'in_flight' AND claimed_at IS NOT NULL AND claimed_at <= :leaseExpiry) "
+        + "OR (status = 'in_flight' AND claimed_at IS NOT NULL AND claimed_at <= :leaseExpiry)) "
         + "ORDER BY created_at LIMIT :limit")
-    List<LocalFirstOperationEntity> getDueLocalFirstOperations(String now, String leaseExpiry, int limit);
+    List<LocalFirstOperationEntity> getDueLocalFirstOperations(String actorId, String now, String leaseExpiry, int limit);
 
     @Query("SELECT * FROM local_first_operations WHERE operation_id = :operationId LIMIT 1")
     LocalFirstOperationEntity getLocalFirstOperation(String operationId);
@@ -128,6 +128,53 @@ public interface OfflineCacheDao {
 
     @Query("SELECT COUNT(*) FROM local_first_operations WHERE status = :status")
     int countLocalFirstOperations(String status);
+
+    /** Gen-2 work that has not been acknowledged must block an account switch. */
+    @Query("SELECT COUNT(*) FROM local_first_operations WHERE status != 'acknowledged'")
+    int countNonAcknowledgedLocalFirstOperations();
+
+    /**
+     * True while either queue generation holds work that an account switch
+     * could orphan or expose to the wrong actor: every Gen-1 row, plus every
+     * Gen-2 row that is not yet acknowledged.
+     */
+    default boolean hasQueuedOperations() {
+        return countOperations() > 0 || countNonAcknowledgedLocalFirstOperations() > 0;
+    }
+
+    @Query("DELETE FROM local_first_operations")
+    void clearLocalFirstOperations();
+
+    /**
+     * Count rows holding ciphertext under the offline cache key, across the
+     * token/snapshot state, the authorized workspace, and both queues.
+     * Used to fail closed instead of silently re-keying over existing data.
+     */
+    @Query("SELECT (SELECT COUNT(*) FROM offline_state "
+        + "WHERE token_cipher IS NOT NULL OR snapshot_cipher IS NOT NULL) "
+        + "+ (SELECT COUNT(*) FROM authorized_workspace_cache "
+        + "WHERE payload_cipher IS NOT NULL AND length(payload_cipher) > 0) "
+        + "+ (SELECT COUNT(*) FROM offline_pending_operations) "
+        + "+ (SELECT COUNT(*) FROM local_first_operations)")
+    int countEncryptedRows();
+
+    default boolean hasEncryptedData() {
+        return countEncryptedRows() > 0;
+    }
+
+    /**
+     * Wipe primitive: clear both queue generations, token/snapshot state and
+     * the authorized workspace in one Room transaction, so a failure cannot
+     * leave Gen-2 rows behind as undecryptable orphans after the key is
+     * deleted. The caller deletes the Keystore key only after this commits.
+     */
+    @Transaction
+    default void clearSensitiveOfflineData() {
+        clearOperations();
+        clearLocalFirstOperations();
+        clearState();
+        clearAuthorizedWorkspace();
+    }
 
     @Transaction
     default void saveOfflineMark(byte[] snapshotCipher, String savedAt, String actorHash,
