@@ -155,11 +155,11 @@ public final class ShellSelectionView extends LinearLayout {
                         new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                             @Override public void onResult(
                                     List<ShellDataGateway.Option> value) {
-                                learners = value;
+                                learners = orEmpty(value);
                                 bindLearners();
-                                status.setText(value.isEmpty()
+                                status.setText(learners.isEmpty()
                                         ? "No learner on this device matches that search."
-                                        : value.size() + " learner(s) found.");
+                                        : learners.size() + " learner(s) found.");
                             }
                             @Override public void onError(String message) {
                                 status.setText(message);
@@ -270,11 +270,11 @@ public final class ShellSelectionView extends LinearLayout {
         status.setText("Loading classes from this device…");
         gateway.loadStructure(new ShellDataGateway.Callback<ShellDataGateway.Structure>() {
             @Override public void onResult(ShellDataGateway.Structure value) {
-                grades = value.grades;
-                subjects = value.subjects;
-                exams = value.exams;
-                years = value.years;
-                terms = value.terms;
+                grades = orEmpty(value.grades);
+                subjects = orEmpty(value.subjects);
+                exams = orEmpty(value.exams);
+                years = orEmpty(value.years);
+                terms = orEmpty(value.terms);
                 if (selection.yearId == null) {
                     applyDefault(years, value.defaultYearId, new Picker() {
                         @Override public List<ShellDataGateway.Option> options() { return years; }
@@ -304,6 +304,18 @@ public final class ShellSelectionView extends LinearLayout {
                 }
                 if (selection.gradeId == null && !grades.isEmpty()) {
                     selection.setGrade(grades.get(0).id, grades.get(0).label);
+                }
+                // Subject has no Structure default id, so default it
+                // explicitly to the first subject (mirroring grade and
+                // stream above). Relying on the Spinner's posted
+                // onItemSelected callback to pick it made
+                // completeForMarks() timing-dependent: the callback is
+                // posted to the message queue and only fires after
+                // layout, so the marks sheet could stay incomplete
+                // (and ShellWiringInstrumentedTest flaky) until then.
+                if (selection.subjectId == null && !subjects.isEmpty()) {
+                    selection.subjectId = subjects.get(0).id;
+                    selection.subjectLabel = subjects.get(0).label;
                 }
                 binding = true;
                 setAdapter(gradeSpinner, grades, selection.gradeId);
@@ -343,7 +355,7 @@ public final class ShellSelectionView extends LinearLayout {
         gateway.loadStreams(selection.gradeId,
                 new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                     @Override public void onResult(List<ShellDataGateway.Option> value) {
-                        streams = value;
+                        streams = orEmpty(value);
                         if (selection.streamId == null && !streams.isEmpty()) {
                             selection.setStream(streams.get(0).id, streams.get(0).label);
                         }
@@ -364,7 +376,7 @@ public final class ShellSelectionView extends LinearLayout {
         gateway.loadLearners(selection.gradeId, selection.streamId,
                 new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                     @Override public void onResult(List<ShellDataGateway.Option> value) {
-                        learners = value;
+                        learners = orEmpty(value);
                         bindLearners();
                     }
                     @Override public void onError(String message) {
@@ -402,11 +414,17 @@ public final class ShellSelectionView extends LinearLayout {
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinner.setAdapter(adapter);
         for (int i = 0; i < options.size(); i++) {
-            if (options.get(i).id.equals(selectedId)) {
+            if (selectedId != null && selectedId.equals(options.get(i).id)) {
                 spinner.setSelection(i);
                 return;
             }
         }
+    }
+
+    private static List<ShellDataGateway.Option> orEmpty(
+            List<ShellDataGateway.Option> options) {
+        return options == null
+                ? new ArrayList<ShellDataGateway.Option>() : options;
     }
 
     private void notifyChanged() {

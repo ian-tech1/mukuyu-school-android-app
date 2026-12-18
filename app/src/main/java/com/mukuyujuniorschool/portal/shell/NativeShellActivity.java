@@ -544,7 +544,10 @@ public final class NativeShellActivity extends Activity {
                                                 : Integer.toString(result.position),
                                         result.fullName,
                                         formatScore(result.total),
-                                        formatScore(result.average),
+                                        // average is null for a learner with
+                                        // no recorded marks; never unbox it.
+                                        result.average == null ? "—"
+                                                : formatScore(result.average),
                                         result.grade == null ? "" : result.grade});
                             }
                             meritTable.setData(new String[]{"Position", "Learner",
