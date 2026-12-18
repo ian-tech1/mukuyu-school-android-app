@@ -1,0 +1,491 @@
+package com.mukuyujuniorschool.portal.sync;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Client for the native sync API (design section 2.2; server S3 auth in
+ * mukuyujs PR #102, S5 bootstrap/pull in PR #103). Endpoints:
+ * capabilities, auth/login|refresh|logout, me, sync/bootstrap|pull|
+ * checkpoint, and sync/push against the frozen contract shape. Push is
+ * NOT built server-side yet (S7): this client only sends push when the
+ * engine's flag + server capabilities both allow it, and a 404/503 or
+ * any non-acknowledgement leaves operations queued. It never invents a
+ * server result.
+ *
+ * Success bodies carry serverTime + requestId; errors are
+ * {error:{code,message,retryable,details},requestId,serverTime}.
+ */
+public final class NativeSyncClient {
+    public static final String BASE = "/api/native/v1";
+
+    private final SyncTransport transport;
+
+    public NativeSyncClient(SyncTransport transport) {
+        this.transport = transport;
+    }
+
+    /** Typed API failure; code is the stable server error code. */
+    public static final class ApiException extends Exception {
+        public final String code;
+        public final int httpStatus;
+        public final boolean retryable;
+        public final long retryAfterSeconds;
+        public final String requestId;
+        public final String serverTime;
+        public final JSONObject details;
+
+        ApiException(String code, String message, int httpStatus, boolean retryable,
+                     long retryAfterSeconds, String requestId, String serverTime,
+                     JSONObject details) {
+            super(message);
+            this.code = code;
+            this.httpStatus = httpStatus;
+            this.retryable = retryable;
+            this.retryAfterSeconds = retryAfterSeconds;
+            this.requestId = requestId;
+            this.serverTime = serverTime;
+            this.details = details;
+        }
+
+        public boolean isAuthFailure() {
+            return "DEVICE_TOKEN_INVALID".equals(code) || "INVALID_CREDENTIALS".equals(code);
+        }
+
+        public boolean needsRebootstrap() {
+            return "REBOOTSTRAP_REQUIRED".equals(code) || "EPOCH_CHANGED".equals(code)
+                    || "RESCOPE_REQUIRED".equals(code);
+        }
+
+        public boolean isUpgradeRequired() { return "UPGRADE_REQUIRED".equals(code); }
+    }
+
+    public static final class Capabilities {
+        public int protocolCurrent;
+        public int protocolMinSupported;
+        public int registryVersion;
+        public int minAppVersionCode;
+        public final Map<String, Boolean> enrolment = new LinkedHashMap<String, Boolean>();
+        public boolean featureNativeAuth;
+        public boolean featureBootstrap;
+        public boolean featurePull;
+        public boolean featurePush;
+        public String serverTime;
+        public String requestId;
+
+        public boolean enrolmentOpenFor(String role) {
+            Boolean open = enrolment.get(role);
+            return open != null && open;
+        }
+    }
+
+    public static final class LoginResult {
+        public String deviceId;
+        /** Shown once by the server; caller must wrap it immediately. */
+        public String deviceToken;
+        public String tokenExpiresAt;
+        public JSONObject actor;
+        public JSONObject capabilities;
+        public String dataScopeVersion;
+        public String capabilityVersion;
+        public JSONObject offlineGrant;
+        public long epoch;
+        public long highWaterSeq;
+        public String serverTime;
+        public String requestId;
+    }
+
+    public static final class BootstrapRow {
+        public String entity;
+        public String key;
+        public long version;
+        public String hash;
+        public JSONObject data;
+    }
+
+    public static final class BootstrapPage {
+        public long epoch;
+        public long snapshotSeq;
+        public String dataScopeVersion;
+        public int registryVersion;
+        public final List<BootstrapRow> rows = new ArrayList<BootstrapRow>();
+        public String nextCursor;
+        public boolean complete;
+        public final Map<String, Integer> counts = new LinkedHashMap<String, Integer>();
+        public String manifestHash;
+        public String pageHash;
+        public String serverTime;
+        public String requestId;
+    }
+
+    public static final class PullChange {
+        public long seq;
+        public String entity;
+        public String key;
+        public String op; // upsert | delete
+        public Long version;
+        public String hash;
+        public JSONObject data;
+        public String actorId;
+        public String changedAt;
+    }
+
+    public static final class PullPage {
+        public long epoch;
+        public final List<PullChange> changes = new ArrayList<PullChange>();
+        public long nextSeq;
+        public long highWaterSeq;
+        public boolean hasMore;
+        public final List<String> directives = new ArrayList<String>();
+        public String dataScopeVersion;
+        public String capabilityVersion;
+        public String pageHash;
+        public String serverTime;
+        public String requestId;
+    }
+
+    public static final class PushOperation {
+        public String operationId;
+        public String entity;
+        public String kind;
+        public String key;
+        public Long baseVersion;
+        public String baseHash;
+        public JSONObject data;
+        public final List<String> dependsOn = new ArrayList<String>();
+        public String clientCreatedAt;
+    }
+
+    public static final class PushResult {
+        public String operationId;
+        /** applied|duplicate|conflict|rejected|deferred */
+        public String status;
+        public String entity;
+        public String key;
+        public Long version;
+        public String hash;
+        public Long seq;
+        public String code;
+        public String message;
+        public Long serverVersion;
+        public String serverHash;
+        public JSONObject serverData;
+        public String serverChangedBy;
+    }
+
+    public Capabilities capabilities() throws IOException, ApiException {
+        JSONObject body = request("GET", BASE + "/capabilities", null, null);
+        Capabilities out = new Capabilities();
+        JSONObject protocol = body.optJSONObject("protocol");
+        if (protocol != null) {
+            out.protocolCurrent = protocol.optInt("current", 0);
+            out.protocolMinSupported = protocol.optInt("minSupported", 0);
+        }
+        out.registryVersion = body.optInt("registryVersion", 0);
+        out.minAppVersionCode = body.optInt("minAppVersionCode", 0);
+        JSONObject enrolment = body.optJSONObject("enrolment");
+        if (enrolment != null) {
+            java.util.Iterator<String> keys = enrolment.keys();
+            while (keys.hasNext()) {
+                String role = keys.next();
+                out.enrolment.put(role, enrolment.optBoolean(role, false));
+            }
+        }
+        JSONObject features = body.optJSONObject("features");
+        if (features != null) {
+            out.featureNativeAuth = features.optBoolean("nativeAuth", false);
+            out.featureBootstrap = features.optBoolean("bootstrap", false);
+            out.featurePull = features.optBoolean("pull", false);
+            out.featurePush = features.optBoolean("push", false);
+        }
+        out.serverTime = optString(body, "serverTime");
+        out.requestId = optString(body, "requestId");
+        return out;
+    }
+
+    public LoginResult login(String email, String password, String installationId,
+                             String deviceName, int appVersionCode, int osApiLevel)
+            throws IOException, ApiException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("protocolVersion", SyncEntityRegistry.PROTOCOL_VERSION);
+            payload.put("email", email);
+            payload.put("password", password);
+            payload.put("installationId", installationId);
+            payload.put("deviceName", deviceName == null ? "" : deviceName);
+            payload.put("appVersionCode", appVersionCode);
+            payload.put("platform", "android");
+            payload.put("osApiLevel", osApiLevel);
+        } catch (JSONException e) {
+            throw new IOException("Could not build login request.", e);
+        }
+        JSONObject body = request("POST", BASE + "/auth/login", null, payload);
+        return parseLogin(body);
+    }
+
+    public LoginResult refresh(String deviceToken) throws IOException, ApiException {
+        JSONObject body = request("POST", BASE + "/auth/refresh", deviceToken, new JSONObject());
+        return parseLogin(body);
+    }
+
+    public void logout(String deviceToken) throws IOException, ApiException {
+        request("POST", BASE + "/auth/logout", deviceToken, new JSONObject());
+    }
+
+    public JSONObject me(String deviceToken) throws IOException, ApiException {
+        return request("GET", BASE + "/me", deviceToken, null);
+    }
+
+    public BootstrapPage bootstrap(String deviceToken, String cursor, int pageSize,
+                                   String dataScopeVersion)
+            throws IOException, ApiException {
+        JSONObject payload = new JSONObject();
+        try {
+            if (cursor != null) payload.put("cursor", cursor);
+            if (pageSize > 0) payload.put("pageSize", pageSize);
+            if (dataScopeVersion != null) payload.put("dataScopeVersion", dataScopeVersion);
+        } catch (JSONException e) {
+            throw new IOException("Could not build bootstrap request.", e);
+        }
+        JSONObject body = request("POST", BASE + "/sync/bootstrap", deviceToken, payload);
+        BootstrapPage page = new BootstrapPage();
+        page.epoch = body.optLong("epoch", 0);
+        page.snapshotSeq = body.optLong("snapshotSeq", 0);
+        page.dataScopeVersion = optString(body, "dataScopeVersion");
+        page.registryVersion = body.optInt("registryVersion", 0);
+        page.nextCursor = optString(body, "nextCursor");
+        page.complete = body.optBoolean("complete", false);
+        page.manifestHash = optString(body, "manifestHash");
+        page.pageHash = optString(body, "pageHash");
+        page.serverTime = optString(body, "serverTime");
+        page.requestId = optString(body, "requestId");
+        JSONObject counts = body.optJSONObject("counts");
+        if (counts != null) {
+            java.util.Iterator<String> keys = counts.keys();
+            while (keys.hasNext()) {
+                String entity = keys.next();
+                page.counts.put(entity, counts.optInt(entity, 0));
+            }
+        }
+        JSONArray rows = body.optJSONArray("rows");
+        if (rows != null) {
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject raw = rows.optJSONObject(i);
+                if (raw == null) continue;
+                BootstrapRow row = new BootstrapRow();
+                row.entity = optString(raw, "entity");
+                row.key = optString(raw, "key");
+                row.version = raw.optLong("version", 0);
+                row.hash = optString(raw, "hash");
+                row.data = raw.optJSONObject("data");
+                page.rows.add(row);
+            }
+        }
+        return page;
+    }
+
+    public PullPage pull(String deviceToken, long sinceSeq, Long epoch,
+                         String dataScopeVersion, int limit)
+            throws IOException, ApiException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("sinceSeq", sinceSeq);
+            if (epoch != null) payload.put("epoch", epoch.longValue());
+            if (dataScopeVersion != null) payload.put("dataScopeVersion", dataScopeVersion);
+            if (limit > 0) payload.put("limit", limit);
+        } catch (JSONException e) {
+            throw new IOException("Could not build pull request.", e);
+        }
+        JSONObject body = request("POST", BASE + "/sync/pull", deviceToken, payload);
+        PullPage page = new PullPage();
+        page.epoch = body.optLong("epoch", 0);
+        page.nextSeq = body.optLong("nextSeq", sinceSeq);
+        page.highWaterSeq = body.optLong("highWaterSeq", 0);
+        page.hasMore = body.optBoolean("hasMore", false);
+        page.dataScopeVersion = optString(body, "dataScopeVersion");
+        page.capabilityVersion = optString(body, "capabilityVersion");
+        page.pageHash = optString(body, "pageHash");
+        page.serverTime = optString(body, "serverTime");
+        page.requestId = optString(body, "requestId");
+        JSONArray directives = body.optJSONArray("directives");
+        if (directives != null) {
+            for (int i = 0; i < directives.length(); i++) {
+                String directive = directives.optString(i, null);
+                if (directive != null) page.directives.add(directive);
+            }
+        }
+        JSONArray changes = body.optJSONArray("changes");
+        if (changes != null) {
+            for (int i = 0; i < changes.length(); i++) {
+                JSONObject raw = changes.optJSONObject(i);
+                if (raw == null) continue;
+                PullChange change = new PullChange();
+                change.seq = raw.optLong("seq", 0);
+                change.entity = optString(raw, "entity");
+                change.key = optString(raw, "key");
+                change.op = optString(raw, "op");
+                change.version = raw.isNull("version") ? null : raw.optLong("version", 0);
+                change.hash = optString(raw, "hash");
+                change.data = raw.optJSONObject("data");
+                change.actorId = optString(raw, "actorId");
+                change.changedAt = optString(raw, "changedAt");
+                page.changes.add(change);
+            }
+        }
+        return page;
+    }
+
+    public JSONObject checkpoint(String deviceToken, long epoch, long appliedSeq,
+                                 boolean bootstrapComplete)
+            throws IOException, ApiException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("epoch", epoch);
+            payload.put("appliedSeq", appliedSeq);
+            payload.put("bootstrapComplete", bootstrapComplete);
+        } catch (JSONException e) {
+            throw new IOException("Could not build checkpoint request.", e);
+        }
+        return request("POST", BASE + "/sync/checkpoint", deviceToken, payload);
+    }
+
+    /**
+     * Push a batch against the frozen S7 contract shape. Until S7 ships
+     * the server will not acknowledge these; callers must treat any
+     * failure as "still queued", never as applied.
+     */
+    public List<PushResult> push(String deviceToken, long epoch, String dataScopeVersion,
+                                 List<PushOperation> operations)
+            throws IOException, ApiException {
+        JSONObject payload = buildPushPayload(epoch, dataScopeVersion, operations);
+        JSONObject body = request("POST", BASE + "/sync/push", deviceToken, payload);
+        return parsePushResults(body);
+    }
+
+    static JSONObject buildPushPayload(long epoch, String dataScopeVersion,
+                                       List<PushOperation> operations) throws IOException {
+        try {
+            JSONObject payload = new JSONObject();
+            payload.put("epoch", epoch);
+            if (dataScopeVersion != null) payload.put("dataScopeVersion", dataScopeVersion);
+            JSONArray ops = new JSONArray();
+            for (PushOperation op : operations) {
+                JSONObject raw = new JSONObject();
+                raw.put("operationId", op.operationId);
+                raw.put("entity", op.entity);
+                raw.put("kind", op.kind);
+                raw.put("key", op.key);
+                raw.put("baseVersion",
+                        op.baseVersion == null ? JSONObject.NULL : op.baseVersion);
+                raw.put("baseHash", op.baseHash == null ? JSONObject.NULL : op.baseHash);
+                raw.put("data", op.data == null ? JSONObject.NULL : op.data);
+                JSONArray dependsOn = new JSONArray();
+                for (String dependency : op.dependsOn) dependsOn.put(dependency);
+                raw.put("dependsOn", dependsOn);
+                raw.put("clientCreatedAt", op.clientCreatedAt);
+                ops.put(raw);
+            }
+            payload.put("operations", ops);
+            return payload;
+        } catch (JSONException e) {
+            throw new IOException("Could not build push request.", e);
+        }
+    }
+
+    static List<PushResult> parsePushResults(JSONObject body) {
+        List<PushResult> results = new ArrayList<PushResult>();
+        JSONArray rawResults = body.optJSONArray("results");
+        if (rawResults == null) return results;
+        for (int i = 0; i < rawResults.length(); i++) {
+            JSONObject raw = rawResults.optJSONObject(i);
+            if (raw == null) continue;
+            PushResult result = new PushResult();
+            result.operationId = optString(raw, "operationId");
+            result.status = optString(raw, "status");
+            result.entity = optString(raw, "entity");
+            result.key = optString(raw, "key");
+            result.version = raw.isNull("version") ? null : raw.optLong("version", 0);
+            result.hash = optString(raw, "hash");
+            result.seq = raw.isNull("seq") ? null : raw.optLong("seq", 0);
+            result.code = optString(raw, "code");
+            result.message = optString(raw, "message");
+            result.serverVersion =
+                    raw.isNull("serverVersion") ? null : raw.optLong("serverVersion", 0);
+            result.serverHash = optString(raw, "serverHash");
+            result.serverData = raw.optJSONObject("serverData");
+            result.serverChangedBy = optString(raw, "serverChangedBy");
+            results.add(result);
+        }
+        return results;
+    }
+
+    private LoginResult parseLogin(JSONObject body) {
+        LoginResult out = new LoginResult();
+        out.deviceId = optString(body, "deviceId");
+        out.deviceToken = optString(body, "deviceToken");
+        out.tokenExpiresAt = optString(body, "tokenExpiresAt");
+        out.actor = body.optJSONObject("actor");
+        out.capabilities = body.optJSONObject("capabilities");
+        out.dataScopeVersion = optString(body, "dataScopeVersion");
+        out.capabilityVersion = optString(body, "capabilityVersion");
+        out.offlineGrant = body.optJSONObject("offlineGrant");
+        JSONObject sync = body.optJSONObject("sync");
+        if (sync != null) {
+            out.epoch = sync.optLong("epoch", 0);
+            out.highWaterSeq = sync.optLong("highWaterSeq", 0);
+        }
+        out.serverTime = optString(body, "serverTime");
+        out.requestId = optString(body, "requestId");
+        return out;
+    }
+
+    private JSONObject request(String method, String path, String token, JSONObject payload)
+            throws IOException, ApiException {
+        SyncTransport.Response response =
+                transport.execute(method, path, token, payload == null ? null : payload.toString());
+        JSONObject body;
+        try {
+            body = response.body.isEmpty() ? new JSONObject() : new JSONObject(response.body);
+        } catch (JSONException e) {
+            throw new ApiException("INTERNAL",
+                    "The school system returned an unreadable response. Please try again.",
+                    response.status, true, 0, null, null, null);
+        }
+        if (response.status >= 200 && response.status < 300) return body;
+        JSONObject error = body.optJSONObject("error");
+        String code = error == null ? "INTERNAL" : optString(error, "code");
+        if (code == null) code = response.status == 404 ? "NOT_FOUND" : "INTERNAL";
+        String message = error == null ? null : optString(error, "message");
+        if (message == null) {
+            message = response.status == 404
+                    ? "This sync feature is not available on the school system yet."
+                    : "Something went wrong. Please try again.";
+        }
+        boolean retryable = error != null && error.optBoolean("retryable", false);
+        if (response.status >= 500) retryable = true;
+        long retryAfter = 0;
+        String retryHeader = response.header("Retry-After");
+        if (retryHeader != null) {
+            try {
+                retryAfter = Long.parseLong(retryHeader.trim());
+            } catch (NumberFormatException ignored) {
+                retryAfter = 0;
+            }
+        }
+        throw new ApiException(code, message, response.status, retryable, retryAfter,
+                optString(body, "requestId"), optString(body, "serverTime"),
+                error == null ? null : error.optJSONObject("details"));
+    }
+
+    static String optString(JSONObject object, String key) {
+        if (object == null || object.isNull(key)) return null;
+        String value = object.optString(key, null);
+        return value == null || value.isEmpty() ? null : value;
+    }
+}
