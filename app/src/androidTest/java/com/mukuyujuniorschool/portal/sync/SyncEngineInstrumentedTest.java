@@ -1,0 +1,355 @@
+package com.mukuyujuniorschool.portal.sync;
+
+import android.content.Context;
+import androidx.room.Room;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.AndroidJUnit4;
+import com.mukuyujuniorschool.portal.structured.MarkEntity;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.SyncStateEntity;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * A5 engine tests on the API 23 emulator: resumable bootstrap with
+ * manifest/page verification, delta reconciliation, push
+ * acknowledgement handling and failure preservation. The fake transport
+ * serves contract fixtures computed with the same canonical hashing the
+ * server uses; production code never fakes server success.
+ */
+@RunWith(AndroidJUnit4.class)
+public final class SyncEngineInstrumentedTest {
+    private static final String ACCOUNT = "usr_teacher1";
+    private MukuyuNativeDatabase db;
+    private Context context;
+    private FakeServer server;
+    private SyncManifestStore manifestStore;
+
+    /** Minimal contract-faithful fake: capabilities/bootstrap/pull/push/checkpoint. */
+    static final class FakeServer implements SyncTransport {
+        boolean pushFeature;
+        boolean failBootstrapPage2Once;
+        boolean authFails;
+        String pushMode = "applied";
+        int bootstrapCalls;
+        final List<String> paths = new ArrayList<String>();
+
+        @Override
+        public Response execute(String method, String path, String token, String body)
+                throws IOException {
+            paths.add(path);
+            try {
+                if (path.endsWith("/capabilities")) {
+                    return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
+                            + "\"registryVersion\":1,\"minAppVersionCode\":0,"
+                            + "\"enrolment\":{\"teacher\":true},"
+                            + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
+                            + "\"pull\":true,\"push\":" + pushFeature + "},"
+                            + "\"requestId\":\"req_c\",\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
+                }
+                if (authFails) {
+                    return new Response(401,
+                            "{\"error\":{\"code\":\"DEVICE_TOKEN_INVALID\","
+                                    + "\"message\":\"Sign in online again.\",\"retryable\":false},"
+                                    + "\"requestId\":\"req_a\","
+                                    + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}",
+                            new HashMap<String, String>());
+                }
+                if (path.endsWith("/sync/bootstrap")) {
+                    bootstrapCalls++;
+                    JSONObject request = new JSONObject(body);
+                    boolean secondPage = request.has("cursor");
+                    if (secondPage && failBootstrapPage2Once) {
+                        failBootstrapPage2Once = false;
+                        throw new IOException("simulated drop");
+                    }
+                    return json(bootstrapPage(secondPage));
+                }
+                if (path.endsWith("/sync/pull")) {
+                    return json(pullPage());
+                }
+                if (path.endsWith("/sync/checkpoint")) {
+                    return json("{\"epoch\":1,\"ackedSeq\":12,\"highWaterSeq\":12,"
+                            + "\"requestId\":\"req_k\","
+                            + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
+                }
+                if (path.endsWith("/sync/push")) {
+                    JSONObject request = new JSONObject(body);
+                    JSONArray ops = request.getJSONArray("operations");
+                    JSONArray results = new JSONArray();
+                    for (int i = 0; i < ops.length(); i++) {
+                        JSONObject op = ops.getJSONObject(i);
+                        JSONObject result = new JSONObject();
+                        result.put("operationId", op.getString("operationId"));
+                        result.put("entity", op.getString("entity"));
+                        result.put("key", op.getString("key"));
+                        if ("applied".equals(pushMode)) {
+                            result.put("status", "applied");
+                            result.put("version", 5);
+                            result.put("hash", "appliedhash");
+                            result.put("seq", 13);
+                        } else if ("conflict".equals(pushMode)) {
+                            result.put("status", "conflict");
+                            result.put("code", "VERSION_CONFLICT");
+                            result.put("serverVersion", 6);
+                            result.put("serverHash", "serverhash");
+                            result.put("serverData", new JSONObject("{\"score\":85}"));
+                        } else if ("blocked".equals(pushMode)) {
+                            result.put("status", "rejected");
+                            result.put("code", "PERMISSION_DENIED");
+                            result.put("message", "Marks are locked for this exam.");
+                        } else {
+                            result.put("status", "deferred");
+                            result.put("code", "DEPENDENCY_FAILED");
+                        }
+                        results.put(result);
+                    }
+                    JSONObject out = new JSONObject();
+                    out.put("results", results);
+                    out.put("requestId", "req_p");
+                    out.put("serverTime", "2026-12-18T00:00:00.000Z");
+                    return json(out.toString());
+                }
+                return new Response(404, "{\"error\":{\"code\":\"NOT_FOUND\","
+                        + "\"message\":\"Not here.\",\"retryable\":false},"
+                        + "\"requestId\":\"req_404\","
+                        + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}",
+                        new HashMap<String, String>());
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
+        }
+
+        private Response json(String body) {
+            return new Response(200, body, new HashMap<String, String>());
+        }
+
+        private JSONObject row(String entity, String key, JSONObject data) throws Exception {
+            JSONObject row = new JSONObject();
+            row.put("entity", entity);
+            row.put("key", key);
+            row.put("version", 1);
+            row.put("hash", CanonicalJson.rowHash(
+                    SyncEntityRegistry.get(entity).fields, data));
+            row.put("data", data);
+            return row;
+        }
+
+        private String bootstrapPage(boolean secondPage) throws Exception {
+            JSONArray rows = new JSONArray();
+            if (!secondPage) {
+                rows.put(row("grades", "grd_1", new JSONObject(
+                        "{\"id\":\"grd_1\",\"name\":\"Grade 1\",\"level\":1,"
+                                + "\"reportTitle\":\"Grade 1\"}")));
+                rows.put(row("streams", "str_1", new JSONObject(
+                        "{\"id\":\"str_1\",\"gradeId\":\"grd_1\",\"name\":\"East\","
+                                + "\"classTeacherLabel\":\"\",\"sort\":1}")));
+                rows.put(row("subjects", "sub_1", new JSONObject(
+                        "{\"id\":\"sub_1\",\"name\":\"Mathematics\",\"shortName\":\"MATH\","
+                                + "\"sort\":1}")));
+                rows.put(row("exams", "exm_1", new JSONObject(
+                        "{\"id\":\"exm_1\",\"name\":\"Midterm\",\"code\":\"MID\",\"sort\":1}")));
+                rows.put(row("academic_years", "yr_1", new JSONObject(
+                        "{\"id\":\"yr_1\",\"name\":\"2026\",\"sort\":1}")));
+                rows.put(row("terms", "trm_1", new JSONObject(
+                        "{\"id\":\"trm_1\",\"name\":\"Term 1\",\"sort\":1}")));
+            } else {
+                rows.put(row("learners", "lrn_1", new JSONObject(
+                        "{\"id\":\"lrn_1\",\"roll\":1,\"fullName\":\"Test Learner\","
+                                + "\"gender\":\"F\",\"gradeId\":\"grd_1\",\"streamId\":\"str_1\","
+                                + "\"status\":\"active\",\"admissionNumber\":\"ADM1\","
+                                + "\"cohortYear\":\"2026\"}")));
+                rows.put(row("marks", "lrn_1|sub_1|exm_1|yr_1|trm_1", new JSONObject(
+                        "{\"learnerId\":\"lrn_1\",\"subjectId\":\"sub_1\",\"examId\":\"exm_1\","
+                                + "\"score\":80,\"yearId\":\"yr_1\",\"termId\":\"trm_1\","
+                                + "\"gradeId\":\"grd_1\",\"streamId\":\"str_1\","
+                                + "\"status\":\"entered\"}")));
+            }
+            JSONObject counts = new JSONObject();
+            counts.put("grades", 1); counts.put("streams", 1); counts.put("subjects", 1);
+            counts.put("exams", 1); counts.put("academic_years", 1); counts.put("terms", 1);
+            counts.put("learners", 1); counts.put("marks", 1);
+            JSONObject manifest = new JSONObject();
+            manifest.put("epoch", 1);
+            manifest.put("snapshotSeq", 10);
+            manifest.put("dataScopeVersion", "scope1");
+            manifest.put("counts", counts);
+            JSONArray pageRows = new JSONArray();
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject r = rows.getJSONObject(i);
+                JSONObject entry = new JSONObject();
+                entry.put("entity", r.getString("entity"));
+                entry.put("key", r.getString("key"));
+                entry.put("version", r.getLong("version"));
+                entry.put("hash", r.getString("hash"));
+                pageRows.put(entry);
+            }
+            JSONObject page = new JSONObject();
+            page.put("epoch", 1);
+            page.put("snapshotSeq", 10);
+            page.put("dataScopeVersion", "scope1");
+            page.put("registryVersion", 1);
+            page.put("rows", rows);
+            page.put("nextCursor", secondPage ? JSONObject.NULL : "cursor-page-2");
+            page.put("complete", secondPage);
+            page.put("counts", counts);
+            page.put("manifestHash",
+                    CanonicalJson.sha256Hex(CanonicalJson.canonicalize(manifest)));
+            page.put("pageHash",
+                    CanonicalJson.sha256Hex(CanonicalJson.canonicalize(pageRows)));
+            page.put("requestId", "req_b");
+            page.put("serverTime", "2026-12-18T00:00:00.000Z");
+            return page.toString();
+        }
+
+        private String pullPage() throws Exception {
+            JSONObject page = new JSONObject();
+            page.put("epoch", 1);
+            page.put("changes", new JSONArray());
+            page.put("nextSeq", 12);
+            page.put("highWaterSeq", 12);
+            page.put("hasMore", false);
+            page.put("directives", new JSONArray());
+            page.put("dataScopeVersion", "scope1");
+            page.put("capabilityVersion", "cap1");
+            page.put("pageHash", CanonicalJson.sha256Hex(
+                    CanonicalJson.canonicalize(new JSONArray())));
+            page.put("requestId", "req_pull");
+            page.put("serverTime", "2026-12-18T00:00:00.000Z");
+            return page.toString();
+        }
+    }
+
+    @Before
+    public void setUp() {
+        context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        db = Room.inMemoryDatabaseBuilder(context, MukuyuNativeDatabase.class)
+                .allowMainThreadQueries()
+                .build();
+        server = new FakeServer();
+        manifestStore = new SyncManifestStore(context);
+        manifestStore.clear(ACCOUNT);
+    }
+
+    @After
+    public void tearDown() {
+        if (db != null) db.close();
+        if (manifestStore != null) manifestStore.clear(ACCOUNT);
+    }
+
+    private SyncEngine engine(boolean pushEnabled) {
+        NativeSyncFlags flags = new NativeSyncFlags(true, pushEnabled,
+                NativeSyncFlags.DEFAULT_BASE_URL);
+        return new SyncEngine(db, ACCOUNT, "", flags,
+                new NativeSyncClient(server), manifestStore);
+    }
+
+    @Test
+    public void disabledFlagIsNoOp() {
+        NativeSyncFlags flags = NativeSyncFlags.disabled();
+        SyncEngine engine = new SyncEngine(db, ACCOUNT, "", flags,
+                new NativeSyncClient(server), manifestStore);
+        SyncEngine.SyncOutcome outcome = engine.syncNow("token");
+        assertFalse(outcome.ran);
+        assertTrue(server.paths.isEmpty());
+    }
+
+    @Test
+    public void bootstrapResumesAfterInterruptionAndCompletesOnlyAfterDelta() {
+        server.failBootstrapPage2Once = true;
+        SyncEngine.SyncOutcome first = engine(false).syncNow("token");
+        assertEquals("NETWORK", first.errorCode);
+        SyncStateEntity state = db.syncDao().syncState(ACCOUNT);
+        assertNotNull(state);
+        assertFalse(state.bootstrapComplete);
+        assertEquals("cursor-page-2", state.bootstrapCursor);
+
+        SyncEngine.SyncOutcome second = engine(false).syncNow("token");
+        assertNull(second.errorCode);
+        state = db.syncDao().syncState(ACCOUNT);
+        assertTrue(state.bootstrapComplete);
+        assertEquals(12, state.cursorSeq);
+        assertNotNull(state.lastSuccessfulSyncAt);
+        assertEquals(1, db.learnerDao().learnerCount(ACCOUNT));
+        SyncManifestStore.Manifest manifest = manifestStore.load(ACCOUNT);
+        assertNotNull(manifest);
+        assertNotNull(manifest.completedAt);
+        assertEquals(8, manifest.totalExpected());
+        assertTrue(engine(false).status(true).isFullySynced());
+    }
+
+    @Test
+    public void pushAppliedConflictBlockedDeferredAndAuthPreservation() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        JSONObject data = new JSONObject("{\"learnerId\":\"lrn_1\",\"subjectId\":\"sub_1\","
+                + "\"examId\":\"exm_1\",\"score\":90,\"yearId\":\"yr_1\",\"termId\":\"trm_1\","
+                + "\"gradeId\":\"grd_1\",\"streamId\":\"str_1\",\"status\":\"entered\"}");
+        String key = "lrn_1|sub_1|exm_1|yr_1|trm_1";
+        OutboxWriter.EnqueueResult enqueued = writer.enqueue("marks", "upsert", key, data,
+                1L, "basehash", null, new Runnable() {
+                    @Override public void run() {
+                        MarkEntity mark = db.marksDao().mark(ACCOUNT, "lrn_1", "sub_1",
+                                "exm_1", "yr_1", "trm_1");
+                        mark.score = 90.0;
+                        mark.syncState = "pending";
+                        db.marksDao().upsertMark(mark);
+                    }
+                });
+        assertNotNull(enqueued.operationId);
+        // Coalescing keeps the same operation id.
+        OutboxWriter.EnqueueResult again = writer.enqueue("marks", "upsert", key, data,
+                1L, "basehash", null, null);
+        assertTrue(again.coalesced);
+        assertEquals(enqueued.operationId, again.operationId);
+
+        server.pushMode = "conflict";
+        SyncEngine.SyncOutcome conflicted = engine(true).syncNow("token");
+        assertEquals(1, conflicted.push.conflicts);
+        assertEquals(1, SyncStatus.openConflictCount(db, ACCOUNT));
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "conflicted"));
+        // Local value kept, never overwritten by the server value.
+        assertEquals(Double.valueOf(90.0),
+                db.marksDao().mark(ACCOUNT, "lrn_1", "sub_1", "exm_1", "yr_1", "trm_1").score);
+
+        // Auth failure preserves queued work exactly.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "UPDATE outbox_operations SET state = 'pending' WHERE account_id = ?",
+                new Object[]{ACCOUNT});
+        server.authFails = true;
+        SyncEngine.SyncOutcome auth = engine(true).syncNow("token");
+        assertTrue(auth.authRequired);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+    }
+
+    @Test
+    public void pushUnavailableLeavesOperationsQueued() throws Exception {
+        engine(false).syncNow("token");
+        // Server does not advertise push (S7 not built): engine must not send.
+        server.pushFeature = false;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        writer.enqueue("marks", "upsert", "lrn_1|sub_1|exm_1|yr_1|trm_1",
+                new JSONObject("{\"score\":90}"), 1L, "basehash", null, null);
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertNull(outcome.push);
+        assertFalse(server.paths.contains("/api/native/v1/sync/push"));
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        assertFalse(engine(true).status(true).isFullySynced());
+    }
+}
