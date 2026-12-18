@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Web brand tokens are the source of truth (design section 6).
+     These sit alongside the legacy school_* colours; existing screens
+     keep their current colours until the native shell flag turns on,
+     retiring the Android cyan/gold drift tab by tab. -->
+<resources>
+    <color name="brand_navy">#0E2A4A</color>
+    <color name="brand_navy_light">#16385F</color>
+    <color name="brand_brass">#9A7430</color>
+    <color name="brand_brass_soft">#F3E6C4</color>
+    <color name="brand_paper">#F4F0E6</color>
+    <color name="brand_card">#FFFCF7</color>
+    <color name="brand_ink">#1C1915</color>
+    <color name="brand_muted">#6B6258</color>
+    <color name="brand_line">#E3DAC8</color>
+    <color name="brand_good">#1E7A46</color>
+    <color name="brand_warn">#9A6A00</color>
+    <color name="brand_bad">#B3261E</color>
+    <color name="brand_info">#175C8A</color>
+    <color name="brand_on_navy">#FFFFFF</color>
+</resources>
