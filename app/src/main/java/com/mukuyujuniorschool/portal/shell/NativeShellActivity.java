@@ -491,6 +491,7 @@ public final class NativeShellActivity extends Activity {
                 new ShellSelectionView.Listener() {
                     @Override public void onSelectionChanged(ShellSelection changed) {
                         persistSelection();
+                        if (!"marks".equals(selectedRouteKey)) return;
                         loadMarksSheet(token, status, sheet);
                     }
                 },
@@ -603,6 +604,8 @@ public final class NativeShellActivity extends Activity {
                 new ShellSelectionView.Listener() {
                     @Override public void onSelectionChanged(ShellSelection changed) {
                         persistSelection();
+                        if (!ShellRoutes.ATTENDANCE.equals(selectedRouteKey)
+                                && !"services".equals(selectedRouteKey)) return;
                         loadRegister(status, register);
                     }
                 },
@@ -687,6 +690,7 @@ public final class NativeShellActivity extends Activity {
                 new ShellSelectionView.Listener() {
                     @Override public void onSelectionChanged(ShellSelection changed) {
                         persistSelection();
+                        if (!"learners".equals(selectedRouteKey)) return;
                         loadRoster(status, roster);
                     }
                 },

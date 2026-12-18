@@ -244,6 +244,10 @@ public final class ShellWiringInstrumentedTest {
             assertEquals(route, activity.selectedRouteKey());
         }
         activity.finish();
+        // Drain posted spinner callbacks before tearDown clears prefs and
+        // the test gateway, so no stale callback writes selection prefs
+        // or touches the gateway after this test ends.
+        instrumentation.waitForIdleSync();
     }
 
     @Test
@@ -259,6 +263,7 @@ public final class ShellWiringInstrumentedTest {
         // Attendance route opens only to show the staff-only message.
         assertEquals(ShellRoutes.ATTENDANCE, activity.selectedRouteKey());
         activity.finish();
+        instrumentation.waitForIdleSync();
     }
 
     @Test

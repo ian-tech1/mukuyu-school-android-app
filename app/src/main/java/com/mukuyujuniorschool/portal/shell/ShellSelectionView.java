@@ -208,6 +208,7 @@ public final class ShellSelectionView extends LinearLayout {
                 selection.subjectId = option.id;
                 selection.subjectLabel = option.label;
             }
+            @Override public String currentId() { return selection.subjectId; }
         });
         bindSimple(examSpinner, new Picker() {
             @Override public List<ShellDataGateway.Option> options() { return exams; }
@@ -215,6 +216,7 @@ public final class ShellSelectionView extends LinearLayout {
                 selection.examId = option.id;
                 selection.examLabel = option.label;
             }
+            @Override public String currentId() { return selection.examId; }
         });
         bindSimple(yearSpinner, new Picker() {
             @Override public List<ShellDataGateway.Option> options() { return years; }
@@ -222,6 +224,7 @@ public final class ShellSelectionView extends LinearLayout {
                 selection.yearId = option.id;
                 selection.yearLabel = option.label;
             }
+            @Override public String currentId() { return selection.yearId; }
         });
         bindSimple(termSpinner, new Picker() {
             @Override public List<ShellDataGateway.Option> options() { return terms; }
@@ -229,6 +232,7 @@ public final class ShellSelectionView extends LinearLayout {
                 selection.termId = option.id;
                 selection.termLabel = option.label;
             }
+            @Override public String currentId() { return selection.termId; }
         });
         if (learnerSpinner != null) {
             learnerSpinner.setOnItemSelectedListener(
@@ -251,6 +255,7 @@ public final class ShellSelectionView extends LinearLayout {
     private interface Picker {
         List<ShellDataGateway.Option> options();
         void pick(ShellDataGateway.Option option);
+        String currentId();
     }
 
     private void bindSimple(final Spinner spinner, final Picker picker) {
@@ -259,7 +264,9 @@ public final class ShellSelectionView extends LinearLayout {
             @Override public void onItemSelected(AdapterView<?> parent, View view,
                                                  int position, long id) {
                 if (binding || position >= picker.options().size()) return;
-                picker.pick(picker.options().get(position));
+                ShellDataGateway.Option option = picker.options().get(position);
+                if (option.id.equals(picker.currentId())) return;
+                picker.pick(option);
                 notifyChanged();
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { }
@@ -282,6 +289,9 @@ public final class ShellSelectionView extends LinearLayout {
                             selection.yearId = option.id;
                             selection.yearLabel = option.label;
                         }
+                        @Override public String currentId() {
+                            return selection.yearId;
+                        }
                     });
                 }
                 if (selection.termId == null) {
@@ -291,6 +301,9 @@ public final class ShellSelectionView extends LinearLayout {
                             selection.termId = option.id;
                             selection.termLabel = option.label;
                         }
+                        @Override public String currentId() {
+                            return selection.termId;
+                        }
                     });
                 }
                 if (selection.examId == null) {
@@ -299,6 +312,9 @@ public final class ShellSelectionView extends LinearLayout {
                         @Override public void pick(ShellDataGateway.Option option) {
                             selection.examId = option.id;
                             selection.examLabel = option.label;
+                        }
+                        @Override public String currentId() {
+                            return selection.examId;
                         }
                     });
                 }
@@ -387,6 +403,7 @@ public final class ShellSelectionView extends LinearLayout {
 
     private void bindLearners() {
         if (learnerSpinner == null) return;
+        String previousLearnerId = selection.learnerId;
         boolean stillPresent = false;
         for (ShellDataGateway.Option option : learners) {
             if (option.id.equals(selection.learnerId)) stillPresent = true;
@@ -402,7 +419,13 @@ public final class ShellSelectionView extends LinearLayout {
         binding = true;
         setAdapter(learnerSpinner, learners, selection.learnerId);
         binding = false;
-        notifyChanged();
+        // Posted spinner callbacks are equality-guarded in wire(); do not
+        // re-notify here when the learner pick did not change either.
+        if (previousLearnerId == null
+                ? selection.learnerId != null
+                : !previousLearnerId.equals(selection.learnerId)) {
+            notifyChanged();
+        }
     }
 
     private void setAdapter(Spinner spinner, List<ShellDataGateway.Option> options,

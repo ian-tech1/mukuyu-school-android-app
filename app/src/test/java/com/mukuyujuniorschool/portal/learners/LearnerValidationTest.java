@@ -107,7 +107,9 @@ public final class LearnerValidationTest {
     public void provisionalClientIdsUseReservedNamespace() {
         String learnerId = LearnerValidation.newClientId("lrn");
         assertTrue(LearnerValidation.isClientId("lrn", learnerId));
-        assertEquals(38, learnerId.length());
+        // "lrn" + "_c" + 32 hex chars = 37. (Was 38: deterministic
+        // testDebugUnitTest failure, the first CI stage.)
+        assertEquals(37, learnerId.length());
         String contactId = LearnerValidation.newClientId("gct");
         assertTrue(LearnerValidation.isClientId("gct", contactId));
         assertTrue(!LearnerValidation.isClientId("lrn", "lrn_0123456789abcdef01"));
