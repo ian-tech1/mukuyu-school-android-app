@@ -57,6 +57,18 @@ public final class OfflineCacheStore {
         "parent_feedback", "parent_feedback_status_queue", "parent_feedback_reply_drafts"));
     public static final String OP_PENDING = "pending";
     public static final String OP_CONFLICT = "conflict";
+
+    /**
+     * The Keystore key is missing while encrypted rows remain. Encryption
+     * fails closed with this error instead of silently creating a
+     * replacement key that would orphan the existing ciphertext and queues.
+     * The ciphertext format, envelope and key alias are unchanged.
+     */
+    public static final class KeyUnavailableException extends GeneralSecurityException {
+        public KeyUnavailableException(String message) {
+            super(message);
+        }
+    }
     private static volatile OfflineRoomDatabase databaseInstance;
 
     public static final class PendingOperation {
@@ -94,6 +106,14 @@ public final class OfflineCacheStore {
         if (entityId == null || entityId.trim().isEmpty()) throw new JSONException("entityId is required");
         if (kind == null || kind.trim().isEmpty()) throw new JSONException("kind is required");
         if (payload == null) throw new JSONException("payload is required");
+        // Queued work is bound to the currently authorized actor: a row must
+        // never be created for an account that is not the bound workspace
+        // actor, so it cannot later be synced or seen under another account.
+        String boundActorHash = currentAuthorizedActorHash();
+        if (boundActorHash == null || !boundActorHash.equals(hashActorId(actorId))) {
+            throw new GeneralSecurityException(
+                "Offline changes can only be queued for the currently signed-in account.");
+        }
         String operationId = UUID.randomUUID().toString();
         String timestamp = currentTimestamp();
         LocalFirstOperationEntity row = new LocalFirstOperationEntity(
@@ -329,8 +349,8 @@ public final class OfflineCacheStore {
             JSONObject workspace = AuthorizedWorkspaceValidator.validate(actorId, rawWorkspace);
             String actorHash = hashActorId(actorId);
             AuthorizedWorkspaceEntity current = dao.getAuthorizedWorkspace();
-            if (current != null && !actorHash.equals(current.actorHash) && dao.countOperations() > 0) {
-                throw new GeneralSecurityException("The signed-in account changed while paired edits are pending. The existing workspace and queued edits were preserved.");
+            if (current != null && !actorHash.equals(current.actorHash) && dao.hasQueuedOperations()) {
+                throw new GeneralSecurityException("The signed-in account changed while offline edits are pending. The existing workspace and queued edits were preserved.");
             }
             String timestamp = currentTimestamp();
             byte[] encrypted = encrypt(workspace.toString());
@@ -609,10 +629,12 @@ public final class OfflineCacheStore {
         String leaseExpiry = timestampMinutesAgo(10);
         JSONArray changes = new JSONArray();
         Set<String> claimedKeys = new HashSet<>();
-        for (LocalFirstOperationEntity operation : dao.getDueLocalFirstOperations(now, leaseExpiry, limit)) {
+        // The DAO query is actor-filtered, so another account's queued rows
+        // are never claimed, seen or synced here. The mismatch check below is
+        // defence in depth only: it leaves the row untouched for its owner
+        // instead of poisoning it as blocked.
+        for (LocalFirstOperationEntity operation : dao.getDueLocalFirstOperations(actorId, now, leaseExpiry, limit)) {
             if (!actorId.equals(operation.actorId)) {
-                dao.updateLocalFirstOperation(operation.operationId, "blocked", operation.attempts,
-                    null, null, now, "actor_mismatch");
                 continue;
             }
             try {
@@ -852,9 +874,13 @@ public final class OfflineCacheStore {
     public synchronized void forgetAll() throws GeneralSecurityException {
         synchronized (AUTHORIZED_WORKSPACE_LOCK) {
             authorizedWorkspaceGeneration++;
-            dao.clearOperations();
-            dao.clearState();
-            dao.clearAuthorizedWorkspace();
+            // One transaction clears Gen-1 and Gen-2 queues, token/snapshot
+            // state and the authorized workspace; the Keystore key below is
+            // deleted only after that commit, so no undecryptable Gen-2
+            // orphans survive a wipe. The legacy plaintext workspace
+            // preference is purged as part of the same explicit clear.
+            dao.clearSensitiveOfflineData();
+            NativeSessionStore.removeLegacyPlaintextWorkspace(appContext);
             synchronized (KEY_LOCK) {
                 try {
                     KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
@@ -889,7 +915,7 @@ public final class OfflineCacheStore {
         return format.format(new Date());
     }
 
-    private static byte[] encrypt(String value) throws GeneralSecurityException {
+    private byte[] encrypt(String value) throws GeneralSecurityException {
         // Xiaomi/Redmi and some other OEM Keystore providers can reject the first
         // few encrypt attempts while the provider is still warming up after process
         // start or screen unlock. Retry only transient provider failures; never
@@ -908,6 +934,10 @@ public final class OfflineCacheStore {
                 System.arraycopy(iv, 0, combined, 2, iv.length);
                 System.arraycopy(ciphertext, 0, combined, 2 + iv.length, ciphertext.length);
                 return combined;
+            } catch (KeyUnavailableException failure) {
+                // Fail closed immediately: never retry into a replacement key
+                // while encrypted rows remain.
+                throw failure;
             } catch (GeneralSecurityException failure) {
                 lastFailure = failure;
                 if (!isTransientKeystoreFailure(failure) || attempt + 1 >= ENCRYPT_RETRY_ATTEMPTS) {
@@ -957,10 +987,24 @@ public final class OfflineCacheStore {
         return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
     }
 
-    private static SecretKey getOrCreateKey() throws GeneralSecurityException {
+    private SecretKey getOrCreateKey() throws GeneralSecurityException {
         synchronized (KEY_LOCK) {
             SecretKey existing = getExistingKeyWithRetry();
             if (existing != null) return existing;
+            // Fail closed on the encrypt path, mirroring decrypt: if the key
+            // is missing but encrypted rows remain (workspace, token,
+            // snapshot or either queue), creating a fresh key would silently
+            // orphan all of that ciphertext. Preserve the data and surface
+            // the error; only an explicit clear (forgetAll, which removes
+            // the rows before deleting the key) or a genuinely fresh install
+            // with no encrypted rows may create the first key.
+            if (dao.hasEncryptedData()) {
+                throw new KeyUnavailableException(
+                    "The offline encryption key is missing while encrypted local data remains; "
+                        + "no replacement key was created and the existing data was preserved. "
+                        + "Signing in again cannot recover those local records; clear local data "
+                        + "explicitly or seek administrator help before re-enrolling.");
+            }
             GeneralSecurityException lastFailure = null;
             for (int attempt = 0; attempt < ENCRYPT_RETRY_ATTEMPTS; attempt++) {
                 try {
