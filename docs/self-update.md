@@ -26,3 +26,5 @@ Manual fallback: download `Mukuyu-Junior-School.apk` from the latest
 `android-v*` release of `ian-tech1/mukuyu-school-android-app` on GitHub and
 open it on the device to install over the existing app (same signing
 certificate; app data is kept).
+
+CI re-run note: previous run failed in an early setup step (1m54s, before unit tests could complete); no code change in this commit beyond this note.
