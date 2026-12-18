@@ -1,0 +1,431 @@
+package com.mukuyujuniorschool.portal.shell;
+
+import android.app.DatePickerDialog;
+import android.content.Context;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.Spinner;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * Class/subject/exam/year/term/date/learner pickers backed by the
+ * structured DAOs through {@link ShellDataGateway}. Options load
+ * asynchronously; streams reload when the grade changes and learners
+ * when the stream changes, so a stale cross-class pick can never be
+ * saved. 48dp targets, labelled spinners for TalkBack, works in
+ * portrait on the Redmi 14C (one picker per row, no clipped columns).
+ */
+public final class ShellSelectionView extends LinearLayout {
+    public enum Field { GRADE, STREAM, SUBJECT, EXAM, YEAR, TERM, DATE, LEARNER }
+
+    public interface Listener {
+        void onSelectionChanged(ShellSelection selection);
+    }
+
+    private final ShellDataGateway gateway;
+    private final ShellSelection selection;
+    private final Listener listener;
+    private final TextView status;
+    private Spinner gradeSpinner;
+    private Spinner streamSpinner;
+    private Spinner subjectSpinner;
+    private Spinner examSpinner;
+    private Spinner yearSpinner;
+    private Spinner termSpinner;
+    private Spinner learnerSpinner;
+    private Button dateButton;
+    private List<ShellDataGateway.Option> grades = new ArrayList<ShellDataGateway.Option>();
+    private List<ShellDataGateway.Option> streams = new ArrayList<ShellDataGateway.Option>();
+    private List<ShellDataGateway.Option> subjects = new ArrayList<ShellDataGateway.Option>();
+    private List<ShellDataGateway.Option> exams = new ArrayList<ShellDataGateway.Option>();
+    private List<ShellDataGateway.Option> years = new ArrayList<ShellDataGateway.Option>();
+    private List<ShellDataGateway.Option> terms = new ArrayList<ShellDataGateway.Option>();
+    private List<ShellDataGateway.Option> learners = new ArrayList<ShellDataGateway.Option>();
+    private boolean binding;
+
+    public ShellSelectionView(Context context, ShellDataGateway gateway,
+                              ShellSelection selection, Listener listener,
+                              Field... fields) {
+        super(context);
+        this.gateway = gateway;
+        this.selection = selection;
+        this.listener = listener;
+        setOrientation(VERTICAL);
+        int pad = dp(16);
+        setPadding(pad, pad, pad, 0);
+        status = new TextView(context);
+        status.setTextColor(BrandTokens.MUTED);
+        status.setTextSize(13);
+        addView(status);
+        for (Field field : fields) {
+            switch (field) {
+                case GRADE: gradeSpinner = addSpinner("Class"); break;
+                case STREAM: streamSpinner = addSpinner("Stream"); break;
+                case SUBJECT: subjectSpinner = addSpinner("Subject"); break;
+                case EXAM: examSpinner = addSpinner("Exam"); break;
+                case YEAR: yearSpinner = addSpinner("Year"); break;
+                case TERM: termSpinner = addSpinner("Term"); break;
+                case DATE: addDatePicker(); break;
+                case LEARNER: addLearnerPicker(); break;
+                default: break;
+            }
+        }
+        wire();
+        loadStructure();
+    }
+
+    public ShellSelection selection() { return selection; }
+
+    private Spinner addSpinner(String label) {
+        TextView caption = new TextView(getContext());
+        caption.setText(label);
+        caption.setTextColor(BrandTokens.INK);
+        caption.setTextSize(13);
+        addView(caption);
+        Spinner spinner = new Spinner(getContext());
+        spinner.setMinimumHeight(dp(48));
+        spinner.setContentDescription(label);
+        addView(spinner);
+        return spinner;
+    }
+
+    private void addDatePicker() {
+        TextView caption = new TextView(getContext());
+        caption.setText("Date");
+        caption.setTextColor(BrandTokens.INK);
+        caption.setTextSize(13);
+        addView(caption);
+        dateButton = new Button(getContext());
+        dateButton.setMinHeight(dp(48));
+        dateButton.setContentDescription("Choose attendance date");
+        refreshDateButton();
+        dateButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View view) {
+                int[] ymd = parseDate(selection.date);
+                new DatePickerDialog(getContext(),
+                        new DatePickerDialog.OnDateSetListener() {
+                            @Override public void onDateSet(android.widget.DatePicker picker,
+                                                            int year, int month, int day) {
+                                selection.date = String.format(Locale.US,
+                                        "%04d-%02d-%02d", year, month + 1, day);
+                                refreshDateButton();
+                                notifyChanged();
+                            }
+                        }, ymd[0], ymd[1] - 1, ymd[2]).show();
+            }
+        });
+        addView(dateButton);
+    }
+
+    private void refreshDateButton() {
+        if (dateButton != null) {
+            dateButton.setText(selection.date == null ? "Choose date" : selection.date);
+        }
+    }
+
+    private void addLearnerPicker() {
+        learnerSpinner = addSpinner("Learner");
+        LinearLayout searchRow = new LinearLayout(getContext());
+        searchRow.setOrientation(HORIZONTAL);
+        final EditText query = new EditText(getContext());
+        query.setHint("Search name or admission number");
+        query.setContentDescription("Search learner by name or admission number");
+        query.setMinHeight(dp(48));
+        query.setLayoutParams(new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        searchRow.addView(query);
+        Button search = new Button(getContext());
+        search.setText("Search");
+        search.setMinHeight(dp(48));
+        search.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View view) {
+                String text = query.getText().toString().trim();
+                if (text.isEmpty()) {
+                    loadLearners();
+                    return;
+                }
+                gateway.searchLearners(text,
+                        new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
+                            @Override public void onResult(
+                                    List<ShellDataGateway.Option> value) {
+                                learners = value;
+                                bindLearners();
+                                status.setText(value.isEmpty()
+                                        ? "No learner on this device matches that search."
+                                        : value.size() + " learner(s) found.");
+                            }
+                            @Override public void onError(String message) {
+                                status.setText(message);
+                            }
+                        });
+            }
+        });
+        searchRow.addView(search);
+        addView(searchRow);
+    }
+
+    private void wire() {
+        if (gradeSpinner != null) {
+            gradeSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override public void onItemSelected(AdapterView<?> parent, View view,
+                                                     int position, long id) {
+                    if (binding || position >= grades.size()) return;
+                    ShellDataGateway.Option option = grades.get(position);
+                    if (!option.id.equals(selection.gradeId)) {
+                        selection.setGrade(option.id, option.label);
+                        loadStreams();
+                        notifyChanged();
+                    }
+                }
+                @Override public void onNothingSelected(AdapterView<?> parent) { }
+            });
+        }
+        if (streamSpinner != null) {
+            streamSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+                @Override public void onItemSelected(AdapterView<?> parent, View view,
+                                                     int position, long id) {
+                    if (binding || position >= streams.size()) return;
+                    ShellDataGateway.Option option = streams.get(position);
+                    if (!option.id.equals(selection.streamId)) {
+                        selection.setStream(option.id, option.label);
+                        loadLearners();
+                        notifyChanged();
+                    }
+                }
+                @Override public void onNothingSelected(AdapterView<?> parent) { }
+            });
+        }
+        bindSimple(subjectSpinner, new Picker() {
+            @Override public List<ShellDataGateway.Option> options() { return subjects; }
+            @Override public void pick(ShellDataGateway.Option option) {
+                selection.subjectId = option.id;
+                selection.subjectLabel = option.label;
+            }
+        });
+        bindSimple(examSpinner, new Picker() {
+            @Override public List<ShellDataGateway.Option> options() { return exams; }
+            @Override public void pick(ShellDataGateway.Option option) {
+                selection.examId = option.id;
+                selection.examLabel = option.label;
+            }
+        });
+        bindSimple(yearSpinner, new Picker() {
+            @Override public List<ShellDataGateway.Option> options() { return years; }
+            @Override public void pick(ShellDataGateway.Option option) {
+                selection.yearId = option.id;
+                selection.yearLabel = option.label;
+            }
+        });
+        bindSimple(termSpinner, new Picker() {
+            @Override public List<ShellDataGateway.Option> options() { return terms; }
+            @Override public void pick(ShellDataGateway.Option option) {
+                selection.termId = option.id;
+                selection.termLabel = option.label;
+            }
+        });
+        if (learnerSpinner != null) {
+            learnerSpinner.setOnItemSelectedListener(
+                    new AdapterView.OnItemSelectedListener() {
+                        @Override public void onItemSelected(AdapterView<?> parent, View view,
+                                                             int position, long id) {
+                            if (binding || position >= learners.size()) return;
+                            ShellDataGateway.Option option = learners.get(position);
+                            if (!option.id.equals(selection.learnerId)) {
+                                selection.learnerId = option.id;
+                                selection.learnerLabel = option.label;
+                                notifyChanged();
+                            }
+                        }
+                        @Override public void onNothingSelected(AdapterView<?> parent) { }
+                    });
+        }
+    }
+
+    private interface Picker {
+        List<ShellDataGateway.Option> options();
+        void pick(ShellDataGateway.Option option);
+    }
+
+    private void bindSimple(final Spinner spinner, final Picker picker) {
+        if (spinner == null) return;
+        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view,
+                                                 int position, long id) {
+                if (binding || position >= picker.options().size()) return;
+                picker.pick(picker.options().get(position));
+                notifyChanged();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) { }
+        });
+    }
+
+    private void loadStructure() {
+        status.setText("Loading classes from this device…");
+        gateway.loadStructure(new ShellDataGateway.Callback<ShellDataGateway.Structure>() {
+            @Override public void onResult(ShellDataGateway.Structure value) {
+                grades = value.grades;
+                subjects = value.subjects;
+                exams = value.exams;
+                years = value.years;
+                terms = value.terms;
+                if (selection.yearId == null) {
+                    applyDefault(years, value.defaultYearId, new Picker() {
+                        @Override public List<ShellDataGateway.Option> options() { return years; }
+                        @Override public void pick(ShellDataGateway.Option option) {
+                            selection.yearId = option.id;
+                            selection.yearLabel = option.label;
+                        }
+                    });
+                }
+                if (selection.termId == null) {
+                    applyDefault(terms, value.defaultTermId, new Picker() {
+                        @Override public List<ShellDataGateway.Option> options() { return terms; }
+                        @Override public void pick(ShellDataGateway.Option option) {
+                            selection.termId = option.id;
+                            selection.termLabel = option.label;
+                        }
+                    });
+                }
+                if (selection.examId == null) {
+                    applyDefault(exams, value.defaultExamId, new Picker() {
+                        @Override public List<ShellDataGateway.Option> options() { return exams; }
+                        @Override public void pick(ShellDataGateway.Option option) {
+                            selection.examId = option.id;
+                            selection.examLabel = option.label;
+                        }
+                    });
+                }
+                if (selection.gradeId == null && !grades.isEmpty()) {
+                    selection.setGrade(grades.get(0).id, grades.get(0).label);
+                }
+                binding = true;
+                setAdapter(gradeSpinner, grades, selection.gradeId);
+                setAdapter(subjectSpinner, subjects, selection.subjectId);
+                setAdapter(examSpinner, exams, selection.examId);
+                setAdapter(yearSpinner, years, selection.yearId);
+                setAdapter(termSpinner, terms, selection.termId);
+                binding = false;
+                status.setText(grades.isEmpty()
+                        ? "No classes on this device yet. Finish offline setup online first."
+                        : "");
+                loadStreams();
+                notifyChanged();
+            }
+            @Override public void onError(String message) {
+                status.setText(message);
+            }
+        });
+    }
+
+    private void applyDefault(List<ShellDataGateway.Option> options, String id,
+                              Picker picker) {
+        if (id == null) return;
+        for (ShellDataGateway.Option option : options) {
+            if (id.equals(option.id)) {
+                picker.pick(option);
+                return;
+            }
+        }
+    }
+
+    private void loadStreams() {
+        if (streamSpinner == null) {
+            loadLearners();
+            return;
+        }
+        gateway.loadStreams(selection.gradeId,
+                new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
+                    @Override public void onResult(List<ShellDataGateway.Option> value) {
+                        streams = value;
+                        if (selection.streamId == null && !streams.isEmpty()) {
+                            selection.setStream(streams.get(0).id, streams.get(0).label);
+                        }
+                        binding = true;
+                        setAdapter(streamSpinner, streams, selection.streamId);
+                        binding = false;
+                        loadLearners();
+                        notifyChanged();
+                    }
+                    @Override public void onError(String message) {
+                        status.setText(message);
+                    }
+                });
+    }
+
+    private void loadLearners() {
+        if (learnerSpinner == null) return;
+        gateway.loadLearners(selection.gradeId, selection.streamId,
+                new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
+                    @Override public void onResult(List<ShellDataGateway.Option> value) {
+                        learners = value;
+                        bindLearners();
+                    }
+                    @Override public void onError(String message) {
+                        status.setText(message);
+                    }
+                });
+    }
+
+    private void bindLearners() {
+        if (learnerSpinner == null) return;
+        boolean stillPresent = false;
+        for (ShellDataGateway.Option option : learners) {
+            if (option.id.equals(selection.learnerId)) stillPresent = true;
+        }
+        if (!stillPresent) {
+            selection.learnerId = null;
+            selection.learnerLabel = null;
+            if (!learners.isEmpty()) {
+                selection.learnerId = learners.get(0).id;
+                selection.learnerLabel = learners.get(0).label;
+            }
+        }
+        binding = true;
+        setAdapter(learnerSpinner, learners, selection.learnerId);
+        binding = false;
+        notifyChanged();
+    }
+
+    private void setAdapter(Spinner spinner, List<ShellDataGateway.Option> options,
+                            String selectedId) {
+        if (spinner == null) return;
+        ArrayAdapter<ShellDataGateway.Option> adapter =
+                new ArrayAdapter<ShellDataGateway.Option>(getContext(),
+                        android.R.layout.simple_spinner_item, options);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        for (int i = 0; i < options.size(); i++) {
+            if (options.get(i).id.equals(selectedId)) {
+                spinner.setSelection(i);
+                return;
+            }
+        }
+    }
+
+    private void notifyChanged() {
+        if (listener != null) listener.onSelectionChanged(selection);
+    }
+
+    private static int[] parseDate(String date) {
+        Calendar now = Calendar.getInstance();
+        int[] out = {now.get(Calendar.YEAR), now.get(Calendar.MONTH) + 1,
+                now.get(Calendar.DAY_OF_MONTH)};
+        if (date != null && date.matches("\\d{4}-\\d{2}-\\d{2}")) {
+            out[0] = Integer.parseInt(date.substring(0, 4));
+            out[1] = Integer.parseInt(date.substring(5, 7));
+            out[2] = Integer.parseInt(date.substring(8, 10));
+        }
+        return out;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}

@@ -127,8 +127,10 @@ public final class SyncEngine {
         } catch (NativeSyncClient.ApiException e) {
             recordApiFailure(state, e, outcome);
         } catch (IntegrityRuntime e) {
+            // Page transaction already rolled back; cursor not advanced.
             outcome.errorCode = "INTEGRITY_FAILED";
             outcome.errorMessage = e.getCause() == null ? null : e.getCause().getMessage();
+            outcome.transientFailure = false;
             persistError(state, outcome.errorCode, outcome.errorMessage);
         } catch (RowApplier.IntegrityException e) {
             outcome.errorCode = "INTEGRITY_FAILED";
@@ -172,31 +174,45 @@ public final class SyncEngine {
                         "Bootstrap manifest changed mid-download; restart offline setup.");
             }
             final NativeSyncClient.BootstrapPage pageToApply = bootstrapPage;
-            final SyncManifestStore.Manifest manifestRef = manifest;
             final RowApplier.ApplyResult[] holder = new RowApplier.ApplyResult[1];
+            // Applied counts are accumulated locally and merged into the
+            // manifest only after the page transaction commits, so a
+            // rolled-back page never inflates the persisted manifest.
+            final java.util.Map<String, Integer> pageCounts =
+                    new java.util.HashMap<String, Integer>();
+            // Integrity failures must escape this transaction: catching
+            // one inside the loop would commit the rows applied so far
+            // and then advance the bootstrap cursor past a page that
+            // was only partly stored. Letting IntegrityRuntime propagate
+            // rolls the whole page back; syncNow records the failure and
+            // the persisted cursor still points at this page, so the
+            // next run retries it whole.
             db.runInTransaction(new Runnable() {
                 @Override public void run() {
                     RowApplier.ApplyResult total = new RowApplier.ApplyResult();
                     for (NativeSyncClient.BootstrapRow row : pageToApply.rows) {
+                        RowApplier.ApplyResult applied;
                         try {
-                            RowApplier.ApplyResult applied = applier.applyBootstrapRow(row);
-                            total.add(applied);
-                            if (applied.applied > 0 || applied.skippedUnmapped > 0) {
-                                Integer soFar = manifestRef.appliedCounts.get(row.entity);
-                                manifestRef.appliedCounts.put(row.entity,
-                                        (soFar == null ? 0 : soFar) + 1);
-                            }
-                        } catch (IntegrityRuntime e) {
-            outcome.errorCode = "INTEGRITY_FAILED";
-            outcome.errorMessage = e.getCause() == null ? null : e.getCause().getMessage();
-            persistError(state, outcome.errorCode, outcome.errorMessage);
-        } catch (RowApplier.IntegrityException e) {
+                            applied = applier.applyBootstrapRow(row);
+                        } catch (RowApplier.IntegrityException e) {
                             throw new IntegrityRuntime(e);
+                        }
+                        total.add(applied);
+                        if (applied.applied > 0 || applied.skippedUnmapped > 0) {
+                            Integer soFar = pageCounts.get(row.entity);
+                            pageCounts.put(row.entity,
+                                    (soFar == null ? 0 : soFar) + 1);
                         }
                     }
                     holder[0] = total;
                 }
             });
+            for (java.util.Map.Entry<String, Integer> entry
+                    : pageCounts.entrySet()) {
+                Integer soFar = manifest.appliedCounts.get(entry.getKey());
+                manifest.appliedCounts.put(entry.getKey(),
+                        (soFar == null ? 0 : soFar) + entry.getValue());
+            }
             outcome.bootstrapRowsApplied += holder[0].applied;
             outcome.conflictsRecorded += holder[0].conflictsRecorded;
             outcome.skippedUnmapped += holder[0].skippedUnmapped;
@@ -232,17 +248,16 @@ public final class SyncEngine {
             verifyPullPage(pullPage);
             final NativeSyncClient.PullPage pageToApply = pullPage;
             final RowApplier.ApplyResult[] holder = new RowApplier.ApplyResult[1];
+            // Same rule as bootstrap: an integrity failure escapes the
+            // transaction so the page rolls back whole and the cursor
+            // below is never advanced past partly-applied changes.
             db.runInTransaction(new Runnable() {
                 @Override public void run() {
                     RowApplier.ApplyResult total = new RowApplier.ApplyResult();
                     for (NativeSyncClient.PullChange change : pageToApply.changes) {
                         try {
                             total.add(applier.applyPullChange(change));
-                        } catch (IntegrityRuntime e) {
-            outcome.errorCode = "INTEGRITY_FAILED";
-            outcome.errorMessage = e.getCause() == null ? null : e.getCause().getMessage();
-            persistError(state, outcome.errorCode, outcome.errorMessage);
-        } catch (RowApplier.IntegrityException e) {
+                        } catch (RowApplier.IntegrityException e) {
                             throw new IntegrityRuntime(e);
                         }
                     }

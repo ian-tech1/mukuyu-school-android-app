@@ -1,0 +1,450 @@
+package com.mukuyujuniorschool.portal.reports;
+
+import android.database.Cursor;
+import com.mukuyujuniorschool.portal.structured.AcademicYearEntity;
+import com.mukuyujuniorschool.portal.structured.AccountProfileEntity;
+import com.mukuyujuniorschool.portal.structured.ExamEntity;
+import com.mukuyujuniorschool.portal.structured.GradeEntity;
+import com.mukuyujuniorschool.portal.structured.GradingBandEntity;
+import com.mukuyujuniorschool.portal.structured.LearnerEntity;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.ParentLinkEntity;
+import com.mukuyujuniorschool.portal.structured.SchoolProfileEntity;
+import com.mukuyujuniorschool.portal.structured.StreamEntity;
+import com.mukuyujuniorschool.portal.structured.SubjectEntity;
+import com.mukuyujuniorschool.portal.structured.TermEntity;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Builds report-card data from the structured Room database for an
+ * explicitly selected period. Every missing prerequisite (year, term,
+ * exam, subjects, learner, roster) is a ReportUnavailableException
+ * with a human message; this class never substitutes another period
+ * and never returns a partial report disguised as complete.
+ *
+ * Role scoping mirrors the parity matrix: staff may report on the
+ * learners on this device; a parent only their linked children; a
+ * student only themselves; whole-class reports are staff-only.
+ * Positions/period averages additionally require the caller to assert
+ * cohort completeness (from the bootstrap manifest): a parent device
+ * cannot prove a class position, so it is omitted, not estimated.
+ * Flag-gated/inert by default (ReportFlags).
+ */
+public final class ReportRepository {
+    public static final class Options {
+        /** Caller asserts every learner in the stream is on this device. */
+        public boolean streamCohortComplete;
+        /** Caller asserts every learner in the grade is on this device. */
+        public boolean gradeCohortComplete;
+        /** When set, the stream roster must match exactly or no report. */
+        public Integer expectedStreamRosterCount;
+        /** Human label printed in the footer, supplied by the caller. */
+        public String generatedAtLabel;
+    }
+
+    public static final class Branding {
+        public String schoolName = "Mukuyu Junior School";
+        public String motto;
+        public String address;
+        public String phone;
+        public String email;
+    }
+
+    public static final class Bundle {
+        public ReportCalculator.ClassReport report;
+        /** Learners to render (one for individual, roster for class). */
+        public final List<ReportCalculator.LearnerReport> toRender =
+                new ArrayList<ReportCalculator.LearnerReport>();
+        public Branding branding = new Branding();
+        public String periodLabel = "";
+        public String generatedAtLabel;
+        /** True when any rendered learner/mark is still waiting to sync. */
+        public boolean hasPendingChanges;
+        public boolean wholeClass;
+    }
+
+    private final MukuyuNativeDatabase db;
+    private final String accountId;
+    private final ReportFlags flags;
+
+    public ReportRepository(MukuyuNativeDatabase db, String accountId,
+                            ReportFlags flags) {
+        this.db = db;
+        this.accountId = accountId;
+        this.flags = flags == null ? ReportFlags.disabled() : flags;
+    }
+
+    public Bundle individual(ReportPeriod period, String learnerId, Options options)
+            throws ReportUnavailableException {
+        requireEnabled();
+        if (learnerId == null || learnerId.trim().isEmpty()) {
+            throw new IllegalArgumentException("Choose a learner for the report.");
+        }
+        LearnerEntity learner = db.learnerDao().learner(accountId, learnerId.trim());
+        if (learner == null || !isActive(learner)) {
+            throw new ReportUnavailableException(
+                    "That learner is not saved on this device, so a report "
+                            + "card cannot be generated. Sync first, then try again.");
+        }
+        requireCanReportOn(learner.id);
+        Bundle bundle = build(period, learner.gradeId, learner.streamId,
+                options, false);
+        ReportCalculator.LearnerReport own = bundle.report.forLearner(learner.id);
+        if (own == null) {
+            throw new ReportUnavailableException(
+                    "That learner is not in the class saved on this device.");
+        }
+        if (own.recordedMarkCount == 0) {
+            // Almost always the wrong period was chosen; say so instead
+            // of printing an empty card that looks official.
+            throw new ReportUnavailableException(
+                    "No marks are recorded for " + learner.fullName + " in "
+                            + bundle.periodLabel + ". Check the year, term and "
+                            + "exams selected, or sync to refresh marks.");
+        }
+        bundle.toRender.add(own);
+        bundle.hasPendingChanges = hasPendingChanges(
+                period, single(learner.id));
+        return bundle;
+    }
+
+    public Bundle wholeClass(ReportPeriod period, String gradeId, String streamId,
+                             Options options) throws ReportUnavailableException {
+        requireEnabled();
+        if (gradeId == null || gradeId.trim().isEmpty()
+                || streamId == null || streamId.trim().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Choose a grade and stream for the class report.");
+        }
+        requireStaff("Whole-class report cards are for staff accounts.");
+        Bundle bundle = build(period, gradeId.trim(), streamId.trim(), options, true);
+        Set<String> rosterIds = new HashSet<String>();
+        for (ReportCalculator.LearnerReport report : bundle.report.learners) {
+            if (streamId.trim().equals(report.learner.streamId)) {
+                bundle.toRender.add(report);
+                rosterIds.add(report.learner.id);
+            }
+        }
+        if (bundle.toRender.isEmpty()) {
+            throw new ReportUnavailableException(
+                    "No active learners for this class are saved on this device yet.");
+        }
+        // Learners with no marks still get a truthful page in a class
+        // set (unranked, "no marks recorded"); dropping them would
+        // silently shrink the class.
+        bundle.hasPendingChanges = hasPendingChanges(period, rosterIds);
+        return bundle;
+    }
+
+    private Bundle build(ReportPeriod period, String gradeId, String streamId,
+                         Options options, boolean wholeClass)
+            throws ReportUnavailableException {
+        if (period == null) {
+            throw new IllegalArgumentException(
+                    "Choose a year, term and at least one exam for the report.");
+        }
+        Options opts = options == null ? new Options() : options;
+
+        String yearName = null;
+        for (AcademicYearEntity year : db.structureDao().years(accountId)) {
+            if (period.yearId.equals(year.id)) yearName = year.name;
+        }
+        if (yearName == null) {
+            throw new ReportUnavailableException(
+                    "The selected academic year is not saved on this device. "
+                            + "Sync first, then choose the period again.");
+        }
+        String termName = null;
+        for (TermEntity term : db.structureDao().terms(accountId)) {
+            if (period.termId.equals(term.id)) termName = term.name;
+        }
+        if (termName == null) {
+            throw new ReportUnavailableException(
+                    "The selected term is not saved on this device. "
+                            + "Sync first, then choose the period again.");
+        }
+        Map<String, ExamEntity> examsById = new HashMap<String, ExamEntity>();
+        for (ExamEntity exam : db.structureDao().exams(accountId)) {
+            examsById.put(exam.id, exam);
+        }
+        List<ReportCalculator.Exam> exams = new ArrayList<ReportCalculator.Exam>();
+        StringBuilder examNames = new StringBuilder();
+        for (String examId : period.examIds) {
+            ExamEntity exam = examsById.get(examId);
+            if (exam == null) {
+                throw new ReportUnavailableException(
+                        "One of the selected exams is not saved on this device. "
+                                + "Sync first, then choose the period again.");
+            }
+            exams.add(new ReportCalculator.Exam(exam.id, exam.name));
+            if (examNames.length() > 0) examNames.append(", ");
+            examNames.append(exam.name);
+        }
+
+        List<SubjectEntity> subjectRows =
+                db.structureDao().subjectsPage(accountId, 500, 0);
+        List<ReportCalculator.Subject> subjects =
+                new ArrayList<ReportCalculator.Subject>();
+        boolean anyActive = false;
+        for (SubjectEntity row : subjectRows) if (row.isActive) anyActive = true;
+        for (SubjectEntity row : subjectRows) {
+            // Inbound sync marks every subject active; legacy rows may
+            // not. Only filter when the flag is meaningful on this device.
+            if (anyActive && !row.isActive) continue;
+            subjects.add(new ReportCalculator.Subject(row.id, row.name));
+        }
+
+        List<ReportCalculator.Band> bands = new ArrayList<ReportCalculator.Band>();
+        for (GradingBandEntity row : db.structureDao().gradingBands(accountId)) {
+            if (row.minScore != null && row.code != null && !row.code.isEmpty()) {
+                bands.add(new ReportCalculator.Band(row.code, row.minScore, row.descriptor));
+            }
+        }
+        if (bands.isEmpty()) bands = ReportCalculator.seededBands();
+
+        Map<String, String> gradeNames = new HashMap<String, String>();
+        for (GradeEntity grade : db.structureDao().grades(accountId)) {
+            gradeNames.put(grade.id, grade.name);
+        }
+        if (!gradeNames.containsKey(gradeId)) {
+            throw new ReportUnavailableException(
+                    "The selected grade is not saved on this device. "
+                            + "Sync first, then try again.");
+        }
+        Map<String, String> streamNames = new HashMap<String, String>();
+        for (StreamEntity stream : db.structureDao().streamsForGrade(accountId, gradeId)) {
+            streamNames.put(stream.id, stream.name);
+        }
+        if (!streamNames.containsKey(streamId)) {
+            throw new ReportUnavailableException(
+                    "The selected stream is not saved on this device for this "
+                            + "grade. Sync first, then try again.");
+        }
+
+        // Cohort = whole grade on this device (positions/averages are
+        // grade-wide); rendering is filtered by the caller.
+        List<ReportCalculator.Learner> cohort = new ArrayList<ReportCalculator.Learner>();
+        int streamRoster = 0;
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT id, full_name, admission_number, gender, grade_id, stream_id, status"
+                        + " FROM learners WHERE account_id = ? AND is_tombstone = 0"
+                        + " AND grade_id = ? ORDER BY full_name",
+                new Object[]{accountId, gradeId});
+        try {
+            while (cursor.moveToNext()) {
+                String status = cursor.getString(6);
+                if (!isActiveStatus(status)) continue;
+                ReportCalculator.Learner learner = new ReportCalculator.Learner();
+                learner.id = cursor.getString(0);
+                learner.fullName = cursor.getString(1);
+                learner.admissionNumber = cursor.getString(2);
+                learner.gender = cursor.getString(3);
+                learner.gradeId = cursor.getString(4);
+                learner.gradeName = gradeNames.get(learner.gradeId);
+                learner.streamId = cursor.getString(5);
+                learner.streamName = streamNames.get(learner.streamId);
+                if (learner.streamName == null) {
+                    // Learner in another stream of the grade whose stream
+                    // row is absent: keep them in the cohort with the id
+                    // disclosed rather than dropping them from positions.
+                    learner.streamName = learner.streamId;
+                }
+                cohort.add(learner);
+                if (streamId.equals(learner.streamId)) streamRoster++;
+            }
+        } finally {
+            cursor.close();
+        }
+        if (cohort.isEmpty()) {
+            throw new ReportUnavailableException(
+                    "No active learners for this grade are saved on this device yet.");
+        }
+        if (opts.expectedStreamRosterCount != null
+                && opts.expectedStreamRosterCount.intValue() != streamRoster) {
+            throw new ReportUnavailableException(
+                    "This device has " + streamRoster + " learners for this class "
+                            + "but " + opts.expectedStreamRosterCount + " were expected. "
+                            + "Sync to complete the class before generating reports.");
+        }
+
+        List<ReportCalculator.Mark> marks = marksFor(period, gradeId);
+        Map<String, String> remarks = new HashMap<String, String>();
+        Map<String, String[]> notes = new HashMap<String, String[]>();
+        Cursor remarkCursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT learner_id, subject_id, remark FROM subject_remarks"
+                        + " WHERE account_id = ? AND is_tombstone = 0"
+                        + " AND year_id = ? AND term_id = ?",
+                new Object[]{accountId, period.yearId, period.termId});
+        try {
+            while (remarkCursor.moveToNext()) {
+                if (!remarkCursor.isNull(2)) {
+                    remarks.put(remarkCursor.getString(0) + "|"
+                            + remarkCursor.getString(1), remarkCursor.getString(2));
+                }
+            }
+        } finally {
+            remarkCursor.close();
+        }
+        Cursor noteCursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT learner_id, class_teacher_note, head_teacher_note"
+                        + " FROM learner_term_notes WHERE account_id = ?"
+                        + " AND is_tombstone = 0 AND year_id = ? AND term_id = ?",
+                new Object[]{accountId, period.yearId, period.termId});
+        try {
+            while (noteCursor.moveToNext()) {
+                notes.put(noteCursor.getString(0), new String[]{
+                        noteCursor.getString(1), noteCursor.getString(2)});
+            }
+        } finally {
+            noteCursor.close();
+        }
+
+        Bundle bundle = new Bundle();
+        bundle.report = ReportCalculator.build(subjects, exams, bands, cohort, marks,
+                remarks, notes, opts.streamCohortComplete, opts.gradeCohortComplete);
+        bundle.periodLabel = yearName + " · " + termName + " · " + examNames;
+        bundle.generatedAtLabel = opts.generatedAtLabel;
+        bundle.wholeClass = wholeClass;
+        SchoolProfileEntity profile = db.structureDao().schoolProfile(accountId);
+        if (profile != null) {
+            if (profile.name != null && !profile.name.trim().isEmpty()) {
+                bundle.branding.schoolName = profile.name.trim();
+            }
+            bundle.branding.motto = profile.motto;
+            bundle.branding.address = profile.address;
+            bundle.branding.phone = profile.phone;
+            bundle.branding.email = profile.email;
+        }
+        return bundle;
+    }
+
+    private List<ReportCalculator.Mark> marksFor(ReportPeriod period, String gradeId) {
+        StringBuilder placeholders = new StringBuilder();
+        List<Object> args = new ArrayList<Object>();
+        args.add(accountId);
+        args.add(period.yearId);
+        args.add(period.termId);
+        args.add(gradeId);
+        for (String examId : period.examIds) {
+            if (placeholders.length() > 0) placeholders.append(',');
+            placeholders.append('?');
+            args.add(examId);
+        }
+        List<ReportCalculator.Mark> marks = new ArrayList<ReportCalculator.Mark>();
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT m.learner_id, m.subject_id, m.exam_id, m.score, m.status"
+                        + " FROM marks m JOIN learners l ON l.id = m.learner_id"
+                        + " AND l.account_id = m.account_id"
+                        + " WHERE m.account_id = ? AND m.is_tombstone = 0"
+                        + " AND m.year_id = ? AND m.term_id = ? AND l.grade_id = ?"
+                        + " AND l.is_tombstone = 0 AND m.exam_id IN ("
+                        + placeholders + ")",
+                args.toArray());
+        try {
+            while (cursor.moveToNext()) {
+                marks.add(new ReportCalculator.Mark(
+                        cursor.getString(0), cursor.getString(1), cursor.getString(2),
+                        cursor.isNull(3) ? null : cursor.getDouble(3),
+                        cursor.getString(4)));
+            }
+        } finally {
+            cursor.close();
+        }
+        return marks;
+    }
+
+    private boolean hasPendingChanges(ReportPeriod period, Set<String> learnerIds) {
+        if (learnerIds.isEmpty()) return false;
+        StringBuilder placeholders = new StringBuilder();
+        List<Object> args = new ArrayList<Object>();
+        args.add(accountId);
+        args.add(period.yearId);
+        args.add(period.termId);
+        for (String examId : period.examIds) {
+            if (placeholders.length() > 0) placeholders.append(',');
+            placeholders.append('?');
+            args.add(examId);
+        }
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT learner_id FROM marks WHERE account_id = ?"
+                        + " AND is_tombstone = 0 AND sync_state = 'pending'"
+                        + " AND year_id = ? AND term_id = ? AND exam_id IN ("
+                        + placeholders + ")",
+                args.toArray());
+        try {
+            while (cursor.moveToNext()) {
+                if (learnerIds.contains(cursor.getString(0))) return true;
+            }
+            return false;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private void requireEnabled() {
+        if (!flags.reportPdfEnabled()) {
+            throw new IllegalStateException(
+                    "Native report cards are not enabled on this device yet.");
+        }
+    }
+
+    private AccountProfileEntity profile() throws ReportUnavailableException {
+        AccountProfileEntity profile = db.accountDao().accountProfile(accountId);
+        if (profile == null || profile.role == null) {
+            throw new ReportUnavailableException(
+                    "This device is not enrolled for offline reports yet. "
+                            + "Sign in and sync first.");
+        }
+        return profile;
+    }
+
+    private void requireStaff(String message) throws ReportUnavailableException {
+        String role = profile().role;
+        if (!isStaff(role)) throw new SecurityException(message);
+    }
+
+    private void requireCanReportOn(String learnerId)
+            throws ReportUnavailableException {
+        AccountProfileEntity profile = profile();
+        if (isStaff(profile.role)) return;
+        if ("parent".equals(profile.role)) {
+            for (ParentLinkEntity link : db.learnerDao().parentLinks(accountId)) {
+                if (learnerId.equals(link.learnerId)) return;
+            }
+            throw new SecurityException(
+                    "Report cards are only available for your linked children.");
+        }
+        if ("student".equals(profile.role)) {
+            if (learnerId.equals(profile.learnerId)) return;
+            throw new SecurityException(
+                    "You can only generate your own report card.");
+        }
+        throw new SecurityException(
+                "Report cards are not available for this account.");
+    }
+
+    static boolean isStaff(String role) {
+        return "super_admin".equals(role) || "admin".equals(role)
+                || "teacher".equals(role);
+    }
+
+    static boolean isActive(LearnerEntity learner) {
+        return isActiveStatus(learner.status);
+    }
+
+    static boolean isActiveStatus(String status) {
+        // Inbound rows always carry a status; legacy rows may be blank.
+        return status == null || status.isEmpty() || "active".equals(status);
+    }
+
+    private static Set<String> single(String value) {
+        Set<String> set = new HashSet<String>();
+        set.add(value);
+        return set;
+    }
+}

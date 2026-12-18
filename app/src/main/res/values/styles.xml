@@ -20,12 +20,18 @@
         <item name="android:windowBackground">@color/school_navy</item>
     </style>
 
+    <!-- Splash/login background fix: the window background behind the
+         splash layout must be the same brand navy as the layout's
+         full-bleed background (@color/brand_navy), otherwise a darker
+         band/blank flash shows at the edges on first login, reopening
+         and rotation. Only the splash theme changes; AppTheme and all
+         existing screens keep their current colours. -->
     <style name="SplashTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorAccent">@color/school_cyan</item>
-        <item name="android:statusBarColor">@color/school_navy</item>
-        <item name="android:navigationBarColor">@color/school_navy</item>
+        <item name="android:statusBarColor">@color/brand_navy</item>
+        <item name="android:navigationBarColor">@color/brand_navy</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowBackground">@color/school_navy</item>
+        <item name="android:windowBackground">@color/brand_navy</item>
     </style>
 </resources>

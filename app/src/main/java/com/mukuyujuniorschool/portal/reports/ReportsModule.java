@@ -1,0 +1,548 @@
+package com.mukuyujuniorschool.portal.reports;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import com.mukuyujuniorschool.portal.learners.LearnerFlags;
+import com.mukuyujuniorschool.portal.learners.LearnerRepository;
+import com.mukuyujuniorschool.portal.shell.ShellDataGateway;
+import com.mukuyujuniorschool.portal.shell.ShellModuleContext;
+import com.mukuyujuniorschool.portal.shell.ShellTabModule;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Shell adapter for the native report-cards tab (loaded reflectively
+ * by ShellExternalModules at exactly this class name). Wires
+ * {@link ReportCardView} to {@link ReportRepository} +
+ * {@link ReportPdfWriter} + {@link ReportFileActions} over the
+ * structured database handed out by the shell gateway. Generation and
+ * Downloads copies run on the gateway's background executor; results
+ * return on the main thread.
+ *
+ * <p>Flag/read-only contract:
+ * <ul>
+ *   <li>Not enrolled, or {@link ReportFlags} off: honest message and
+ *       portal fallback when online; no report surface that cannot
+ *       generate (the repository refuses while disabled anyway).</li>
+ *   <li>Shell read-only routing (native_readonly_offline while
+ *       offline) does not block generation: a report card only reads
+ *       the replica and writes a cache PDF - it changes no school
+ *       record and queues nothing to sync. Blocking it would defeat
+ *       offline reports, which are the point of this module. Role
+ *       scoping is still enforced by ReportRepository (parent: linked
+ *       children, student: self, whole-class: staff only).</li>
+ * </ul>
+ *
+ * <p>Deliberate gaps, stated to the user rather than faked:
+ * <ul>
+ *   <li>Class positions / period averages are omitted: nothing in the
+ *       shell context proves stream/grade cohort completeness for this
+ *       account's sync scope (the bootstrap manifest counts are
+ *       account-wide, not per-stream), so this adapter never asserts
+ *       {@code streamCohortComplete}/{@code gradeCohortComplete}. The
+ *       generated card discloses the omission.</li>
+ *   <li>"Save as..." (SAF) cannot complete here: ShellModuleContext
+ *       gives no activity-result channel and NativeShellActivity does
+ *       not forward onActivityResult to modules, so launching the
+ *       picker would silently drop the chosen destination. The button
+ *       explains this and points at Save to Downloads. Closing the gap
+ *       needs a shell change (forward the result, then
+ *       ReportFileActions.copyToUri off the main thread).</li>
+ *   <li>No school logo bitmap is supplied (none is in the structured
+ *       replica); the writer renders branding text only.</li>
+ * </ul>
+ *
+ * <p>The learner picker is filled from LearnerRepository.search
+ * (role-scoped: staff see the replica, parents linked children,
+ * students themselves), not the gateway's unscoped name search, so a
+ * parent never sees other learners' names here. The stream picker
+ * lists every stream labelled "Grade - Stream" because the view has
+ * no grade-change callback; ReportRepository rejects a stream that is
+ * not in the chosen grade.
+ */
+public final class ReportsModule implements ShellTabModule {
+    /** Public no-argument constructor required by the shell loader. */
+    public ReportsModule() { }
+
+    private interface Work<T> { T run() throws Exception; }
+    private interface Done<T> { void onDone(T value); }
+
+    private static final int REQUEST_WRITE_DOWNLOADS = 4711;
+
+    @Override
+    public View createView(final ShellModuleContext shell) {
+        if (!shell.enrolled()) {
+            return messageView(shell, "Report cards",
+                    "Offline mode is not set up on this device yet. Sign in "
+                            + "online and finish offline setup before "
+                            + "generating report cards without internet.",
+                    "reports");
+        }
+        ReportFlags flags = ReportFlags.fromContext(shell.context);
+        if (!flags.reportPdfEnabled()) {
+            return messageView(shell, "Report cards",
+                    "Generating report-card PDFs in the app is not enabled "
+                            + "on this device yet."
+                            + (shell.online
+                                    ? " Use the school portal for report cards."
+                                    : " Report cards need an internet "
+                                            + "connection for now."),
+                    "reports");
+        }
+        final ReportCardView view = new ReportCardView(shell.context);
+        view.showMessage("Choose the academic year, term and exams. "
+                + "Nothing is selected automatically.");
+        Session session = new Session(shell, view, flags);
+        view.setListener(session);
+        session.loadOptions();
+        return view;
+    }
+
+    private static final class Session implements ReportCardView.Listener {
+        private final ShellModuleContext shell;
+        private final ReportCardView view;
+        private final ReportFlags flags;
+        private final Map<String, String> learnerLabels =
+                new HashMap<String, String>();
+        private final Map<String, String> gradeLabels =
+                new HashMap<String, String>();
+        private final Map<String, String> streamLabels =
+                new HashMap<String, String>();
+        private ReportRepository repository;
+        private LearnerRepository learnerSearch;
+        private boolean busy;
+        private File generatedFile;
+        private String generatedTitle;
+
+        Session(ShellModuleContext shell, ReportCardView view,
+                ReportFlags flags) {
+            this.shell = shell;
+            this.view = view;
+            this.flags = flags;
+        }
+
+        void loadOptions() {
+            shell.gateway.loadStructure(
+                    new ShellDataGateway.Callback<ShellDataGateway.Structure>() {
+                        @Override public void onResult(
+                                ShellDataGateway.Structure structure) {
+                            view.setYears(convert(structure.years, null));
+                            view.setTerms(convert(structure.terms, null));
+                            view.setExams(convert(structure.exams, null));
+                            view.setGrades(convert(structure.grades,
+                                    gradeLabels));
+                            loadAllStreams(structure.grades);
+                        }
+                        @Override public void onError(String message) {
+                            view.showMessage(message);
+                        }
+                    });
+            shell.gateway.loadDatabase(
+                    new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                        @Override public void onResult(MukuyuNativeDatabase db) {
+                            repository = new ReportRepository(db,
+                                    shell.accountId, flags);
+                            // Read-only, role-scoped learner listing only;
+                            // learner writes stay behind LearnerFlags in
+                            // the learners tab.
+                            learnerSearch = new LearnerRepository(db,
+                                    shell.accountId, shell.schoolId,
+                                    LearnerFlags.disabled());
+                            loadLearners();
+                        }
+                        @Override public void onError(String message) {
+                            view.showMessage(message);
+                        }
+                    });
+        }
+
+        private List<ReportCardView.Option> convert(
+                List<ShellDataGateway.Option> rows,
+                Map<String, String> labels) {
+            List<ReportCardView.Option> out =
+                    new ArrayList<ReportCardView.Option>();
+            if (rows != null) {
+                for (ShellDataGateway.Option row : rows) {
+                    out.add(new ReportCardView.Option(row.id, row.label));
+                    if (labels != null) labels.put(row.id, row.label);
+                }
+            }
+            return out;
+        }
+
+        private void loadAllStreams(
+                final List<ShellDataGateway.Option> grades) {
+            final List<ReportCardView.Option> streams =
+                    new ArrayList<ReportCardView.Option>();
+            if (grades == null || grades.isEmpty()) {
+                view.setStreams(streams);
+                return;
+            }
+            final int[] remaining = new int[]{grades.size()};
+            for (final ShellDataGateway.Option grade : grades) {
+                shell.gateway.loadStreams(grade.id,
+                        new ShellDataGateway.Callback<
+                                List<ShellDataGateway.Option>>() {
+                            @Override public void onResult(
+                                    List<ShellDataGateway.Option> rows) {
+                                if (rows != null) {
+                                    for (ShellDataGateway.Option stream
+                                            : rows) {
+                                        String label = grade.label + " - "
+                                                + stream.label;
+                                        streams.add(new ReportCardView
+                                                .Option(stream.id, label));
+                                        streamLabels.put(stream.id, label);
+                                    }
+                                }
+                                if (--remaining[0] == 0) {
+                                    view.setStreams(streams);
+                                }
+                            }
+                            @Override public void onError(String message) {
+                                if (--remaining[0] == 0) {
+                                    view.setStreams(streams);
+                                }
+                                view.showMessage(message);
+                            }
+                        });
+            }
+        }
+
+        private void loadLearners() {
+            run(new Work<List<LearnerRepository.Summary>>() {
+                @Override public List<LearnerRepository.Summary> run() {
+                    return learnerSearch.search("", 500, 0);
+                }
+            }, new Done<List<LearnerRepository.Summary>>() {
+                @Override public void onDone(
+                        List<LearnerRepository.Summary> results) {
+                    List<ReportCardView.Option> options =
+                            new ArrayList<ReportCardView.Option>();
+                    for (LearnerRepository.Summary summary : results) {
+                        String label = summary.fullName
+                                + (summary.provisionalAdmission
+                                        ? ""
+                                        : " (" + summary.admissionNumber + ")")
+                                + (summary.gradeName == null
+                                        ? "" : " - " + summary.gradeName
+                                                + (summary.streamName == null
+                                                        ? ""
+                                                        : " "
+                                                                + summary
+                                                                        .streamName));
+                        options.add(new ReportCardView.Option(
+                                summary.id, label));
+                        learnerLabels.put(summary.id, summary.fullName);
+                    }
+                    view.setLearners(options);
+                    if (options.isEmpty()) {
+                        view.showMessage("No learners are saved on this "
+                                + "device yet. Sync first, then generate "
+                                + "report cards.");
+                    }
+                }
+            });
+        }
+
+        // ---------------------------------------------------- listener
+
+        @Override public void onGenerateIndividual(
+                final ReportPeriod period, final String learnerId) {
+            generate(new Work<ReportRepository.Bundle>() {
+                @Override public ReportRepository.Bundle run()
+                        throws Exception {
+                    return repository.individual(period, learnerId,
+                            options());
+                }
+            }, "report-card-" + label(learnerLabels, learnerId, "learner"),
+                    "Report card - "
+                            + label(learnerLabels, learnerId, "learner"));
+        }
+
+        @Override public void onGenerateWholeClass(
+                final ReportPeriod period, final String gradeId,
+                final String streamId) {
+            generate(new Work<ReportRepository.Bundle>() {
+                @Override public ReportRepository.Bundle run()
+                        throws Exception {
+                    return repository.wholeClass(period, gradeId, streamId,
+                            options());
+                }
+            }, "report-cards-" + label(streamLabels, streamId, "class"),
+                    "Report cards - "
+                            + label(streamLabels, streamId, "class"));
+        }
+
+        /**
+         * Cohort completeness is never asserted (see class doc), so
+         * positions are omitted and disclosed on the card rather than
+         * estimated from a possibly partial replica.
+         */
+        private ReportRepository.Options options() {
+            ReportRepository.Options options = new ReportRepository.Options();
+            options.streamCohortComplete = false;
+            options.gradeCohortComplete = false;
+            options.expectedStreamRosterCount = null;
+            options.generatedAtLabel = new SimpleDateFormat(
+                    "d MMM yyyy, HH:mm", Locale.UK).format(new Date());
+            return options;
+        }
+
+        private void generate(final Work<ReportRepository.Bundle> build,
+                              final String fileStem, final String title) {
+            if (repository == null) {
+                view.showMessage("Report data is still loading. Try again "
+                        + "in a moment.");
+                return;
+            }
+            view.setReportReady(false);
+            generatedFile = null;
+            view.showMessage("Generating report card from records saved "
+                    + "on this device...");
+            run(new Work<Generated>() {
+                @Override public Generated run() throws Exception {
+                    ReportRepository.Bundle bundle = build.run();
+                    File file = ReportFileActions.reportFile(
+                            shell.context, fileStem + ".pdf");
+                    int pages = ReportPdfWriter.write(bundle, file, null);
+                    Generated out = new Generated();
+                    out.file = file;
+                    out.pages = pages;
+                    out.periodLabel = bundle.periodLabel;
+                    out.hasPendingChanges = bundle.hasPendingChanges;
+                    out.learners = bundle.toRender.size();
+                    return out;
+                }
+            }, new Done<Generated>() {
+                @Override public void onDone(Generated generated) {
+                    generatedFile = generated.file;
+                    generatedTitle = title + " - " + generated.periodLabel;
+                    view.setReportReady(true);
+                    StringBuilder message = new StringBuilder();
+                    message.append("Report card ready: ")
+                            .append(generated.learners)
+                            .append(generated.learners == 1
+                                    ? " learner, " : " learners, ")
+                            .append(generated.pages)
+                            .append(generated.pages == 1
+                                    ? " page, " : " pages, ")
+                            .append(generated.periodLabel).append(".");
+                    message.append(" Class positions are not shown: this "
+                            + "device cannot prove the whole class is "
+                            + "saved on it.");
+                    if (generated.hasPendingChanges) {
+                        message.append(" Some marks on this card are still "
+                                + "waiting to sync, so figures may change "
+                                + "after syncing.");
+                    }
+                    view.showMessage(message.toString());
+                }
+            });
+        }
+
+        private static final class Generated {
+            File file;
+            int pages;
+            int learners;
+            String periodLabel;
+            boolean hasPendingChanges;
+        }
+
+        @Override public void onPreview() {
+            if (!requireGenerated()) return;
+            start(ReportFileActions.previewIntent(
+                    shell.context, generatedFile),
+                    "The report preview could not be opened.");
+        }
+
+        @Override public void onOpen() {
+            if (!requireGenerated()) return;
+            start(ReportFileActions.openIntent(
+                    shell.context, generatedFile),
+                    "No PDF viewer was found on this device. Use Preview "
+                            + "or Save to Downloads instead.");
+        }
+
+        @Override public void onShare() {
+            if (!requireGenerated()) return;
+            start(ReportFileActions.shareIntent(
+                    shell.context, generatedFile, generatedTitle),
+                    "Sharing is not available on this device.");
+        }
+
+        @Override public void onPrint() {
+            if (!requireGenerated()) return;
+            try {
+                ReportFileActions.print(
+                        shell.context, generatedFile, generatedTitle);
+            } catch (Exception e) {
+                view.showMessage(messageOf(e,
+                        "Printing is not available on this device."));
+            }
+        }
+
+        @Override public void onSaveToDownloads() {
+            if (!requireGenerated()) return;
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                    && shell.context.checkSelfPermission(
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                            != PackageManager.PERMISSION_GRANTED) {
+                if (shell.context instanceof Activity) {
+                    ((Activity) shell.context).requestPermissions(
+                            new String[]{
+                                    Manifest.permission
+                                            .WRITE_EXTERNAL_STORAGE},
+                            REQUEST_WRITE_DOWNLOADS);
+                    view.showMessage("Allow storage access, then tap Save "
+                            + "to Downloads again.");
+                } else {
+                    view.showMessage("Storage permission is needed to save "
+                            + "to Downloads on this device.");
+                }
+                return;
+            }
+            final File source = generatedFile;
+            final String name = source.getName();
+            run(new Work<Boolean>() {
+                @Override public Boolean run() throws Exception {
+                    ReportFileActions.saveToDownloads(
+                            shell.context, source, name);
+                    return Boolean.TRUE;
+                }
+            }, new Done<Boolean>() {
+                @Override public void onDone(Boolean value) {
+                    view.showMessage("Saved to Downloads/"
+                            + ReportFileActions.DOWNLOADS_SUBFOLDER + "/"
+                            + name + ".");
+                }
+            });
+        }
+
+        @Override public void onSaveAs() {
+            // Honest gap, not a fake picker: no activity-result channel
+            // reaches this module, so a chosen destination could never
+            // receive the file. See class doc.
+            view.showMessage("Save as is not available in the app yet. "
+                    + "Use Save to Downloads, then move the file from "
+                    + "there if needed.");
+        }
+
+        // ------------------------------------------------------ helpers
+
+        private boolean requireGenerated() {
+            if (generatedFile != null && generatedFile.exists()) return true;
+            view.showMessage("Generate a report card first.");
+            view.setReportReady(false);
+            return false;
+        }
+
+        private void start(android.content.Intent intent, String failure) {
+            try {
+                shell.context.startActivity(intent);
+            } catch (ActivityNotFoundException e) {
+                view.showMessage(failure);
+            } catch (Exception e) {
+                view.showMessage(failure);
+            }
+        }
+
+        private static String label(Map<String, String> labels, String id,
+                                    String fallback) {
+            String label = id == null ? null : labels.get(id);
+            return label == null || label.trim().isEmpty() ? fallback : label;
+        }
+
+        private <T> void run(final Work<T> work, final Done<T> done) {
+            if (busy) {
+                view.showMessage("Please wait for the current action to "
+                        + "finish.");
+                return;
+            }
+            busy = true;
+            final Object[] result = new Object[1];
+            final Exception[] failure = new Exception[1];
+            shell.gateway.runBackground(new Runnable() {
+                @Override public void run() {
+                    try {
+                        result[0] = work.run();
+                    } catch (Exception e) {
+                        failure[0] = e;
+                    }
+                }
+            }, new ShellDataGateway.Callback<Boolean>() {
+                @Override public void onResult(Boolean ignored) {
+                    busy = false;
+                    if (failure[0] != null) {
+                        view.showMessage(messageOf(failure[0],
+                                "Something went wrong. No report was "
+                                        + "generated."));
+                        return;
+                    }
+                    @SuppressWarnings("unchecked")
+                    T value = (T) result[0];
+                    done.onDone(value);
+                }
+                @Override public void onError(String message) {
+                    busy = false;
+                    view.showMessage(message);
+                }
+            });
+        }
+
+        private static String messageOf(Exception failure, String fallback) {
+            String message = failure.getMessage();
+            return message == null || message.trim().isEmpty()
+                    ? fallback : message;
+        }
+    }
+
+    private static View messageView(final ShellModuleContext shell,
+                                    String title, String body,
+                                    final String routeKey) {
+        Context context = shell.context;
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(16 * context.getResources()
+                .getDisplayMetrics().density);
+        column.setPadding(pad, pad, pad, pad);
+        TextView heading = new TextView(context);
+        heading.setText(title);
+        heading.setTextSize(20);
+        column.addView(heading);
+        TextView text = new TextView(context);
+        text.setText(body);
+        column.addView(text);
+        if (shell.online && shell.navigator != null) {
+            Button portal = new Button(context);
+            portal.setText("Open in school portal");
+            portal.setMinHeight(Math.round(48 * context.getResources()
+                    .getDisplayMetrics().density));
+            portal.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    shell.navigator.openPortal(routeKey);
+                }
+            });
+            column.addView(portal);
+        }
+        ScrollView scroll = new ScrollView(context);
+        scroll.addView(column);
+        return scroll;
+    }
+}

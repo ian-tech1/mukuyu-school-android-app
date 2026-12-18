@@ -1,0 +1,429 @@
+package com.mukuyujuniorschool.portal.learners;
+
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.DialogInterface;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import com.mukuyujuniorschool.portal.shell.ShellDataGateway;
+import com.mukuyujuniorschool.portal.shell.ShellModuleContext;
+import com.mukuyujuniorschool.portal.shell.ShellTabModule;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Shell adapter for the native learners tab (loaded reflectively by
+ * ShellExternalModules at exactly this class name). Wires
+ * {@link LearnersView} to {@link LearnerRepository} over the structured
+ * database handed out by the shell gateway; every repository call runs
+ * on the gateway's background executor and results are delivered back
+ * on the main thread by the gateway callback.
+ *
+ * <p>Flag/read-only contract:
+ * <ul>
+ *   <li>Not enrolled (no account/gateway): honest message, portal
+ *       fallback when online. No fake list.</li>
+ *   <li>{@link LearnerFlags} off, shell read-only routing
+ *       (native_readonly_offline while offline), or a parent/student
+ *       account: search/detail still work against the replica, the
+ *       register/edit/archive form is hidden, and this adapter refuses
+ *       writes before they reach the repository (which refuses too).</li>
+ *   <li>Writes additionally require the repository's per-stream policy
+ *       (admin or class teacher); a refusal is shown verbatim.</li>
+ * </ul>
+ *
+ * <p>Known view-contract gap: LearnersView has no grade-change
+ * callback, so the stream spinner is filled with every stream on the
+ * device labelled "Grade - Stream" and LearnerRepository validates
+ * that the chosen stream belongs to the chosen grade. That keeps
+ * register/edit genuinely usable without inventing a selection.
+ */
+public final class LearnersModule implements ShellTabModule {
+    /** Public no-argument constructor required by the shell loader. */
+    public LearnersModule() { }
+
+    private interface Work<T> { T run() throws Exception; }
+    private interface Done<T> { void onDone(T value); }
+
+    @Override
+    public View createView(final ShellModuleContext shell) {
+        if (!shell.enrolled()) {
+            return messageView(shell, "Learners",
+                    "Offline mode is not set up on this device yet. Sign in "
+                            + "online and finish offline setup before relying "
+                            + "on learner records without internet.",
+                    "learners");
+        }
+        final LearnerFlags flags = LearnerFlags.fromContext(shell.context);
+        final boolean staff = "super_admin".equals(shell.role)
+                || "admin".equals(shell.role) || "teacher".equals(shell.role);
+        final boolean writesEnabled =
+                flags.learnersCrudEnabled() && !shell.readOnly && staff;
+
+        final LearnersView view = new LearnersView(shell.context);
+        view.setReadOnly(!writesEnabled);
+        if (!flags.learnersCrudEnabled()) {
+            view.showMessage("Learner records on this device (read-only). "
+                    + "Registering and editing learners in the app is not "
+                    + "enabled on this device yet.");
+        } else if (shell.readOnly) {
+            view.showMessage("You are offline in read-only mode, so learner "
+                    + "records cannot be changed right now.");
+        } else if (!staff) {
+            view.showMessage("Your linked learner records on this device.");
+        } else {
+            view.showMessage("Loading learner records saved on this device...");
+        }
+
+        final Session session = new Session(shell, view, writesEnabled);
+        view.setListener(session);
+        session.loadOptionsAndInitialSearch();
+        return view;
+    }
+
+    /** One tab instance: repository handle plus in-flight guard. */
+    private static final class Session implements LearnersView.Listener {
+        private final ShellModuleContext shell;
+        private final LearnersView view;
+        private final boolean writesEnabled;
+        private LearnerRepository repository;
+        private boolean busy;
+        private String lastQuery = "";
+
+        Session(ShellModuleContext shell, LearnersView view,
+                boolean writesEnabled) {
+            this.shell = shell;
+            this.view = view;
+            this.writesEnabled = writesEnabled;
+        }
+
+        void loadOptionsAndInitialSearch() {
+            shell.gateway.loadStructure(
+                    new ShellDataGateway.Callback<ShellDataGateway.Structure>() {
+                        @Override public void onResult(
+                                ShellDataGateway.Structure structure) {
+                            List<LearnersView.Option> grades =
+                                    new ArrayList<LearnersView.Option>();
+                            if (structure.grades != null) {
+                                for (ShellDataGateway.Option grade
+                                        : structure.grades) {
+                                    grades.add(new LearnersView.Option(
+                                            grade.id, grade.label));
+                                }
+                            }
+                            view.setGrades(grades);
+                            loadAllStreams(structure.grades);
+                        }
+                        @Override public void onError(String message) {
+                            view.showMessage(message);
+                        }
+                    });
+            shell.gateway.loadDatabase(
+                    new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                        @Override public void onResult(MukuyuNativeDatabase db) {
+                            repository = new LearnerRepository(db,
+                                    shell.accountId, shell.schoolId,
+                                    LearnerFlags.fromContext(shell.context));
+                            search("");
+                        }
+                        @Override public void onError(String message) {
+                            view.showMessage(message);
+                        }
+                    });
+        }
+
+        /**
+         * Every stream on the device, labelled with its grade, because
+         * the view cannot tell the host when the grade spinner changes.
+         * The repository rejects a stream that is not in the chosen
+         * grade, so a mismatched pair can never be saved.
+         */
+        private void loadAllStreams(
+                final List<ShellDataGateway.Option> grades) {
+            final List<LearnersView.Option> streams =
+                    new ArrayList<LearnersView.Option>();
+            if (grades == null || grades.isEmpty()) {
+                view.setStreams(streams);
+                return;
+            }
+            final int[] remaining = new int[]{grades.size()};
+            for (final ShellDataGateway.Option grade : grades) {
+                shell.gateway.loadStreams(grade.id,
+                        new ShellDataGateway.Callback<
+                                List<ShellDataGateway.Option>>() {
+                            @Override public void onResult(
+                                    List<ShellDataGateway.Option> rows) {
+                                if (rows != null) {
+                                    for (ShellDataGateway.Option stream
+                                            : rows) {
+                                        streams.add(new LearnersView.Option(
+                                                stream.id,
+                                                grade.label + " - "
+                                                        + stream.label));
+                                    }
+                                }
+                                if (--remaining[0] == 0) {
+                                    view.setStreams(streams);
+                                }
+                            }
+                            @Override public void onError(String message) {
+                                if (--remaining[0] == 0) {
+                                    view.setStreams(streams);
+                                }
+                                view.showMessage(message);
+                            }
+                        });
+            }
+        }
+
+        // ---------------------------------------------------- listener
+
+        @Override public void onSearch(String query) {
+            search(query == null ? "" : query);
+        }
+
+        @Override public void onOpenLearner(final String learnerId) {
+            run(new Work<LearnerRepository.Detail>() {
+                @Override public LearnerRepository.Detail run() {
+                    return repository.detail(learnerId);
+                }
+            }, new Done<LearnerRepository.Detail>() {
+                @Override public void onDone(LearnerRepository.Detail detail) {
+                    if (detail != null && detail.summary != null) {
+                        shell.selection.learnerId = detail.summary.id;
+                        shell.selection.learnerLabel = detail.summary.fullName;
+                        if (detail.summary.gradeId != null) {
+                            shell.selection.gradeId = detail.summary.gradeId;
+                            shell.selection.gradeLabel = detail.summary.gradeName;
+                        }
+                        if (detail.summary.streamId != null) {
+                            shell.selection.streamId = detail.summary.streamId;
+                            shell.selection.streamLabel =
+                                    detail.summary.streamName;
+                        }
+                    }
+                    view.showDetail(detail);
+                }
+            });
+        }
+
+        @Override public void onRegister(final LearnerInput input,
+                                         final GuardianInput guardian,
+                                         final boolean confirmNotDuplicate) {
+            if (!requireWrites()) return;
+            run(new Work<LearnerRepository.SaveResult>() {
+                @Override public LearnerRepository.SaveResult run()
+                        throws Exception {
+                    return repository.register(input, guardian,
+                            confirmNotDuplicate);
+                }
+            }, new Done<LearnerRepository.SaveResult>() {
+                @Override public void onDone(
+                        LearnerRepository.SaveResult result) {
+                    view.clearForm();
+                    view.showMessage(result.admissionAssignedOnSync
+                            ? "Learner saved on this device. The admission "
+                                    + "number will be assigned when it syncs."
+                            : "Learner saved on this device and queued to sync.");
+                    searchThenOpen(result.learnerId);
+                }
+            });
+        }
+
+        @Override public void onEdit(final String learnerId,
+                                     final LearnerInput input,
+                                     final GuardianInput guardian) {
+            if (!requireWrites()) return;
+            run(new Work<LearnerRepository.SaveResult>() {
+                @Override public LearnerRepository.SaveResult run()
+                        throws Exception {
+                    return repository.edit(learnerId, input, guardian);
+                }
+            }, new Done<LearnerRepository.SaveResult>() {
+                @Override public void onDone(
+                        LearnerRepository.SaveResult result) {
+                    view.showMessage("Changes saved on this device and "
+                            + "queued to sync.");
+                    searchThenOpen(result.learnerId);
+                }
+            });
+        }
+
+        @Override public void onArchive(final String learnerId) {
+            if (!requireWrites()) return;
+            // Archiving is destructive locally and queues a tombstone;
+            // never do it on a single tap without confirmation.
+            new AlertDialog.Builder(shell.context)
+                    .setTitle("Archive learner")
+                    .setMessage("Archive this learner? They will be removed "
+                            + "from active lists on this device and the "
+                            + "archive will be sent to the school system "
+                            + "when this device syncs.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Archive",
+                            new DialogInterface.OnClickListener() {
+                                @Override public void onClick(
+                                        DialogInterface dialog, int which) {
+                                    archiveConfirmed(learnerId);
+                                }
+                            })
+                    .show();
+        }
+
+        private void archiveConfirmed(final String learnerId) {
+            run(new Work<Boolean>() {
+                @Override public Boolean run() {
+                    repository.archive(learnerId);
+                    return Boolean.TRUE;
+                }
+            }, new Done<Boolean>() {
+                @Override public void onDone(Boolean value) {
+                    view.clearForm();
+                    view.showMessage("Learner archived on this device and "
+                            + "queued to sync.");
+                    search(lastQuery);
+                }
+            });
+        }
+
+        // ------------------------------------------------------ helpers
+
+        private void search(final String query) {
+            lastQuery = query;
+            run(new Work<List<LearnerRepository.Summary>>() {
+                @Override public List<LearnerRepository.Summary> run() {
+                    return repository.search(query, 200, 0);
+                }
+            }, new Done<List<LearnerRepository.Summary>>() {
+                @Override public void onDone(
+                        List<LearnerRepository.Summary> results) {
+                    view.showResults(results);
+                }
+            });
+        }
+
+        /** Refresh results, then reopen the saved learner (busy-safe). */
+        private void searchThenOpen(final String learnerId) {
+            final String query = lastQuery;
+            run(new Work<List<LearnerRepository.Summary>>() {
+                @Override public List<LearnerRepository.Summary> run() {
+                    return repository.search(query, 200, 0);
+                }
+            }, new Done<List<LearnerRepository.Summary>>() {
+                @Override public void onDone(
+                        List<LearnerRepository.Summary> results) {
+                    view.showResults(results);
+                    onOpenLearner(learnerId);
+                }
+            });
+        }
+
+        private boolean requireWrites() {
+            if (writesEnabled) return true;
+            view.showMessage(shell.readOnly
+                    ? "You are offline in read-only mode, so learner "
+                            + "records cannot be changed right now."
+                    : "Registering and editing learners in the app is not "
+                            + "enabled for this account on this device yet.");
+            return false;
+        }
+
+        /**
+         * Repository work on the gateway background executor; the
+         * callback (main thread) applies the result or shows the
+         * repository's teacher-safe refusal. A possible-duplicate
+         * refusal reveals the view's confirmation box instead of
+         * failing silently.
+         */
+        private <T> void run(final Work<T> work, final Done<T> done) {
+            if (repository == null) {
+                view.showMessage("Learner records are still loading. "
+                        + "Try again in a moment.");
+                return;
+            }
+            if (busy) {
+                view.showMessage("Please wait for the current action to "
+                        + "finish.");
+                return;
+            }
+            busy = true;
+            final Object[] result = new Object[1];
+            final Exception[] failure = new Exception[1];
+            shell.gateway.runBackground(new Runnable() {
+                @Override public void run() {
+                    try {
+                        result[0] = work.run();
+                    } catch (Exception e) {
+                        failure[0] = e;
+                    }
+                }
+            }, new ShellDataGateway.Callback<Boolean>() {
+                @Override public void onResult(Boolean ignored) {
+                    busy = false;
+                    if (failure[0] != null) {
+                        showFailure(failure[0]);
+                        return;
+                    }
+                    @SuppressWarnings("unchecked")
+                    T value = (T) result[0];
+                    done.onDone(value);
+                }
+                @Override public void onError(String message) {
+                    busy = false;
+                    view.showMessage(message);
+                }
+            });
+        }
+
+        private void showFailure(Exception failure) {
+            if (failure instanceof LearnerRepository
+                    .DuplicateLearnerException) {
+                view.showDuplicateConfirmation(
+                        ((LearnerRepository.DuplicateLearnerException)
+                                failure).existingName);
+                return;
+            }
+            String message = failure.getMessage();
+            view.showMessage(message == null || message.trim().isEmpty()
+                    ? "Something went wrong. Nothing was changed."
+                    : message);
+        }
+    }
+
+    private static View messageView(final ShellModuleContext shell,
+                                    String title, String body,
+                                    final String routeKey) {
+        Context context = shell.context;
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(16 * context.getResources()
+                .getDisplayMetrics().density);
+        column.setPadding(pad, pad, pad, pad);
+        TextView heading = new TextView(context);
+        heading.setText(title);
+        heading.setTextSize(20);
+        column.addView(heading);
+        TextView text = new TextView(context);
+        text.setText(body);
+        column.addView(text);
+        if (shell.online && shell.navigator != null) {
+            Button portal = new Button(context);
+            portal.setText("Open in school portal");
+            portal.setMinHeight(Math.round(48 * context.getResources()
+                    .getDisplayMetrics().density));
+            portal.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    shell.navigator.openPortal(routeKey);
+                }
+            });
+            column.addView(portal);
+        }
+        ScrollView scroll = new ScrollView(context);
+        scroll.addView(column);
+        return scroll;
+    }
+}

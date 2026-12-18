@@ -3,6 +3,7 @@ package com.mukuyujuniorschool.portal.shell;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -17,6 +18,13 @@ import java.util.List;
  * compact/comfortable density, zoom 0.8x–1.6x via text scaling, brand
  * tokens, and TalkBack descriptions per row. No clipped columns: the
  * table sizes to content and scrolls instead.
+ *
+ * <p>Shell-wiring tranche: rows are focusable with a single spoken
+ * description (header: value pairs) so TalkBack users on the Redmi
+ * 14C can move row by row instead of cell by cell; zoom changes are
+ * announced; comfortable density keeps 48dp row height. Pinch zoom is
+ * deliberately not faked here — the shell provides labelled zoom
+ * in/out buttons, which are also the accessible path.
  */
 public final class DenseTableView extends LinearLayout {
     public static final float MIN_ZOOM = 0.8f;
@@ -68,10 +76,16 @@ public final class DenseTableView extends LinearLayout {
 
     public boolean isCompact() { return compact; }
 
-    /** Pinch/button zoom, clamped to the design range. */
+    /** Button zoom, clamped to the design range and announced. */
     public void setZoom(float zoom) {
-        this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+        float clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+        boolean changed = clamped != this.zoom;
+        this.zoom = clamped;
         render();
+        if (changed) {
+            announceForAccessibility("Table zoom "
+                    + Math.round(clamped * 100) + " percent");
+        }
     }
 
     public float zoom() { return zoom; }
@@ -80,9 +94,14 @@ public final class DenseTableView extends LinearLayout {
         headerTable.removeAllViews();
         bodyTable.removeAllViews();
         TableRow headerRow = new TableRow(getContext());
-        for (String header : headers) {
-            headerRow.addView(cell(header, true));
+        StringBuilder headerDescription = new StringBuilder("Columns: ");
+        for (int i = 0; i < headers.length; i++) {
+            headerRow.addView(cell(headers[i], true));
+            if (i > 0) headerDescription.append(", ");
+            headerDescription.append(headers[i]);
         }
+        headerRow.setContentDescription(headerDescription.toString());
+        headerRow.setFocusable(true);
         headerTable.addView(headerRow);
         if (rows == null) return;
         int index = 0;
@@ -91,14 +110,23 @@ public final class DenseTableView extends LinearLayout {
             tableRow.setBackgroundColor(
                     index % 2 == 0 ? BrandTokens.CARD : BrandTokens.PAPER);
             StringBuilder description = new StringBuilder();
+            description.append("Row ").append(index + 1).append(" of ")
+                    .append(rows.size()).append(". ");
             for (int i = 0; i < row.length; i++) {
-                tableRow.addView(cell(row[i], false));
+                TextView cell = cell(row[i], false);
+                // Row speaks as one unit; cells are not separate stops.
+                cell.setImportantForAccessibility(
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                tableRow.addView(cell);
                 if (i < headers.length) {
-                    if (description.length() > 0) description.append(", ");
-                    description.append(headers[i]).append(": ").append(row[i]);
+                    if (i > 0) description.append(", ");
+                    description.append(headers[i]).append(": ")
+                            .append(row[i] == null ? "blank" : row[i]);
                 }
             }
             tableRow.setContentDescription(description.toString());
+            tableRow.setFocusable(true);
+            tableRow.setMinimumHeight(dp(compact ? 32 : 48));
             bodyTable.addView(tableRow);
             index++;
         }
