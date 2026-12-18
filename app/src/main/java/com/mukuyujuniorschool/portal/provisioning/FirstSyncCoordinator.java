@@ -1,0 +1,281 @@
+package com.mukuyujuniorschool.portal.provisioning;
+
+import android.content.Context;
+import android.os.Build;
+import com.mukuyujuniorschool.portal.BuildConfig;
+import com.mukuyujuniorschool.portal.structured.AccountProfileEntity;
+import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.PermissionSnapshotEntity;
+import com.mukuyujuniorschool.portal.sync.NativeSyncClient;
+import com.mukuyujuniorschool.portal.sync.NativeSyncFlags;
+import com.mukuyujuniorschool.portal.sync.SyncEngine;
+import com.mukuyujuniorschool.portal.sync.SyncManifestStore;
+import com.mukuyujuniorschool.portal.sync.SyncTime;
+import java.io.IOException;
+import org.json.JSONObject;
+
+/**
+ * First-sync provisioning (design sections 1.3, 6): capabilities →
+ * online login/enrolment → PIN setup seam → bootstrap with per-module
+ * progress → delta reconciliation → integrity verification → READY.
+ * READY is reached only when ReadinessVerifier passes against the
+ * bootstrap manifest; any failure leaves a distinct resumable state
+ * and preserves all local work. Flag-gated and inert by default.
+ *
+ * Secrets: the password is passed through to the login call only and
+ * never stored or logged; the device token is wrapped immediately via
+ * the injected TokenWrapper (A4 key material). If no wrapper is
+ * available provisioning fails closed with KEY_UNAVAILABLE rather
+ * than storing a plaintext token.
+ */
+public final class FirstSyncCoordinator {
+    /** Wraps/unwraps the device token with A4-derived key material. */
+    public interface TokenWrapper {
+        String wrap(String deviceToken) throws Exception;
+        String unwrap(String tokenCipher) throws Exception;
+    }
+
+    /** PIN enrolment seam owned by offline auth (A4). */
+    public interface PinEnroller {
+        boolean isEnrolled(String accountId);
+        void enrol(String accountId, String role, String grantValidUntil) throws Exception;
+    }
+
+    public interface ProgressListener {
+        void onStage(ProvisioningState.Stage stage, String detail);
+        void onModuleProgress(String entity, int applied, int expected);
+    }
+
+    public static final class Result {
+        public boolean ready;
+        public ReadinessVerifier.ReadyReport report;
+        public String failureCode;
+        public String failureMessage;
+        public String requestId;
+    }
+
+    private final MukuyuNativeDatabase db;
+    private final NativeSyncFlags syncFlags;
+    private final ProvisioningFlags provisioningFlags;
+    private final NativeSyncClient client;
+    private final SyncManifestStore manifestStore;
+    private final ProvisioningState state;
+    private final TokenWrapper tokenWrapper;
+    private final PinEnroller pinEnroller;
+    private ProgressListener progressListener;
+
+    public FirstSyncCoordinator(Context context, MukuyuNativeDatabase db,
+                                NativeSyncFlags syncFlags,
+                                ProvisioningFlags provisioningFlags,
+                                NativeSyncClient client,
+                                TokenWrapper tokenWrapper, PinEnroller pinEnroller) {
+        this.db = db;
+        this.syncFlags = syncFlags;
+        this.provisioningFlags = provisioningFlags;
+        this.client = client;
+        this.manifestStore = new SyncManifestStore(context);
+        this.state = new ProvisioningState(context);
+        this.tokenWrapper = tokenWrapper;
+        this.pinEnroller = pinEnroller;
+    }
+
+    public void setProgressListener(ProgressListener listener) {
+        this.progressListener = listener;
+    }
+
+    public ProvisioningState state() { return state; }
+
+    /**
+     * Run or resume first sync. Blocking; background thread only.
+     * When a previous run was interrupted after login, pass the same
+     * credentials again or resume with {@link #resume(String)} using a
+     * token unwrapped by the caller.
+     */
+    public Result provision(String email, String password, String installationId,
+                            String deviceName) {
+        Result result = new Result();
+        if (!provisioningFlags.firstSyncEnabled() || !syncFlags.engineEnabled()) {
+            result.failureCode = "DISABLED";
+            result.failureMessage = "Offline setup is not enabled yet.";
+            return result;
+        }
+        try {
+            transition(ProvisioningState.Stage.CAPABILITIES, null, null,
+                    "Checking the school system…");
+            NativeSyncClient.Capabilities capabilities = client.capabilities();
+            if (!capabilities.featureNativeAuth) {
+                return fail(result, "SYNC_DISABLED",
+                        "Offline setup is not open yet. Please try again later.");
+            }
+            transition(ProvisioningState.Stage.LOGIN, null, null, "Signing in…");
+            NativeSyncClient.LoginResult login = client.login(email, password,
+                    installationId, deviceName, BuildConfig.VERSION_CODE,
+                    Build.VERSION.SDK_INT);
+            String accountId = login.actor == null ? null
+                    : optString(login.actor, "id");
+            String role = login.actor == null ? null
+                    : optString(login.actor, "role");
+            if (accountId == null || login.deviceToken == null) {
+                return fail(result, "INTERNAL",
+                        "Sign-in did not return an account. Please try again.");
+            }
+            if (!capabilities.enrolmentOpenFor(role)) {
+                return fail(result, "ENROLMENT_CLOSED_FOR_ROLE",
+                        "Offline setup is not open for your role yet.");
+            }
+            storeEnrolment(login, accountId, role);
+            return continueAfterLogin(result, accountId, role,
+                    login.deviceToken, grantValidUntil(login));
+        } catch (NativeSyncClient.ApiException e) {
+            result.requestId = e.requestId;
+            return fail(result, e.code, e.getMessage());
+        } catch (IOException e) {
+            return fail(result, "NETWORK",
+                    "No connection to the school system. Setup can resume when online.");
+        } catch (Exception e) {
+            return fail(result, "KEY_UNAVAILABLE",
+                    "This device could not secure offline access. Nothing was erased.");
+        }
+    }
+
+    /** Resume an interrupted first sync with an already-unwrapped token. */
+    public Result resume(String deviceToken) {
+        Result result = new Result();
+        if (!provisioningFlags.firstSyncEnabled() || !syncFlags.engineEnabled()) {
+            result.failureCode = "DISABLED";
+            result.failureMessage = "Offline setup is not enabled yet.";
+            return result;
+        }
+        if (state.accountId == null || deviceToken == null) {
+            return fail(result, "NOT_ENROLLED",
+                    "Offline setup has not started on this device.");
+        }
+        DeviceEnrolmentEntity enrolment = db.syncDao().deviceEnrolment(state.accountId);
+        String grant = enrolment == null ? null : enrolment.grantValidUntil;
+        return continueAfterLogin(result, state.accountId, state.role, deviceToken, grant);
+    }
+
+    private Result continueAfterLogin(Result result, String accountId, String role,
+                                      String deviceToken, String grantValidUntil) {
+        try {
+            if (pinEnroller != null && !pinEnroller.isEnrolled(accountId)) {
+                transition(ProvisioningState.Stage.PIN_SETUP, accountId, role,
+                        "Setting up your offline PIN…");
+                pinEnroller.enrol(accountId, role, grantValidUntil);
+            }
+            transition(ProvisioningState.Stage.BOOTSTRAP, accountId, role,
+                    "Downloading your offline records…");
+            SyncEngine engine = new SyncEngine(db, accountId, "", syncFlags, client,
+                    manifestStore);
+            engine.setProgressListener((stage, applied, expected) -> {
+                if (progressListener != null) {
+                    progressListener.onModuleProgress(stage, applied, expected);
+                }
+            });
+            SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
+            if (outcome.errorCode != null) {
+                return fail(result, outcome.errorCode, outcome.errorMessage);
+            }
+            transition(ProvisioningState.Stage.VERIFY, accountId, role,
+                    "Checking offline records…");
+            ReadinessVerifier verifier = new ReadinessVerifier(db, manifestStore);
+            ReadinessVerifier.ReadyReport report =
+                    verifier.verify(accountId, -1, System.currentTimeMillis());
+            result.report = report;
+            if (report.isReady()) {
+                transition(ProvisioningState.Stage.READY, accountId, role,
+                        report.banner());
+                result.ready = true;
+                return result;
+            }
+            return fail(result, report.state.name(),
+                    "Offline setup is not complete yet: " + report.failedChecks);
+        } catch (Exception e) {
+            return fail(result, "INTERNAL",
+                    "Offline setup did not finish. It can resume; nothing was erased.");
+        }
+    }
+
+    private void storeEnrolment(NativeSyncClient.LoginResult login, String accountId,
+                                String role) throws Exception {
+        if (tokenWrapper == null) {
+            throw new IllegalStateException("No token wrapper available.");
+        }
+        String tokenCipher = tokenWrapper.wrap(login.deviceToken);
+        DeviceEnrolmentEntity enrolment = new DeviceEnrolmentEntity();
+        enrolment.id = "enrolment:" + accountId;
+        enrolment.accountId = accountId;
+        enrolment.schoolId = "";
+        enrolment.deviceId = login.deviceId;
+        enrolment.tokenCipher = tokenCipher;
+        enrolment.tokenExpiresAt = login.tokenExpiresAt;
+        enrolment.grantId = login.offlineGrant == null ? null
+                : optString(login.offlineGrant, "grantId");
+        enrolment.grantValidUntil = grantValidUntil(login);
+        enrolment.enrolledAt = SyncTime.nowIso();
+        enrolment.revokedAt = null;
+        db.syncDao().upsertDeviceEnrolment(enrolment);
+
+        AccountProfileEntity profile = new AccountProfileEntity();
+        profile.id = accountId;
+        profile.accountId = accountId;
+        profile.schoolId = "";
+        profile.fullName = login.actor == null ? ""
+                : valueOrEmpty(optString(login.actor, "fullName"));
+        profile.role = role == null ? "" : role;
+        profile.email = login.actor == null ? null
+                : optString(login.actor, "email");
+        profile.learnerId = login.actor == null ? null
+                : optString(login.actor, "learnerId");
+        profile.isDeputy = login.actor != null
+                && login.actor.optBoolean("isDeputy", false);
+        profile.syncState = "clean";
+        profile.lastSyncedAt = SyncTime.nowIso();
+        db.accountDao().upsertAccountProfile(profile);
+
+        PermissionSnapshotEntity snapshot = new PermissionSnapshotEntity();
+        snapshot.id = "permissions:" + accountId;
+        snapshot.accountId = accountId;
+        snapshot.schoolId = "";
+        snapshot.capabilitiesJson =
+                login.capabilities == null ? "{}" : login.capabilities.toString();
+        snapshot.dataScopeVersion = valueOrEmpty(login.dataScopeVersion);
+        snapshot.capabilityVersion = valueOrEmpty(login.capabilityVersion);
+        snapshot.capturedAt = SyncTime.nowIso();
+        snapshot.expiresAt = grantValidUntil(login);
+        snapshot.syncState = "clean";
+        snapshot.lastSyncedAt = SyncTime.nowIso();
+        db.accountDao().upsertPermissionSnapshot(snapshot);
+    }
+
+    private static String grantValidUntil(NativeSyncClient.LoginResult login) {
+        JSONObject grant = login.offlineGrant;
+        return grant == null ? null : optString(grant, "validUntil");
+    }
+
+    /** Null-safe string field: missing, JSON null or empty becomes null. */
+    private static String optString(JSONObject object, String key) {
+        if (object == null || object.isNull(key)) return null;
+        String value = object.optString(key, null);
+        return value == null || value.isEmpty() ? null : value;
+    }
+
+    private static String valueOrEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private void transition(ProvisioningState.Stage stage, String accountId, String role,
+                            String detail) {
+        state.transition(stage, accountId, role);
+        if (progressListener != null) progressListener.onStage(stage, detail);
+    }
+
+    private Result fail(Result result, String code, String message) {
+        state.fail(code, message);
+        result.failureCode = code;
+        result.failureMessage = message;
+        result.ready = false;
+        return result;
+    }
+}
