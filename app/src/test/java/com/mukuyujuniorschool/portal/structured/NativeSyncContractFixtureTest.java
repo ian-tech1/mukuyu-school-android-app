@@ -1,0 +1,39 @@
+package com.mukuyujuniorschool.portal.structured;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
+import org.junit.Test;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Guards the shared native-sync contract fixture. The duplicate fixture in
+ * the server repository (ian-tech1/mukuyujs) must stay byte-identical in
+ * content; change both together and bump protocol/registry versions as
+ * the contract requires.
+ */
+public final class NativeSyncContractFixtureTest {
+    @Test
+    public void contractFixtureShape() throws Exception {
+        InputStream in = getClass().getResourceAsStream("/native-sync-contract.json");
+        assertNotNull("native-sync-contract.json on test classpath", in);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[4096];
+        int read;
+        while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+        in.close();
+        JSONObject contract = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        assertEquals(1, contract.getInt("protocolVersion"));
+        assertEquals(1, contract.getInt("registryVersion"));
+        assertEquals(3, contract.getJSONArray("entities").length());
+        JSONObject op = contract.getJSONObject("operationExample");
+        assertEquals("marks", op.getString("entity"));
+        assertEquals("upsert", op.getString("kind"));
+        assertEquals(74, op.getJSONObject("data").getInt("score"));
+        assertTrue(op.isNull("baseHash"));
+        assertEquals(5, contract.getJSONArray("statuses").length());
+    }
+}
