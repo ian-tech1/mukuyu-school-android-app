@@ -352,6 +352,52 @@ public final class OfflineCacheStore {
             if (current != null && !actorHash.equals(current.actorHash) && dao.hasQueuedOperations()) {
                 throw new GeneralSecurityException("The signed-in account changed while offline edits are pending. The existing workspace and queued edits were preserved.");
             }
+            if (current != null && actorHash.equals(current.actorHash)) {
+                // Same-actor re-save (e.g. a newer login/workspace handoff)
+                // must not erase the separately cached module GET snapshots
+                // stored inside the previous envelope. Preserve allow-listed
+                // entries with their original savedAt timestamps, let any
+                // module caches in the incoming handoff win per key, then
+                // re-validate the merged envelope before encrypting. A
+                // different actor never inherits the previous caches: this
+                // branch is same-actor only, and module reads stay
+                // actor-bound. If the previous envelope is unreadable, the
+                // authenticated incoming workspace still saves (module
+                // caches are re-fetchable GET snapshots, not pending work);
+                // only the exception type is logged.
+                try {
+                    JSONObject previousEnvelope = new JSONObject(decrypt(current.payloadCipher));
+                    JSONObject previousModules = previousEnvelope.optJSONObject("moduleCaches");
+                    if (previousModules != null) {
+                        JSONObject mergedModules = new JSONObject();
+                        java.util.Iterator<String> keys = previousModules.keys();
+                        while (keys.hasNext()) {
+                            String key = keys.next();
+                            JSONObject entry = previousModules.optJSONObject(key);
+                            if (AUTHORIZED_MODULE_KEYS.contains(key) && entry != null
+                                && entry.has("data") && !entry.optString("savedAt", "").isEmpty()) {
+                                mergedModules.put(key, entry);
+                            }
+                        }
+                        JSONObject incomingModules = workspace.optJSONObject("moduleCaches");
+                        if (incomingModules != null) {
+                            java.util.Iterator<String> incomingKeys = incomingModules.keys();
+                            while (incomingKeys.hasNext()) {
+                                String key = incomingKeys.next();
+                                mergedModules.put(key, incomingModules.get(key));
+                            }
+                        }
+                        if (mergedModules.length() > 0) {
+                            workspace.put("moduleCaches", mergedModules);
+                            workspace = AuthorizedWorkspaceValidator.validate(actorId, workspace.toString());
+                        }
+                    }
+                } catch (Exception preservationFailure) {
+                    Log.w("OfflineCacheStore", "Previous module caches could not be preserved ("
+                        + preservationFailure.getClass().getSimpleName()
+                        + "); the authenticated workspace was still saved.");
+                }
+            }
             String timestamp = currentTimestamp();
             byte[] encrypted = encrypt(workspace.toString());
             AuthorizedWorkspaceEntity row = new AuthorizedWorkspaceEntity(1, actorHash, encrypted, timestamp);
