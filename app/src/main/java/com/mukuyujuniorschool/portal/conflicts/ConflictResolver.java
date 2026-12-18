@@ -1,0 +1,272 @@
+package com.mukuyujuniorschool.portal.conflicts;
+
+
+import android.database.Cursor;
+import androidx.sqlite.db.SupportSQLiteDatabase;
+import com.mukuyujuniorschool.portal.structured.ConflictEntity;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.OutboxOperationEntity;
+import com.mukuyujuniorschool.portal.sync.NativeSyncClient;
+import com.mukuyujuniorschool.portal.sync.OutboxWriter;
+import com.mukuyujuniorschool.portal.sync.RowApplier;
+import com.mukuyujuniorschool.portal.sync.SyncEntityRegistry;
+import com.mukuyujuniorschool.portal.sync.SyncTime;
+import java.util.List;
+import org.json.JSONObject;
+
+/**
+ * A8 conflict resolution + retry, on top of the A5 sync engine.
+ *
+ * Keep mine: the local value is re-queued as a push operation based on
+ * the server version/hash from the conflict, so the next push (S7
+ * contract, flag + server capability gated in SyncEngine) applies it
+ * on top of the current server row instead of conflicting again. The
+ * operation UUID is retained when the conflict came from a push, so a
+ * replay stays idempotent.
+ *
+ * Use school system: the server row is applied locally through the A5
+ * RowApplier allow-list, the queued local operation is discarded, and
+ * the conflict is marked resolved. A server delete tombstones the
+ * local row. Nothing is silently overwritten without this choice.
+ *
+ * Flag-gated/inert: nothing constructs this in production yet; the
+ * shell (A6) wires it when provisioning (A7) enables native sync.
+ */
+public final class ConflictResolver {
+    public static final class Counts {
+        public int pending;
+        public int failed;
+        public int conflicts;
+        public int blocked;
+    }
+
+    private final MukuyuNativeDatabase db;
+    private final String accountId;
+    private final String schoolId;
+
+    public ConflictResolver(MukuyuNativeDatabase db, String accountId, String schoolId) {
+        this.db = db;
+        this.accountId = accountId;
+        this.schoolId = schoolId == null ? "" : schoolId;
+    }
+
+    public Counts counts() {
+        Counts counts = new Counts();
+        counts.pending = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_PENDING)
+                + db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_IN_FLIGHT);
+        counts.failed = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_FAILED);
+        counts.blocked = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_BLOCKED);
+        counts.conflicts = openConflicts(500, 0).size();
+        return counts;
+    }
+
+    public List<ConflictEntity> openConflicts(int limit, int offset) {
+        return db.syncDao().openConflictsPage(accountId, limit, offset);
+    }
+
+    /** Re-queue failed operations for immediate retry. Returns how many. */
+    public int retryFailed() {
+        final int[] moved = new int[1];
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                SupportSQLiteDatabase sql = writable();
+                Cursor cursor = sql.query(
+                        "SELECT COUNT(*) FROM outbox_operations WHERE account_id = ?"
+                                + " AND state = 'failed'",
+                        new Object[]{accountId});
+                try {
+                    moved[0] = cursor.moveToFirst() ? cursor.getInt(0) : 0;
+                } finally {
+                    cursor.close();
+                }
+                if (moved[0] > 0) {
+                    sql.execSQL("UPDATE outbox_operations SET state = 'pending',"
+                                    + " next_attempt_at = NULL, claimed_at = NULL,"
+                                    + " updated_at = ? WHERE account_id = ? AND state = 'failed'",
+                            new Object[]{SyncTime.nowIso(), accountId});
+                }
+            }
+        });
+        return moved[0];
+    }
+
+    /** Keep the local value: rebase the queued operation on the server row. */
+    public void keepMine(final ConflictEntity conflict) {
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                OutboxOperationEntity op = conflict.operationId == null
+                        || conflict.operationId.isEmpty() ? null
+                        : db.syncDao().outboxOperation(accountId, conflict.operationId);
+                if (op != null) {
+                    writable().execSQL(
+                            "UPDATE outbox_operations SET state = 'pending',"
+                                    + " base_version = ?, base_hash = ?,"
+                                    + " next_attempt_at = NULL, claimed_at = NULL,"
+                                    + " last_error_code = NULL, last_error_message = NULL,"
+                                    + " updated_at = ?"
+                                    + " WHERE account_id = ? AND operation_id = ?",
+                            new Object[]{conflict.serverVersion, conflict.serverHash,
+                                    SyncTime.nowIso(), accountId, op.operationId});
+                } else {
+                    // Pull-side conflict: no queued operation exists yet.
+                    JSONObject data = localRowData(conflict);
+                    if (data == null) {
+                        throw new IllegalStateException(
+                                "This record can no longer be re-sent from this device. "
+                                        + "Use the school system version, then edit it again.");
+                    }
+                    new OutboxWriter(db, accountId, schoolId).enqueue(
+                            conflict.entity, OutboxWriter.KIND_UPSERT, conflict.entityKey,
+                            data, conflict.serverVersion, conflict.serverHash, null, null);
+                }
+                markRowState(conflict, "pending");
+                resolve(conflict);
+            }
+        });
+    }
+
+    /** Use the school system version locally and discard the local change. */
+    public void useServer(final ConflictEntity conflict) {
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (conflict.serverJson == null) {
+                        tombstone(conflict);
+                    } else {
+                        JSONObject data = new JSONObject(conflict.serverJson);
+                        fillKeyFields(conflict, data);
+                        NativeSyncClient.PullChange change = new NativeSyncClient.PullChange();
+                        change.entity = conflict.entity;
+                        change.key = conflict.entityKey;
+                        change.op = "upsert";
+                        change.version = conflict.serverVersion;
+                        // Server data in a conflict may be partial; do not
+                        // hash-verify a merged row. Full rows are verified
+                        // on the next pull.
+                        change.hash = null;
+                        change.data = data;
+                        new RowApplier(db, accountId, schoolId).applyPullChange(change);
+                    }
+                } catch (Exception e) {
+                    throw new IllegalStateException(
+                            "Could not apply the school system version: " + e.getMessage(), e);
+                }
+                if (conflict.operationId != null && !conflict.operationId.isEmpty()) {
+                    db.syncDao().deleteOutbox(accountId, conflict.operationId);
+                }
+                resolve(conflict);
+            }
+        });
+    }
+
+    private void resolve(ConflictEntity conflict) {
+        conflict.state = "resolved";
+        conflict.resolvedAt = SyncTime.nowIso();
+        db.syncDao().upsertConflict(conflict);
+    }
+
+    private void fillKeyFields(ConflictEntity conflict, JSONObject data) throws Exception {
+        SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(conflict.entity);
+        if (def == null) return;
+        String[] parts = SyncEntityRegistry.parseEntityKey(conflict.entityKey);
+        for (int i = 0; i < def.keyFields.length && i < parts.length; i++) {
+            if (!data.has(def.keyFields[i])) data.put(def.keyFields[i], parts[i]);
+        }
+    }
+
+    private void tombstone(ConflictEntity conflict) {
+        SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(conflict.entity);
+        if (def == null || !def.isMapped() || def.pkColumns.length == 0) return;
+        String[] parts = SyncEntityRegistry.parseEntityKey(conflict.entityKey);
+        StringBuilder sql = new StringBuilder("UPDATE ").append(def.table)
+                .append(" SET is_tombstone = 1, sync_state = 'clean' WHERE account_id = ?");
+        Object[] args = new Object[parts.length + 1];
+        args[0] = accountId;
+        for (int i = 0; i < def.pkColumns.length && i < parts.length; i++) {
+            sql.append(" AND ").append(def.pkColumns[i]).append(" = ?");
+            args[i + 1] = parts[i];
+        }
+        writable().execSQL(sql.toString(), args);
+    }
+
+    private void markRowState(ConflictEntity conflict, String state) {
+        SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(conflict.entity);
+        if (def == null || !def.isMapped() || def.pkColumns.length == 0) return;
+        String[] parts = SyncEntityRegistry.parseEntityKey(conflict.entityKey);
+        StringBuilder sql = new StringBuilder("UPDATE ").append(def.table)
+                .append(" SET sync_state = ? WHERE account_id = ?");
+        Object[] args = new Object[parts.length + 2];
+        args[0] = state;
+        args[1] = accountId;
+        for (int i = 0; i < def.pkColumns.length && i < parts.length; i++) {
+            sql.append(" AND ").append(def.pkColumns[i]).append(" = ?");
+            args[i + 2] = parts[i];
+        }
+        writable().execSQL(sql.toString(), args);
+    }
+
+    /**
+     * Rebuild a full-row payload from the local table for the entities
+     * Phase 2 edits offline. Returns null for anything else (fail
+     * closed rather than pushing a partial row).
+     */
+    private JSONObject localRowData(ConflictEntity conflict) {
+        String[][] columns;
+        if ("marks".equals(conflict.entity)) {
+            columns = new String[][]{
+                    {"learner_id", "learnerId"}, {"subject_id", "subjectId"},
+                    {"exam_id", "examId"}, {"score", "score"}, {"year_id", "yearId"},
+                    {"term_id", "termId"}, {"grade_id", "gradeId"},
+                    {"stream_id", "streamId"}, {"status", "status"}};
+        } else if ("daily_attendance".equals(conflict.entity)) {
+            columns = new String[][]{
+                    {"learner_id", "learnerId"}, {"attendance_date", "attendanceDate"},
+                    {"grade_id", "gradeId"}, {"stream_id", "streamId"},
+                    {"status", "status"}, {"note", "note"}};
+        } else if ("learners".equals(conflict.entity)) {
+            columns = new String[][]{
+                    {"id", "id"}, {"full_name", "fullName"}, {"grade_id", "gradeId"},
+                    {"stream_id", "streamId"}, {"status", "status"},
+                    {"admission_number", "admissionNumber"}, {"gender", "gender"}};
+        } else {
+            return null;
+        }
+        SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(conflict.entity);
+        String[] parts = SyncEntityRegistry.parseEntityKey(conflict.entityKey);
+        StringBuilder select = new StringBuilder("SELECT ");
+        for (int i = 0; i < columns.length; i++) {
+            if (i > 0) select.append(", ");
+            select.append(columns[i][0]);
+        }
+        select.append(" FROM ").append(def.table).append(" WHERE account_id = ?");
+        Object[] args = new Object[parts.length + 1];
+        args[0] = accountId;
+        for (int i = 0; i < def.pkColumns.length && i < parts.length; i++) {
+            select.append(" AND ").append(def.pkColumns[i]).append(" = ?");
+            args[i + 1] = parts[i];
+        }
+        Cursor cursor = writable().query(select.toString(), args);
+        try {
+            if (!cursor.moveToFirst()) return null;
+            JSONObject data = new JSONObject();
+            for (int i = 0; i < columns.length; i++) {
+                if (cursor.isNull(i)) {
+                    data.put(columns[i][1], JSONObject.NULL);
+                } else if ("score".equals(columns[i][1])) {
+                    data.put(columns[i][1], cursor.getDouble(i));
+                } else {
+                    data.put(columns[i][1], cursor.getString(i));
+                }
+            }
+            return data;
+        } catch (Exception e) {
+            return null;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private SupportSQLiteDatabase writable() {
+        return db.getOpenHelper().getWritableDatabase();
+    }
+}
