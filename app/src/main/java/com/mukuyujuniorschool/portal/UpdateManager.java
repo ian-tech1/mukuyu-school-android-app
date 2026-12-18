@@ -11,7 +11,6 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
 import androidx.core.content.FileProvider;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -27,19 +26,31 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.cert.CertificateEncodingException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class UpdateManager {
     public static final String API_URL = "https://api.github.com/repos/" + BuildConfig.UPDATE_REPOSITORY + "/releases?per_page=100";
+    public static final String LATEST_API_URL = "https://api.github.com/repos/" + BuildConfig.UPDATE_REPOSITORY + "/releases/latest";
     private static final String PREFS = "android_updater";
     private static final String CHANNEL_ID = "app_updates";
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 30_000;
+    // Automatic checks reuse a successful result for this long; manual checks force
+    // a network request. Unauthenticated GitHub API quota is per-IP (60/hour) and is
+    // easily exhausted on shared carrier NAT when every launch checks unconditionally.
+    static final long CHECK_REUSE_WINDOW_MS = 15L * 60L * 1000L;
+    private static final int MAX_RELEASE_PAGES = 20;
     private final Context context;
     private final SharedPreferences prefs;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    // Static so MainActivity, NativePortalActivity and UpdatesActivity share one
+    // in-flight check instead of each spending GitHub API quota.
+    private static final List<Callback> pendingCheckCallbacks = new ArrayList<>();
+    private static boolean checkInFlight;
 
     public interface Callback {
         void onResult(Result result);
@@ -87,16 +98,46 @@ public final class UpdateManager {
     }
 
     public void checkForUpdates(boolean allowCacheFallback, Callback callback) {
+        checkForUpdates(allowCacheFallback, false, callback);
+    }
+
+    /**
+     * Checks for a newer release. Automatic checks (forceRefresh=false) reuse a
+     * recent successful check and share one in-flight request, so foregrounding the
+     * app cannot burn the unauthenticated GitHub API quota. A failed check that
+     * falls back to cached metadata still carries the error in the result, so the
+     * UI can say the information may be stale instead of implying "up to date".
+     */
+    public void checkForUpdates(boolean allowCacheFallback, boolean forceRefresh, Callback callback) {
+        synchronized (pendingCheckCallbacks) {
+            if (checkInFlight) { pendingCheckCallbacks.add(callback); return; }
+            checkInFlight = true;
+            pendingCheckCallbacks.add(callback);
+        }
         executor.execute(() -> {
+            Result result;
             try {
-                Metadata metadata = fetchMetadata();
-                prefs.edit().putString("metadata", metadata.toJson().toString()).putLong("last_check", metadata.checkedAt).apply();
-                notifyIfNewer(metadata);
-                callbackOnMain(callback, new Result(metadata, false, null));
-            } catch (Exception exception) {
+                Metadata cached = readCachedMetadata();
+                if (cached != null && UpdaterUtils.shouldReuseCachedCheck(
+                        getLastCheck(), System.currentTimeMillis(), CHECK_REUSE_WINDOW_MS, forceRefresh)) {
+                    result = new Result(cached, true, null);
+                } else {
+                    Metadata metadata = fetchMetadata(cached);
+                    prefs.edit().putString("metadata", metadata.toJson().toString()).putLong("last_check", metadata.checkedAt).apply();
+                    notifyIfNewer(metadata);
+                    result = new Result(metadata, false, null);
+                }
+            } catch (Throwable exception) {
                 Metadata cached = allowCacheFallback ? readCachedMetadata() : null;
-                callbackOnMain(callback, new Result(cached, cached != null, exception.getMessage() == null ? "Could not check for updates." : exception.getMessage()));
+                result = new Result(cached, cached != null, exception.getMessage() == null ? "Could not check for updates." : exception.getMessage());
             }
+            List<Callback> callbacks;
+            synchronized (pendingCheckCallbacks) {
+                callbacks = new ArrayList<>(pendingCheckCallbacks);
+                pendingCheckCallbacks.clear();
+                checkInFlight = false;
+            }
+            for (Callback pending : callbacks) callbackOnMain(pending, result);
         });
     }
 
@@ -130,21 +171,72 @@ public final class UpdateManager {
         });
     }
 
-    private Metadata fetchMetadata() throws Exception {
-        JSONArray releases = new JSONArray(readUrl(API_URL));
-        JSONObject release = selectLatestAndroidRelease(releases);
-        if (release == null) throw new IOException("No published Android release was found.");
+    /**
+     * Fetches release metadata from the Android repository only. Two sources are
+     * combined and the highest valid android-v* tag wins, regardless of the website
+     * commit named in the release notes:
+     *  1. /releases/latest (the workflow publishes with --latest) — small payload.
+     *  2. The paginated releases list — covers a stale "latest" marker and more
+     *     than 100 published releases, which a single per_page=100 page cannot.
+     * Both requests are conditional (ETag): a 304 response does not count against
+     * GitHub's unauthenticated rate limit and reuses the cached metadata. If one
+     * source fails but the other succeeds, the successful one is used.
+     */
+    private Metadata fetchMetadata(Metadata cached) throws Exception {
+        JSONArray candidates = new JSONArray();
+        Exception failure = null;
+        boolean notModified = false;
+        try {
+            HttpResponse latest = readUrlConditional(LATEST_API_URL, "etag_latest", cached != null);
+            if (latest.notModified) notModified = true;
+            else candidates.put(new JSONObject(latest.body));
+        } catch (Exception exception) { failure = exception; }
+        try {
+            HttpResponse firstPage = readUrlConditional(API_URL, "etag_releases", cached != null);
+            if (firstPage.notModified) notModified = true;
+            else {
+                JSONArray page = new JSONArray(firstPage.body);
+                for (int i = 0; i < page.length(); i++) {
+                    JSONObject item = page.optJSONObject(i);
+                    if (item != null) candidates.put(item);
+                }
+                for (int pageNumber = 2; page.length() == 100 && pageNumber <= MAX_RELEASE_PAGES; pageNumber++) {
+                    page = new JSONArray(readUrl(API_URL + "&page=" + pageNumber));
+                    for (int i = 0; i < page.length(); i++) {
+                        JSONObject item = page.optJSONObject(i);
+                        if (item != null) candidates.put(item);
+                    }
+                }
+            }
+        } catch (Exception exception) { if (failure == null) failure = exception; }
+        JSONObject release = selectLatestValidAndroidRelease(candidates);
+        if (release != null) return metadataFromRelease(release);
+        if (notModified && cached != null) {
+            // GitHub confirms nothing changed since the cached metadata was fetched.
+            return new Metadata(cached.tag, cached.name, cached.publishedAt, cached.notes,
+                cached.apkUrl, cached.checksumUrl, cached.checksum, System.currentTimeMillis());
+        }
+        if (failure != null) throw failure;
+        throw new IOException("No published Android release with valid APK and SHA-256 assets was found.");
+    }
+
+    private Metadata metadataFromRelease(JSONObject release) {
         String tag = release.optString("tag_name");
-        JSONArray assets = release.optJSONArray("assets");
+        String[] assetUrls = releaseAssetUrls(release);
+        return new Metadata(tag, release.optString("name", tag), release.optString("published_at"),
+            release.optString("body"), assetUrls[0], assetUrls[1], "", System.currentTimeMillis());
+    }
+
+    private static String[] releaseAssetUrls(JSONObject release) {
         String apkUrl = null, checksumUrl = null;
+        JSONArray assets = release == null ? null : release.optJSONArray("assets");
         if (assets != null) for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.optJSONObject(i); if (asset == null) continue;
             String name = asset.optString("name"); String url = asset.optString("browser_download_url");
             if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) apkUrl = url;
             if (name.equalsIgnoreCase("SHA256SUMS.txt")) checksumUrl = url;
         }
-        if (!UpdaterUtils.validMetadata(API_URL, tag, apkUrl, checksumUrl)) throw new IOException("Latest Android release has no valid APK and SHA-256 assets.");
-        return new Metadata(tag, release.optString("name", tag), release.optString("published_at"), release.optString("body"), apkUrl, checksumUrl, "", System.currentTimeMillis());
+        return new String[]{apkUrl, checksumUrl};
     }
 
     /** GitHub's releases endpoint is not guaranteed to return semantic-version order. */
@@ -155,6 +247,25 @@ public final class UpdateManager {
             if (candidate == null || candidate.optBoolean("draft") || candidate.optBoolean("prerelease")) continue;
             String candidateTag = candidate.optString("tag_name");
             if (!candidateTag.startsWith("android-v")) continue;
+            if (release == null || UpdaterUtils.compareVersions(candidateTag, release.optString("tag_name")) > 0) release = candidate;
+        }
+        return release;
+    }
+
+    /**
+     * Highest published android-v* release that actually carries a valid APK and
+     * SHA256SUMS.txt asset. A newer release with missing/invalid assets no longer
+     * fails the whole check and hides every older valid release behind the cache.
+     */
+    static JSONObject selectLatestValidAndroidRelease(JSONArray releases) {
+        JSONObject release = null;
+        for (int i = 0; i < releases.length(); i++) {
+            JSONObject candidate = releases.optJSONObject(i);
+            if (candidate == null || candidate.optBoolean("draft") || candidate.optBoolean("prerelease")) continue;
+            String candidateTag = candidate.optString("tag_name");
+            if (!candidateTag.startsWith("android-v")) continue;
+            String[] assetUrls = releaseAssetUrls(candidate);
+            if (!UpdaterUtils.validMetadata(API_URL, candidateTag, assetUrls[0], assetUrls[1])) continue;
             if (release == null || UpdaterUtils.compareVersions(candidateTag, release.optString("tag_name")) > 0) release = candidate;
         }
         return release;
@@ -207,16 +318,53 @@ public final class UpdateManager {
         context.startActivity(intent);
     }
 
+    private static final class HttpResponse {
+        final String body;
+        final boolean notModified;
+        HttpResponse(String body, boolean notModified) { this.body = body; this.notModified = notModified; }
+    }
+
     private String readUrl(String address) throws Exception {
+        String body = readUrlConditional(address, null, false).body;
+        if (body == null) throw new IOException("Empty response from GitHub.");
+        return body;
+    }
+
+    /**
+     * GET with an optional stored ETag. A 304 (not modified) response does not count
+     * against GitHub's unauthenticated primary rate limit, unlike the unconditional
+     * requests the updater previously made on every launch. Rate-limit responses are
+     * reported with their reset time instead of a bare HTTP status.
+     */
+    private HttpResponse readUrlConditional(String address, String etagPreferenceKey, boolean useStoredEtag) throws Exception {
         HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
         connection.setConnectTimeout(CONNECT_TIMEOUT_MS); connection.setReadTimeout(READ_TIMEOUT_MS); connection.setRequestProperty("Accept", "application/vnd.github+json"); connection.setRequestProperty("User-Agent", "MukuyuSchoolAndroidUpdater");
+        if (useStoredEtag && etagPreferenceKey != null) {
+            String etag = prefs.getString(etagPreferenceKey, null);
+            if (etag != null && !etag.isEmpty()) connection.setRequestProperty("If-None-Match", etag);
+        }
         try {
-            if (connection.getResponseCode() < 200 || connection.getResponseCode() >= 300) throw new IOException("GitHub returned HTTP " + connection.getResponseCode());
+            int status = connection.getResponseCode();
+            if (status == HttpURLConnection.HTTP_NOT_MODIFIED) return new HttpResponse(null, true);
+            if (status == 403 || status == 429) {
+                String remaining = connection.getHeaderField("X-RateLimit-Remaining");
+                if (status == 429 || "0".equals(remaining)) {
+                    long reset = 0L;
+                    try { reset = Long.parseLong(connection.getHeaderField("X-RateLimit-Reset")); }
+                    catch (Exception ignored) { }
+                    throw new IOException(UpdaterUtils.rateLimitMessage(reset, System.currentTimeMillis()));
+                }
+            }
+            if (status < 200 || status >= 300) throw new IOException("GitHub returned HTTP " + status);
             try (InputStream input = connection.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[32 * 1024];
                 int count;
                 while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
-                return output.toString(StandardCharsets.UTF_8.name());
+                if (etagPreferenceKey != null) {
+                    String etag = connection.getHeaderField("ETag");
+                    if (etag != null && !etag.isEmpty()) prefs.edit().putString(etagPreferenceKey, etag).apply();
+                }
+                return new HttpResponse(output.toString(StandardCharsets.UTF_8.name()), false);
             }
         } finally { connection.disconnect(); }
     }
@@ -246,7 +394,7 @@ public final class UpdateManager {
     }
 
     private void notifyIfNewer(Metadata metadata) {
-        if (UpdaterUtils.compareVersions(metadata.tag, getInstalledVersionName()) <= 0) return;
+        if (!UpdaterUtils.isUpdateAvailable(metadata.tag, getInstalledVersionName(), getInstalledVersionCode())) return;
         if (metadata.tag.equals(prefs.getString("notified_tag", ""))) return;
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);

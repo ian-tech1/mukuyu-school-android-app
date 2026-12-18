@@ -1,0 +1,308 @@
+package com.mukuyujuniorschool.portal.reports;
+
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Environment;
+import android.os.ParcelFileDescriptor;
+import android.print.PageRange;
+import android.print.PrintAttributes;
+import android.print.PrintDocumentAdapter;
+import android.print.PrintDocumentInfo;
+import android.print.PrintManager;
+import android.provider.MediaStore;
+import androidx.core.content.FileProvider;
+import com.mukuyujuniorschool.portal.PdfViewerActivity;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+
+/**
+ * File handling for generated report PDFs, API 23-35.
+ *
+ * Generated files live in cache/reports/ and are shared only through
+ * the app FileProvider (res/xml/file_paths.xml declares that path);
+ * no world-readable storage is used for the working copy. Saving to
+ * Downloads uses MediaStore on API 29+ (no permission), the legacy
+ * public Downloads folder on API 23-28 (WRITE_EXTERNAL_STORAGE,
+ * already declared with maxSdkVersion 28; the host Activity requests
+ * it at runtime), or SAF (ACTION_CREATE_DOCUMENT) on any API when the
+ * user picks the destination. All copy methods are synchronous: call
+ * them off the main thread.
+ */
+public final class ReportFileActions {
+    public static final String MIME_PDF = "application/pdf";
+    public static final String DOWNLOADS_SUBFOLDER = "Mukuyu Junior School";
+
+    private ReportFileActions() { }
+
+    /** Working file under cache/reports/, with a sanitised name. */
+    public static File reportFile(Context context, String fileName) throws IOException {
+        File dir = new File(context.getCacheDir(), "reports");
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("The report folder could not be created.");
+        }
+        return new File(dir, sanitiseFileName(fileName));
+    }
+
+    public static String sanitiseFileName(String fileName) {
+        String name = fileName == null ? "" : fileName.trim();
+        name = name.replaceAll("[^A-Za-z0-9._-]+", "-");
+        name = name.replaceAll("^-+|-+$", "");
+        if (name.isEmpty() || ".pdf".equalsIgnoreCase(name)) {
+            name = "mukuyu-report-card.pdf";
+        }
+        if (!name.toLowerCase(java.util.Locale.US).endsWith(".pdf")) {
+            name = name + ".pdf";
+        }
+        if (name.length() > 120) {
+            name = name.substring(0, 116) + ".pdf";
+        }
+        return name;
+    }
+
+    public static Uri uriFor(Context context, File file) {
+        return FileProvider.getUriForFile(
+                context, context.getPackageName() + ".fileprovider", file);
+    }
+
+    /** In-app preview (PdfViewerActivity, PdfRenderer). */
+    public static Intent previewIntent(Context context, File file) {
+        Intent intent = new Intent(context, PdfViewerActivity.class);
+        intent.setDataAndType(uriFor(context, file), MIME_PDF);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return intent;
+    }
+
+    /** Open in an external PDF viewer; caller catches ActivityNotFound. */
+    public static Intent openIntent(Context context, File file) {
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uriFor(context, file), MIME_PDF);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return Intent.createChooser(intent, "Open report card");
+    }
+
+    public static Intent shareIntent(Context context, File file, String title) {
+        Intent intent = new Intent(Intent.ACTION_SEND);
+        intent.setType(MIME_PDF);
+        intent.putExtra(Intent.EXTRA_STREAM, uriFor(context, file));
+        if (title != null && !title.trim().isEmpty()) {
+            intent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
+        }
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        return Intent.createChooser(intent, "Share report card");
+    }
+
+    /** SAF destination picker; the host copies via copyToUri on result. */
+    public static Intent createDocumentIntent(String fileName) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(MIME_PDF);
+        intent.putExtra(Intent.EXTRA_TITLE, sanitiseFileName(fileName));
+        return intent;
+    }
+
+    public static void copyToUri(Context context, File source, Uri destination)
+            throws IOException {
+        OutputStream out = context.getContentResolver().openOutputStream(destination, "wt");
+        if (out == null) throw new IOException("The chosen location could not be opened.");
+        try {
+            copy(source, out);
+        } finally {
+            out.close();
+        }
+    }
+
+    /**
+     * Save into Downloads/Mukuyu Junior School. Returns the content Uri
+     * (API 29+) or file Uri (legacy). On API 23-28 throws
+     * SecurityException when WRITE_EXTERNAL_STORAGE is not granted, so
+     * the host can request it and retry; nothing is written elsewhere
+     * as a silent fallback.
+     */
+    public static Uri saveToDownloads(Context context, File source, String fileName)
+            throws IOException {
+        String name = sanitiseFileName(fileName);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return saveViaMediaStore(context, source, name);
+        }
+        if (context.checkSelfPermission(
+                android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException(
+                    "Storage permission is needed to save to Downloads on "
+                            + "this Android version, or use Save as to choose "
+                            + "a location.");
+        }
+        File downloads = Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS);
+        File dir = new File(downloads, DOWNLOADS_SUBFOLDER);
+        if (!dir.exists() && !dir.mkdirs()) {
+            throw new IOException("The Downloads folder could not be created.");
+        }
+        File target = uniqueFile(dir, name);
+        OutputStream out = new FileOutputStream(target);
+        try {
+            copy(source, out);
+        } catch (IOException e) {
+            // Never leave a partial PDF in Downloads.
+            target.delete();
+            throw e;
+        } finally {
+            out.close();
+        }
+        return Uri.fromFile(target);
+    }
+
+    private static Uri saveViaMediaStore(Context context, File source, String name)
+            throws IOException {
+        ContentResolver resolver = context.getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, MIME_PDF);
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                Environment.DIRECTORY_DOWNLOADS + "/" + DOWNLOADS_SUBFOLDER);
+        values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+        Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (uri == null) {
+            throw new IOException("Downloads could not be opened for saving.");
+        }
+        try {
+            OutputStream out = resolver.openOutputStream(uri, "wt");
+            if (out == null) throw new IOException("Downloads could not be opened.");
+            try {
+                copy(source, out);
+            } finally {
+                out.close();
+            }
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            resolver.update(uri, done, null, null);
+            return uri;
+        } catch (IOException e) {
+            // Remove the pending row so no partial PDF appears.
+            resolver.delete(uri, null, null);
+            throw e;
+        }
+    }
+
+    private static File uniqueFile(File dir, String name) {
+        File target = new File(dir, name);
+        if (!target.exists()) return target;
+        String base = name.substring(0, name.length() - 4);
+        for (int i = 2; i < 1000; i++) {
+            target = new File(dir, base + " (" + i + ").pdf");
+            if (!target.exists()) return target;
+        }
+        return new File(dir, base + "-" + System.currentTimeMillis() + ".pdf");
+    }
+
+    private static void copy(File source, OutputStream out) throws IOException {
+        InputStream in = new FileInputStream(source);
+        try {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+            }
+            out.flush();
+        } finally {
+            in.close();
+        }
+    }
+
+    /** Print via the Android print framework (API 19+, minSdk is 23). */
+    public static void print(Context context, final File file, String jobName)
+            throws IOException {
+        PrintManager manager =
+                (PrintManager) context.getSystemService(Context.PRINT_SERVICE);
+        if (manager == null) {
+            throw new IOException("Printing is not available on this device.");
+        }
+        final int pageCount = pageCount(context, file);
+        PrintDocumentAdapter adapter = new PrintDocumentAdapter() {
+            @Override
+            public void onLayout(PrintAttributes oldAttributes,
+                                 PrintAttributes newAttributes,
+                                 CancellationSignal cancellationSignal,
+                                 LayoutResultCallback callback, Bundle extras) {
+                if (cancellationSignal.isCanceled()) {
+                    callback.onLayoutCancelled();
+                    return;
+                }
+                PrintDocumentInfo info = new PrintDocumentInfo.Builder(file.getName())
+                        .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                        .setPageCount(pageCount)
+                        .build();
+                callback.onLayoutFinished(info, true);
+            }
+
+            @Override
+            public void onWrite(PageRange[] pages,
+                                ParcelFileDescriptor destination,
+                                CancellationSignal cancellationSignal,
+                                WriteResultCallback callback) {
+                InputStream in = null;
+                OutputStream out = null;
+                try {
+                    in = new FileInputStream(file);
+                    out = new FileOutputStream(destination.getFileDescriptor());
+                    byte[] buffer = new byte[8192];
+                    int read;
+                    while ((read = in.read(buffer)) != -1) {
+                        if (cancellationSignal.isCanceled()) {
+                            callback.onWriteCancelled();
+                            return;
+                        }
+                        out.write(buffer, 0, read);
+                    }
+                    out.flush();
+                    callback.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES});
+                } catch (IOException e) {
+                    callback.onWriteFailed("The report could not be sent to the printer.");
+                } finally {
+                    closeQuietly(in);
+                    closeQuietly(out);
+                }
+            }
+        };
+        PrintAttributes attributes = new PrintAttributes.Builder()
+                .setMediaSize(PrintAttributes.MediaSize.ISO_A4.asLandscape())
+                .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                .build();
+        manager.print(jobName == null || jobName.trim().isEmpty()
+                ? "Mukuyu report card" : jobName.trim(), adapter, attributes);
+    }
+
+    private static int pageCount(Context context, File file) throws IOException {
+        ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(
+                file, ParcelFileDescriptor.MODE_READ_ONLY);
+        android.graphics.pdf.PdfRenderer renderer = null;
+        try {
+            renderer = new android.graphics.pdf.PdfRenderer(descriptor);
+            return Math.max(1, renderer.getPageCount());
+        } finally {
+            if (renderer != null) renderer.close();
+            descriptor.close();
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable closeable) {
+        if (closeable != null) {
+            try {
+                closeable.close();
+            } catch (IOException ignored) {
+                // Nothing useful to do while finishing a print job.
+            }
+        }
+    }
+}

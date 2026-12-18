@@ -44,6 +44,10 @@ public final class SyncEngineInstrumentedTest {
     static final class FakeServer implements SyncTransport {
         boolean pushFeature;
         boolean failBootstrapPage2Once;
+        /** Page 1, second row: row hash wrong (page hash still valid). */
+        boolean corruptBootstrapSecondRow;
+        /** Pull page: one good change, then a bad-hash change. */
+        boolean corruptPullPage;
         boolean authFails;
         String pushMode = "applied";
         int bootstrapCalls;
@@ -180,6 +184,14 @@ public final class SyncEngineInstrumentedTest {
                                 + "\"gradeId\":\"grd_1\",\"streamId\":\"str_1\","
                                 + "\"status\":\"entered\"}")));
             }
+            if (corruptBootstrapSecondRow && !secondPage) {
+                // Corrupt after the good first row so a partial commit
+                // would leave the grade stored; pageHash below is
+                // computed over this hash, so only the row-level
+                // integrity check in RowApplier can catch it.
+                rows.getJSONObject(1).put("hash",
+                        "0000000000000000000000000000000000000000000000000000000000000000");
+            }
             JSONObject counts = new JSONObject();
             counts.put("grades", 1); counts.put("streams", 1); counts.put("subjects", 1);
             counts.put("exams", 1); counts.put("academic_years", 1); counts.put("terms", 1);
@@ -220,15 +232,62 @@ public final class SyncEngineInstrumentedTest {
         private String pullPage() throws Exception {
             JSONObject page = new JSONObject();
             page.put("epoch", 1);
-            page.put("changes", new JSONArray());
-            page.put("nextSeq", 12);
-            page.put("highWaterSeq", 12);
+            JSONArray changes = new JSONArray();
+            JSONArray hashEntries = new JSONArray();
+            long nextSeq = 12;
+            if (corruptPullPage) {
+                // Good change first, bad-hash change second, nextSeq far
+                // ahead: a partial commit would store grd_2 and jump
+                // the cursor to 99, losing the failed change forever.
+                JSONObject goodData = new JSONObject(
+                        "{\"id\":\"grd_2\",\"name\":\"Grade 2\",\"level\":2,"
+                                + "\"reportTitle\":\"Grade 2\"}");
+                JSONObject good = new JSONObject();
+                good.put("seq", 13);
+                good.put("entity", "grades");
+                good.put("key", "grd_2");
+                good.put("op", "upsert");
+                good.put("version", 1);
+                good.put("hash", CanonicalJson.rowHash(
+                        SyncEntityRegistry.get("grades").fields, goodData));
+                good.put("data", goodData);
+                changes.put(good);
+                JSONObject badData = new JSONObject(
+                        "{\"id\":\"str_9\",\"gradeId\":\"grd_2\","
+                                + "\"name\":\"West\",\"classTeacherLabel\":\"\","
+                                + "\"sort\":1}");
+                JSONObject bad = new JSONObject();
+                bad.put("seq", 14);
+                bad.put("entity", "streams");
+                bad.put("key", "str_9");
+                bad.put("op", "upsert");
+                bad.put("version", 1);
+                bad.put("hash",
+                        "0000000000000000000000000000000000000000000000000000000000000000");
+                bad.put("data", badData);
+                changes.put(bad);
+                for (int i = 0; i < changes.length(); i++) {
+                    JSONObject change = changes.getJSONObject(i);
+                    JSONObject entry = new JSONObject();
+                    entry.put("seq", change.getLong("seq"));
+                    entry.put("entity", change.getString("entity"));
+                    entry.put("key", change.getString("key"));
+                    entry.put("op", change.getString("op"));
+                    entry.put("version", change.getLong("version"));
+                    entry.put("hash", change.getString("hash"));
+                    hashEntries.put(entry);
+                }
+                nextSeq = 99;
+            }
+            page.put("changes", changes);
+            page.put("nextSeq", nextSeq);
+            page.put("highWaterSeq", nextSeq);
             page.put("hasMore", false);
             page.put("directives", new JSONArray());
             page.put("dataScopeVersion", "scope1");
             page.put("capabilityVersion", "cap1");
             page.put("pageHash", CanonicalJson.sha256Hex(
-                    CanonicalJson.canonicalize(new JSONArray())));
+                    CanonicalJson.canonicalize(hashEntries)));
             page.put("requestId", "req_pull");
             page.put("serverTime", "2026-12-18T00:00:00.000Z");
             return page.toString();
@@ -351,5 +410,54 @@ public final class SyncEngineInstrumentedTest {
         assertFalse(server.paths.contains("/api/native/v1/sync/push"));
         assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
         assertFalse(engine(true).status(true).isFullySynced());
+    }
+
+    @Test
+    public void bootstrapIntegrityFailureRollsBackPageAndKeepsCursor() {
+        server.corruptBootstrapSecondRow = true;
+        SyncEngine.SyncOutcome failed = engine(false).syncNow("token");
+        assertEquals("INTEGRITY_FAILED", failed.errorCode);
+        assertFalse(failed.transientFailure);
+        // The good first row of the page must not survive: the whole
+        // page transaction rolled back.
+        assertTrue(db.structureDao().grades(ACCOUNT).isEmpty());
+        SyncStateEntity state = db.syncDao().syncState(ACCOUNT);
+        assertNotNull(state);
+        assertFalse(state.bootstrapComplete);
+        assertNull(state.bootstrapCursor);
+        assertEquals(0, state.cursorSeq);
+        SyncManifestStore.Manifest manifest = manifestStore.load(ACCOUNT);
+        assertTrue(manifest == null || manifest.totalApplied() == 0);
+
+        // The same page is retried whole on the next run and completes.
+        server.corruptBootstrapSecondRow = false;
+        SyncEngine.SyncOutcome retried = engine(false).syncNow("token");
+        assertNull(retried.errorCode);
+        state = db.syncDao().syncState(ACCOUNT);
+        assertTrue(state.bootstrapComplete);
+        assertEquals(12, state.cursorSeq);
+        assertEquals(1, db.structureDao().grades(ACCOUNT).size());
+    }
+
+    @Test
+    public void pullIntegrityFailureRollsBackPageAndKeepsCursor() {
+        SyncEngine.SyncOutcome first = engine(false).syncNow("token");
+        assertNull(first.errorCode);
+        assertEquals(12, db.syncDao().syncState(ACCOUNT).cursorSeq);
+        assertEquals(1, db.structureDao().grades(ACCOUNT).size());
+
+        server.corruptPullPage = true;
+        SyncEngine.SyncOutcome failed = engine(false).syncNow("token");
+        assertEquals("INTEGRITY_FAILED", failed.errorCode);
+        assertFalse(failed.transientFailure);
+        // Good change before the corrupt one rolled back with the page,
+        // and the cursor did not jump to the page's nextSeq (99).
+        assertEquals(1, db.structureDao().grades(ACCOUNT).size());
+        assertEquals(12, db.syncDao().syncState(ACCOUNT).cursorSeq);
+
+        server.corruptPullPage = false;
+        SyncEngine.SyncOutcome retried = engine(false).syncNow("token");
+        assertNull(retried.errorCode);
+        assertEquals(12, db.syncDao().syncState(ACCOUNT).cursorSeq);
     }
 }

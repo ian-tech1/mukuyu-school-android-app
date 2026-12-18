@@ -1,0 +1,385 @@
+package com.mukuyujuniorschool.portal.shell;
+
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import com.mukuyujuniorschool.portal.attendance.AttendanceRepository;
+import com.mukuyujuniorschool.portal.conflicts.ConflictResolver;
+import com.mukuyujuniorschool.portal.marks.MarksCalculator;
+import com.mukuyujuniorschool.portal.marks.MarksRepository;
+import com.mukuyujuniorschool.portal.provisioning.ReadinessVerifier;
+import com.mukuyujuniorschool.portal.structured.AcademicYearEntity;
+import com.mukuyujuniorschool.portal.structured.ConflictEntity;
+import com.mukuyujuniorschool.portal.structured.ExamEntity;
+import com.mukuyujuniorschool.portal.structured.GradeEntity;
+import com.mukuyujuniorschool.portal.structured.LearnerEntity;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.NativeDatabaseFactory;
+import com.mukuyujuniorschool.portal.structured.StreamEntity;
+import com.mukuyujuniorschool.portal.structured.SubjectEntity;
+import com.mukuyujuniorschool.portal.structured.TermEntity;
+import com.mukuyujuniorschool.portal.sync.SyncManifestStore;
+import com.mukuyujuniorschool.portal.sync.SyncStatus;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Production {@link ShellDataGateway}: structured DAOs and the native
+ * marks/attendance/conflict repositories on a single background
+ * executor (the structured database forbids main-thread queries),
+ * callbacks posted to the main thread.
+ *
+ * <p>Encryption gate: this opens the structured database through
+ * {@link NativeDatabaseFactory} with no encrypted open-helper factory,
+ * i.e. the current plaintext-at-rest state. It is therefore only
+ * constructed behind the shell flag for an already-enrolled pilot
+ * account, and the shell flag must not be enabled for real accounts
+ * until docs/structured-db-encryption-decision.md is resolved and the
+ * encrypted factory is injected here. Enrolment remains OFF by
+ * default; nothing in this class enrols anyone.
+ */
+public final class StructuredShellDataGateway implements ShellDataGateway {
+    private interface Work<T> { T run() throws Exception; }
+
+    private final Context appContext;
+    private final String accountId;
+    private final String schoolId;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private MukuyuNativeDatabase db;
+    private volatile boolean closed;
+
+    public StructuredShellDataGateway(Context context, String accountId, String schoolId) {
+        this.appContext = context.getApplicationContext();
+        this.accountId = accountId;
+        this.schoolId = schoolId == null ? "" : schoolId;
+    }
+
+    /** Background thread only. */
+    private MukuyuNativeDatabase database() {
+        if (db == null) {
+            db = NativeDatabaseFactory.create(appContext, null);
+        }
+        return db;
+    }
+
+    private <T> void run(final Work<T> work, final Callback<T> callback) {
+        if (closed) {
+            if (callback != null) callback.onError("This section is closed.");
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final T value = work.run();
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            if (!closed && callback != null) callback.onResult(value);
+                        }
+                    });
+                } catch (final Exception failure) {
+                    final String message = safeMessage(failure);
+                    main.post(new Runnable() {
+                        @Override public void run() {
+                            if (!closed && callback != null) callback.onError(message);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private static String safeMessage(Exception failure) {
+        String message = failure.getMessage();
+        if (message == null || message.trim().isEmpty()) {
+            return "Something went wrong. Nothing was changed.";
+        }
+        // Repository validation messages are teacher-safe by design.
+        return message;
+    }
+
+    @Override
+    public void loadStructure(Callback<Structure> callback) {
+        run(new Work<Structure>() {
+            @Override public Structure run() {
+                MukuyuNativeDatabase database = database();
+                Structure out = new Structure();
+                out.grades = new ArrayList<Option>();
+                for (GradeEntity row : database.structureDao().grades(accountId)) {
+                    out.grades.add(new Option(row.id, row.name));
+                }
+                out.subjects = new ArrayList<Option>();
+                for (SubjectEntity row : database.structureDao()
+                        .subjectsPage(accountId, 500, 0)) {
+                    out.subjects.add(new Option(row.id, row.name));
+                }
+                out.exams = new ArrayList<Option>();
+                for (ExamEntity row : database.structureDao().exams(accountId)) {
+                    out.exams.add(new Option(row.id, row.name));
+                    if (out.defaultExamId == null && row.isActive) {
+                        out.defaultExamId = row.id;
+                    }
+                }
+                if (out.defaultExamId == null && !out.exams.isEmpty()) {
+                    out.defaultExamId = out.exams.get(0).id;
+                }
+                out.years = new ArrayList<Option>();
+                for (AcademicYearEntity row : database.structureDao().years(accountId)) {
+                    out.years.add(new Option(row.id, row.name));
+                    if (out.defaultYearId == null && row.isCurrent) {
+                        out.defaultYearId = row.id;
+                    }
+                }
+                if (out.defaultYearId == null && !out.years.isEmpty()) {
+                    out.defaultYearId = out.years.get(0).id;
+                }
+                out.terms = new ArrayList<Option>();
+                for (TermEntity row : database.structureDao().terms(accountId)) {
+                    out.terms.add(new Option(row.id, row.name));
+                }
+                if (!out.terms.isEmpty()) out.defaultTermId = out.terms.get(0).id;
+                return out;
+            }
+        }, callback);
+    }
+
+    @Override
+    public void loadStreams(final String gradeId, Callback<List<Option>> callback) {
+        run(new Work<List<Option>>() {
+            @Override public List<Option> run() {
+                List<Option> out = new ArrayList<Option>();
+                if (gradeId == null) return out;
+                for (StreamEntity row : database().structureDao()
+                        .streamsForGrade(accountId, gradeId)) {
+                    out.add(new Option(row.id, row.name));
+                }
+                return out;
+            }
+        }, callback);
+    }
+
+    @Override
+    public void loadLearners(final String gradeId, final String streamId,
+                             Callback<List<Option>> callback) {
+        run(new Work<List<Option>>() {
+            @Override public List<Option> run() {
+                List<Option> out = new ArrayList<Option>();
+                if (gradeId == null || streamId == null) return out;
+                for (LearnerEntity row : database().learnerDao()
+                        .classRosterPage(accountId, gradeId, streamId, 500, 0)) {
+                    out.add(new Option(row.id, learnerLabel(row)));
+                }
+                return out;
+            }
+        }, callback);
+    }
+
+    @Override
+    public void searchLearners(final String query, Callback<List<Option>> callback) {
+        run(new Work<List<Option>>() {
+            @Override public List<Option> run() {
+                List<Option> out = new ArrayList<Option>();
+                String trimmed = query == null ? "" : query.trim();
+                if (trimmed.isEmpty()) return out;
+                String escaped = trimmed.replace("\\", "\\\\")
+                        .replace("%", "\\%").replace("_", "\\_");
+                for (LearnerEntity row : database().learnerDao()
+                        .search(accountId, "%" + escaped + "%", 100, 0)) {
+                    out.add(new Option(row.id, learnerLabel(row)));
+                }
+                return out;
+            }
+        }, callback);
+    }
+
+    private static String learnerLabel(LearnerEntity row) {
+        return row.admissionNumber == null || row.admissionNumber.isEmpty()
+                ? row.fullName
+                : row.fullName + " (" + row.admissionNumber + ")";
+    }
+
+    private MarksRepository.Selection marksSelection(ShellSelection selection) {
+        MarksRepository.Selection out = new MarksRepository.Selection();
+        out.gradeId = selection.gradeId;
+        out.streamId = selection.streamId;
+        out.subjectId = selection.subjectId;
+        out.examId = selection.examId;
+        out.yearId = selection.yearId;
+        out.termId = selection.termId;
+        return out;
+    }
+
+    @Override
+    public void loadMarksSheet(final ShellSelection selection,
+                               Callback<MarksSheet> callback) {
+        run(new Work<MarksSheet>() {
+            @Override public MarksSheet run() {
+                MarksRepository repository =
+                        new MarksRepository(database(), accountId, schoolId);
+                MarksSheet out = new MarksSheet();
+                out.rows = repository.sheet(marksSelection(selection));
+                out.bands = repository.bands();
+                return out;
+            }
+        }, callback);
+    }
+
+    @Override
+    public void saveMarks(final ShellSelection selection,
+                          final List<MarksRepository.Entry> entries,
+                          Callback<MarksRepository.SaveResult> callback) {
+        run(new Work<MarksRepository.SaveResult>() {
+            @Override public MarksRepository.SaveResult run() {
+                return new MarksRepository(database(), accountId, schoolId)
+                        .saveSheet(marksSelection(selection), entries,
+                                System.currentTimeMillis());
+            }
+        }, callback);
+    }
+
+    @Override
+    public void loadMerit(final ShellSelection selection,
+                          Callback<List<MarksCalculator.LearnerResult>> callback) {
+        run(new Work<List<MarksCalculator.LearnerResult>>() {
+            @Override public List<MarksCalculator.LearnerResult> run() {
+                return new MarksRepository(database(), accountId, schoolId)
+                        .meritList(marksSelection(selection));
+            }
+        }, callback);
+    }
+
+    @Override
+    public void loadRegister(final ShellSelection selection,
+                             Callback<List<AttendanceRepository.RegisterRow>> callback) {
+        run(new Work<List<AttendanceRepository.RegisterRow>>() {
+            @Override public List<AttendanceRepository.RegisterRow> run() {
+                return new AttendanceRepository(database(), accountId, schoolId)
+                        .register(selection.gradeId, selection.streamId, selection.date);
+            }
+        }, callback);
+    }
+
+    @Override
+    public void saveRegister(final ShellSelection selection,
+                             final Map<String, String> entries,
+                             Callback<AttendanceRepository.SaveResult> callback) {
+        run(new Work<AttendanceRepository.SaveResult>() {
+            @Override public AttendanceRepository.SaveResult run() {
+                return new AttendanceRepository(database(), accountId, schoolId)
+                        .saveRegister(selection.gradeId, selection.streamId,
+                                selection.date, entries,
+                                AttendanceRepository.todayNairobi());
+            }
+        }, callback);
+    }
+
+    private SyncStatus readStatus() {
+        boolean enrolled = database().syncDao().deviceEnrolment(accountId) != null;
+        // Local counts must show even while the sync engine flag is off;
+        // enrolment state, not the engine flag, decides "not set up".
+        return SyncStatus.read(database(), accountId, true, enrolled);
+    }
+
+    @Override
+    public void loadSyncStatus(Callback<SyncStatus> callback) {
+        run(new Work<SyncStatus>() {
+            @Override public SyncStatus run() { return readStatus(); }
+        }, callback);
+    }
+
+    @Override
+    public void loadSyncCentre(Callback<SyncCentreData> callback) {
+        run(new Work<SyncCentreData>() {
+            @Override public SyncCentreData run() {
+                ConflictResolver resolver =
+                        new ConflictResolver(database(), accountId, schoolId);
+                SyncCentreData out = new SyncCentreData();
+                out.counts = resolver.counts();
+                out.conflicts = resolver.openConflicts(100, 0);
+                out.status = readStatus();
+                return out;
+            }
+        }, callback);
+    }
+
+    @Override
+    public void retryFailed(Callback<Integer> callback) {
+        run(new Work<Integer>() {
+            @Override public Integer run() {
+                return new ConflictResolver(database(), accountId, schoolId)
+                        .retryFailed();
+            }
+        }, callback);
+    }
+
+    @Override
+    public void resolveConflict(final ConflictEntity conflict, final boolean keepMine,
+                                Callback<Boolean> callback) {
+        run(new Work<Boolean>() {
+            @Override public Boolean run() {
+                ConflictResolver resolver =
+                        new ConflictResolver(database(), accountId, schoolId);
+                if (keepMine) resolver.keepMine(conflict);
+                else resolver.useServer(conflict);
+                return Boolean.TRUE;
+            }
+        }, callback);
+    }
+
+    @Override
+    public void loadDashboard(Callback<DashboardData> callback) {
+        run(new Work<DashboardData>() {
+            @Override public DashboardData run() {
+                DashboardData out = new DashboardData();
+                out.learnerCount = database().learnerDao().learnerCount(accountId);
+                out.gradeCount = database().structureDao().gradeCount(accountId);
+                out.status = readStatus();
+                out.readiness = verifyReadiness();
+                return out;
+            }
+        }, callback);
+    }
+
+    private ReadinessVerifier.ReadyReport verifyReadiness() {
+        return new ReadinessVerifier(database(), new SyncManifestStore(appContext))
+                .verify(accountId, -1, System.currentTimeMillis());
+    }
+
+    @Override
+    public void loadReadiness(Callback<ReadinessVerifier.ReadyReport> callback) {
+        run(new Work<ReadinessVerifier.ReadyReport>() {
+            @Override public ReadinessVerifier.ReadyReport run() {
+                return verifyReadiness();
+            }
+        }, callback);
+    }
+
+    @Override
+    public void loadDatabase(Callback<MukuyuNativeDatabase> callback) {
+        run(new Work<MukuyuNativeDatabase>() {
+            @Override public MukuyuNativeDatabase run() { return database(); }
+        }, callback);
+    }
+
+    @Override
+    public void runBackground(final Runnable work, Callback<Boolean> callback) {
+        run(new Work<Boolean>() {
+            @Override public Boolean run() {
+                work.run();
+                return Boolean.TRUE;
+            }
+        }, callback);
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        executor.shutdown();
+        // Database instance is left for the process; closing it here
+        // could race an in-flight repository transaction. The executor
+        // shutdown stops new shell work.
+    }
+}

@@ -20,15 +20,30 @@ import static org.junit.Assert.assertTrue;
 public final class NativeShellActivityTest {
     private Context context;
     private Instrumentation instrumentation;
+    private NativeShellActivity launchedActivity;
 
     @Before
     public void setUp() {
         instrumentation = InstrumentationRegistry.getInstrumentation();
         context = instrumentation.getTargetContext();
+        // Isolate from ShellWiringInstrumentedTest (and vice versa):
+        // no inherited tab routes, selection prefs or fake gateway.
+        NativeShellActivity.setGatewayForTest(null);
+        context.getSharedPreferences(ShellFlags.PREFS, Context.MODE_PRIVATE)
+                .edit().clear().commit();
     }
 
     @After
     public void tearDown() {
+        if (launchedActivity != null && !launchedActivity.isDestroyed()) {
+            final NativeShellActivity activity = launchedActivity;
+            instrumentation.runOnMainSync(new Runnable() {
+                @Override public void run() { activity.finish(); }
+            });
+            instrumentation.waitForIdleSync();
+        }
+        launchedActivity = null;
+        NativeShellActivity.setGatewayForTest(null);
         context.getSharedPreferences(ShellFlags.PREFS, Context.MODE_PRIVATE)
                 .edit().clear().commit();
     }
@@ -45,6 +60,7 @@ public final class NativeShellActivityTest {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         NativeShellActivity activity = (NativeShellActivity)
                 instrumentation.startActivitySync(intent);
+        launchedActivity = activity;
         instrumentation.waitForIdleSync();
         assertTrue(activity.isFinishing() || activity.isDestroyed());
     }
@@ -58,6 +74,7 @@ public final class NativeShellActivityTest {
         intent.putExtra(NativeShellActivity.EXTRA_ONLINE, false);
         NativeShellActivity activity = (NativeShellActivity)
                 instrumentation.startActivitySync(intent);
+        launchedActivity = activity;
         instrumentation.waitForIdleSync();
         assertEquals("home", activity.selectedRouteKey());
         instrumentation.runOnMainSync(() -> activity.selectTab("marks", true));
@@ -65,6 +82,7 @@ public final class NativeShellActivityTest {
         // Parent-only tab is not selectable for a teacher.
         instrumentation.runOnMainSync(() -> activity.selectTab("results", true));
         assertEquals("marks", activity.selectedRouteKey());
-        activity.finish();
+        // tearDown finishes the activity on the main thread and drains
+        // the main looper before clearing prefs/gateway state.
     }
 }

@@ -21,6 +21,54 @@ public final class UpdaterUtils {
         return 0;
     }
 
+    /**
+     * Version code the release workflow derives from a 2.0.&lt;run&gt;.&lt;attempt&gt;
+     * version name: 10000 + run * 100 + attempt (see android-build.yml). Returns 0
+     * when the value is not in that shape, so callers can ignore it.
+     */
+    public static long derivedVersionCode(String tagOrVersionName) {
+        int[] parts = numericVersion(tagOrVersionName);
+        // numericVersion zero-pads to 8 slots; a real release tag fills exactly 4.
+        if (parts[0] != 2 || parts[1] != 0 || parts[2] <= 0 || parts[3] < 0 || parts[3] >= 100
+                || parts[4] != 0 || parts[5] != 0 || parts[6] != 0 || parts[7] != 0) return 0L;
+        return 10_000L + parts[2] * 100L + parts[3];
+    }
+
+    /**
+     * An update is available when the release tag is a newer version name than the
+     * installed app, or when the version code implied by the tag is higher than the
+     * installed version code. The decision never depends on the website commit
+     * recorded in the release notes: Android-only releases built against an
+     * unchanged website commit are still offered.
+     */
+    public static boolean isUpdateAvailable(String releaseTag, String installedVersionName, long installedVersionCode) {
+        if (releaseTag == null || releaseTag.trim().isEmpty()) return false;
+        if (compareVersions(releaseTag, installedVersionName) > 0) return true;
+        long releaseCode = derivedVersionCode(releaseTag);
+        return releaseCode > 0 && installedVersionCode > 0 && releaseCode > installedVersionCode;
+    }
+
+    /**
+     * Automatic update checks reuse a successful check for a short window instead of
+     * spending unauthenticated GitHub API quota on every foreground launch. A manual
+     * check (forceRefresh) always goes to the network.
+     */
+    public static boolean shouldReuseCachedCheck(long lastSuccessfulCheckAt, long now, long reuseWindowMs, boolean forceRefresh) {
+        if (forceRefresh || lastSuccessfulCheckAt <= 0L || reuseWindowMs <= 0L) return false;
+        long age = now - lastSuccessfulCheckAt;
+        return age >= 0L && age < reuseWindowMs;
+    }
+
+    /** Human-readable GitHub rate-limit error, including when quota resets. */
+    public static String rateLimitMessage(long resetEpochSeconds, long nowMillis) {
+        if (resetEpochSeconds <= 0L) {
+            return "GitHub rate limit reached while checking for updates. Please try again later.";
+        }
+        long minutes = Math.max(1L, (resetEpochSeconds * 1000L - nowMillis + 59_999L) / 60_000L);
+        return "GitHub rate limit reached while checking for updates. Please try again in about "
+            + minutes + (minutes == 1L ? " minute." : " minutes.");
+    }
+
     public static boolean isSha256(String value) {
         return value != null && value.matches("(?i)^[0-9a-f]{64}$");
     }

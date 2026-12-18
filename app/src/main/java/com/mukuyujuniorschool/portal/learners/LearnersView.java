@@ -1,0 +1,419 @@
+package com.mukuyujuniorschool.portal.learners;
+
+import android.content.Context;
+import android.text.InputType;
+import android.view.View;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Native learners screen: search, learner detail, register/edit form
+ * with an optional guardian section, and archive where authorised.
+ * The view owns only widgets; the host Activity supplies grade/stream
+ * options, runs repository work off the main thread, confirms
+ * possible duplicates, and routes here only when LearnerFlags is on.
+ * Parents/students get a read-only view of linked/self learners: the
+ * host hides register/edit/archive via setReadOnly and the repository
+ * enforces it regardless. Inert until shell wiring.
+ */
+public final class LearnersView extends ScrollView {
+    public static final class Option {
+        public final String id;
+        public final String label;
+        public Option(String id, String label) { this.id = id; this.label = label; }
+        @Override public String toString() { return label; }
+    }
+
+    public interface Listener {
+        void onSearch(String query);
+        void onOpenLearner(String learnerId);
+        void onRegister(LearnerInput input, GuardianInput guardian,
+                        boolean confirmNotDuplicate);
+        void onEdit(String learnerId, LearnerInput input, GuardianInput guardian);
+        void onArchive(String learnerId);
+    }
+
+    private final TextView message;
+    private final EditText searchField;
+    private final LinearLayout resultsColumn;
+    private final TextView detailText;
+    private final LinearLayout formColumn;
+    private final EditText nameField;
+    private final EditText rollField;
+    private final Spinner genderSpinner;
+    private final Spinner gradeSpinner;
+    private final Spinner streamSpinner;
+    private final EditText admissionField;
+    private final CheckBox guardianToggle;
+    private final LinearLayout guardianColumn;
+    private final EditText guardianNameField;
+    private final EditText guardianRelationshipField;
+    private final EditText guardianPhoneField;
+    private final EditText guardianEmailField;
+    private final Spinner guardianChannelSpinner;
+    private final EditText guardianNotesField;
+    private final CheckBox confirmDuplicateBox;
+    private final Button saveButton;
+    private final Button archiveButton;
+    private final List<Option> grades = new ArrayList<Option>();
+    private final List<Option> streams = new ArrayList<Option>();
+    private Listener listener;
+    private String editingLearnerId;
+    private String guardianContactId;
+    private boolean readOnly;
+
+    public LearnersView(Context context) {
+        super(context);
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16);
+        column.setPadding(pad, pad, pad, pad);
+
+        TextView heading = new TextView(context);
+        heading.setText("Learners");
+        heading.setTextSize(20);
+        column.addView(heading);
+        message = new TextView(context);
+        column.addView(message);
+
+        searchField = field(column, "Search name or admission number",
+                InputType.TYPE_CLASS_TEXT);
+        Button search = button(column, "Search");
+        search.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null) {
+                    listener.onSearch(searchField.getText().toString());
+                }
+            }
+        });
+        resultsColumn = new LinearLayout(context);
+        resultsColumn.setOrientation(LinearLayout.VERTICAL);
+        column.addView(resultsColumn);
+
+        detailText = new TextView(context);
+        column.addView(detailText);
+
+        formColumn = new LinearLayout(context);
+        formColumn.setOrientation(LinearLayout.VERTICAL);
+        column.addView(formColumn);
+        TextView formHeading = new TextView(context);
+        formHeading.setText("Register / edit learner");
+        formHeading.setTextSize(16);
+        formColumn.addView(formHeading);
+        nameField = field(formColumn, "Full name", InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        rollField = field(formColumn, "Roll number", InputType.TYPE_CLASS_NUMBER);
+        genderSpinner = spinner(formColumn, "Gender",
+                new String[]{"Select gender", "MALE", "FEMALE"});
+        gradeSpinner = spinner(formColumn, "Grade", new String[]{"Select grade"});
+        streamSpinner = spinner(formColumn, "Stream", new String[]{"Select stream"});
+        admissionField = field(formColumn,
+                "Admission number (leave blank to be assigned on sync)",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+
+        guardianToggle = new CheckBox(context);
+        guardianToggle.setText("Add guardian contact");
+        guardianToggle.setMinHeight(dp(48));
+        formColumn.addView(guardianToggle);
+        guardianColumn = new LinearLayout(context);
+        guardianColumn.setOrientation(LinearLayout.VERTICAL);
+        guardianColumn.setVisibility(View.GONE);
+        formColumn.addView(guardianColumn);
+        guardianToggle.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                guardianColumn.setVisibility(
+                        guardianToggle.isChecked() ? View.VISIBLE : View.GONE);
+            }
+        });
+        guardianNameField = field(guardianColumn, "Guardian name",
+                InputType.TYPE_CLASS_TEXT);
+        guardianRelationshipField = field(guardianColumn, "Relationship",
+                InputType.TYPE_CLASS_TEXT);
+        guardianPhoneField = field(guardianColumn, "Guardian phone",
+                InputType.TYPE_CLASS_PHONE);
+        guardianEmailField = field(guardianColumn, "Guardian email",
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        guardianChannelSpinner = spinner(guardianColumn, "Preferred contact",
+                new String[]{"phone", "email", "in_person"});
+        guardianNotesField = field(guardianColumn, "Guardian notes",
+                InputType.TYPE_CLASS_TEXT);
+
+        confirmDuplicateBox = new CheckBox(context);
+        confirmDuplicateBox.setText(
+                "This is a different learner from the one already in this class");
+        confirmDuplicateBox.setMinHeight(dp(48));
+        confirmDuplicateBox.setVisibility(View.GONE);
+        formColumn.addView(confirmDuplicateBox);
+
+        saveButton = button(formColumn, "Save learner on this device");
+        saveButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) { submit(); }
+        });
+        Button clear = button(formColumn, "Clear form (register a new learner)");
+        clear.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) { clearForm(); }
+        });
+        archiveButton = button(formColumn, "Archive learner");
+        archiveButton.setVisibility(View.GONE);
+        archiveButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null && editingLearnerId != null) {
+                    listener.onArchive(editingLearnerId);
+                }
+            }
+        });
+
+        addView(column);
+    }
+
+    public void setListener(Listener listener) { this.listener = listener; }
+
+    public void showMessage(String text) { message.setText(text == null ? "" : text); }
+
+    /** Parent/student: hide every write control. Repository enforces too. */
+    public void setReadOnly(boolean readOnly) {
+        this.readOnly = readOnly;
+        formColumn.setVisibility(readOnly ? View.GONE : View.VISIBLE);
+    }
+
+    public void setGrades(List<Option> options) {
+        fill(grades, gradeSpinner, "Select grade", options);
+    }
+
+    public void setStreams(List<Option> options) {
+        fill(streams, streamSpinner, "Select stream", options);
+    }
+
+    public void showResults(List<LearnerRepository.Summary> results) {
+        resultsColumn.removeAllViews();
+        if (results == null || results.isEmpty()) {
+            TextView empty = new TextView(getContext());
+            empty.setText("No learners found on this device.");
+            resultsColumn.addView(empty);
+            return;
+        }
+        for (final LearnerRepository.Summary summary : results) {
+            Button row = new Button(getContext());
+            row.setMinHeight(dp(48));
+            row.setText(summary.fullName
+                    + (summary.provisionalAdmission
+                            ? "  ·  admission assigned on sync"
+                            : "  ·  " + summary.admissionNumber)
+                    + (summary.gradeName == null ? "" : "  ·  " + summary.gradeName)
+                    + (summary.streamName == null ? "" : " " + summary.streamName)
+                    + (summary.pendingSync ? "  ·  waiting to send" : ""));
+            row.setContentDescription("Open " + summary.fullName);
+            row.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (listener != null) listener.onOpenLearner(summary.id);
+                }
+            });
+            resultsColumn.addView(row);
+        }
+    }
+
+    public void showDetail(LearnerRepository.Detail detail) {
+        if (detail == null || detail.summary == null) {
+            detailText.setText("");
+            return;
+        }
+        LearnerRepository.Summary s = detail.summary;
+        StringBuilder text = new StringBuilder();
+        text.append(s.fullName).append("\n");
+        text.append(s.provisionalAdmission
+                ? "Admission: assigned on sync"
+                : "Admission: " + s.admissionNumber).append("\n");
+        if (s.gender != null) text.append(s.gender).append("  ·  ");
+        if (s.gradeName != null) text.append(s.gradeName).append("  ");
+        if (s.streamName != null) text.append(s.streamName);
+        if (s.pendingSync) text.append("\nWaiting to send to the school system.");
+        if (detail.guardianVisible) {
+            if (detail.guardians.isEmpty()) {
+                text.append("\nGuardian: none saved on this device.");
+            }
+            for (LearnerRepository.Guardian guardian : detail.guardians) {
+                text.append("\nGuardian: ").append(guardian.name == null
+                        ? "" : guardian.name);
+                if (guardian.relationship != null) {
+                    text.append(" (").append(guardian.relationship).append(")");
+                }
+                if (guardian.phone != null) text.append("  ").append(guardian.phone);
+                if (guardian.email != null) text.append("  ").append(guardian.email);
+            }
+        }
+        detailText.setText(text.toString());
+        if (!readOnly && detail.canEdit) {
+            editingLearnerId = s.id;
+            nameField.setText(s.fullName);
+            genderSpinner.setSelection("FEMALE".equals(s.gender) ? 2 : 1);
+            selectOption(grades, gradeSpinner, s.gradeId);
+            selectOption(streams, streamSpinner, s.streamId);
+            admissionField.setText(s.provisionalAdmission ? "" : s.admissionNumber);
+            archiveButton.setVisibility(
+                    detail.canArchive ? View.VISIBLE : View.GONE);
+            if (detail.guardianVisible && !detail.guardians.isEmpty()) {
+                LearnerRepository.Guardian guardian = detail.guardians.get(0);
+                guardianContactId = guardian.contactId;
+                guardianToggle.setChecked(true);
+                guardianColumn.setVisibility(View.VISIBLE);
+                guardianNameField.setText(guardian.name);
+                guardianRelationshipField.setText(guardian.relationship);
+                guardianPhoneField.setText(guardian.phone);
+                guardianEmailField.setText(guardian.email);
+            }
+            showMessage("Editing " + s.fullName
+                    + ". Enter the roll number, then save.");
+        } else {
+            editingLearnerId = null;
+            archiveButton.setVisibility(View.GONE);
+        }
+    }
+
+    /** Reveal the confirm box after a possible-duplicate refusal. */
+    public void showDuplicateConfirmation(String existingName) {
+        confirmDuplicateBox.setVisibility(View.VISIBLE);
+        confirmDuplicateBox.setChecked(false);
+        showMessage("A learner called " + existingName + " already exists in "
+                + "this class. Tick the confirmation only if this is a "
+                + "different learner, then save again.");
+    }
+
+    public void clearForm() {
+        editingLearnerId = null;
+        guardianContactId = null;
+        nameField.setText("");
+        rollField.setText("");
+        genderSpinner.setSelection(0);
+        gradeSpinner.setSelection(0);
+        streamSpinner.setSelection(0);
+        admissionField.setText("");
+        guardianToggle.setChecked(false);
+        guardianColumn.setVisibility(View.GONE);
+        guardianNameField.setText("");
+        guardianRelationshipField.setText("");
+        guardianPhoneField.setText("");
+        guardianEmailField.setText("");
+        guardianNotesField.setText("");
+        confirmDuplicateBox.setVisibility(View.GONE);
+        confirmDuplicateBox.setChecked(false);
+        archiveButton.setVisibility(View.GONE);
+        detailText.setText("");
+    }
+
+    private void submit() {
+        if (listener == null || readOnly) return;
+        LearnerInput input = new LearnerInput();
+        input.fullName = nameField.getText().toString();
+        String rollText = rollField.getText().toString().trim();
+        try {
+            input.roll = rollText.isEmpty() ? null : Integer.valueOf(rollText);
+        } catch (NumberFormatException e) {
+            showMessage("Roll number must be 1 or higher.");
+            return;
+        }
+        int genderIndex = genderSpinner.getSelectedItemPosition();
+        input.gender = genderIndex == 1 ? "MALE" : genderIndex == 2 ? "FEMALE" : null;
+        Option grade = selected(grades, gradeSpinner);
+        Option stream = selected(streams, streamSpinner);
+        input.gradeId = grade == null ? null : grade.id;
+        input.streamId = stream == null ? null : stream.id;
+        input.admissionNumber = admissionField.getText().toString();
+
+        GuardianInput guardian = null;
+        if (guardianToggle.isChecked()) {
+            guardian = new GuardianInput();
+            guardian.id = guardianContactId;
+            guardian.name = guardianNameField.getText().toString();
+            guardian.relationship = guardianRelationshipField.getText().toString();
+            guardian.phone = guardianPhoneField.getText().toString();
+            guardian.email = guardianEmailField.getText().toString();
+            guardian.preferredChannel = String.valueOf(
+                    guardianChannelSpinner.getSelectedItem());
+            guardian.notes = guardianNotesField.getText().toString();
+        }
+        if (editingLearnerId == null) {
+            listener.onRegister(input, guardian, confirmDuplicateBox.isChecked());
+        } else {
+            listener.onEdit(editingLearnerId, input, guardian);
+        }
+    }
+
+    private EditText field(LinearLayout column, String hint, int inputType) {
+        EditText field = new EditText(getContext());
+        field.setHint(hint);
+        field.setInputType(inputType);
+        field.setMinHeight(dp(48));
+        field.setContentDescription(hint);
+        column.addView(field);
+        return field;
+    }
+
+    private Spinner spinner(LinearLayout column, String label, String[] values) {
+        TextView text = new TextView(getContext());
+        text.setText(label);
+        column.addView(text);
+        Spinner spinner = new Spinner(getContext());
+        spinner.setMinimumHeight(dp(48));
+        spinner.setContentDescription(label);
+        ArrayAdapter<String> adapter = new ArrayAdapter<String>(
+                getContext(), android.R.layout.simple_spinner_item, values);
+        adapter.setDropDownViewResource(
+                android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        column.addView(spinner);
+        return spinner;
+    }
+
+    private Button button(LinearLayout column, String text) {
+        Button button = new Button(getContext());
+        button.setText(text);
+        button.setMinHeight(dp(48));
+        column.addView(button);
+        return button;
+    }
+
+    private void fill(List<Option> target, Spinner spinner, String placeholder,
+                      List<Option> options) {
+        target.clear();
+        List<Option> display = new ArrayList<Option>();
+        display.add(new Option(null, placeholder));
+        if (options != null) {
+            target.addAll(options);
+            display.addAll(options);
+        }
+        ArrayAdapter<Option> adapter = new ArrayAdapter<Option>(
+                getContext(), android.R.layout.simple_spinner_item, display);
+        adapter.setDropDownViewResource(
+                android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setSelection(0);
+    }
+
+    private Option selected(List<Option> options, Spinner spinner) {
+        int index = spinner.getSelectedItemPosition();
+        if (index <= 0 || index - 1 >= options.size()) return null;
+        return options.get(index - 1);
+    }
+
+    private void selectOption(List<Option> options, Spinner spinner, String id) {
+        for (int i = 0; i < options.size(); i++) {
+            if (id != null && id.equals(options.get(i).id)) {
+                spinner.setSelection(i + 1);
+                return;
+            }
+        }
+        spinner.setSelection(0);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}

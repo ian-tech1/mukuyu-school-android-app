@@ -5,11 +5,13 @@ import android.graphics.Typeface;
 import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.mukuyujuniorschool.portal.sync.SyncStatus;
 
 /**
  * Persistent sync-status header for the native shell. Programmatic
  * views only (no new dependencies); 48dp minimum touch target when
  * used as a button, TalkBack label carries the full status sentence.
+ * Tapping the header opens the sync centre (wired by the shell).
  */
 public final class SyncStatusView extends LinearLayout {
     private final TextView headline;
@@ -23,6 +25,7 @@ public final class SyncStatusView extends LinearLayout {
         int padding = dp(12);
         setPadding(padding, dp(8), padding, dp(8));
         setMinimumHeight(dp(48));
+        setFocusable(true);
         headline = new TextView(context);
         headline.setTextSize(14);
         headline.setTypeface(Typeface.DEFAULT_BOLD);
@@ -41,8 +44,18 @@ public final class SyncStatusView extends LinearLayout {
         String line = SyncStatusFormatter.lastSyncLine(lastSyncEpochMs);
         headline.setText(head);
         headline.setTextColor(SyncStatusFormatter.statusColor(state));
-        detail.setText(line);
-        setContentDescription("Sync status. " + head + ". " + line + ".");
+        detail.setText(line + " · Tap for sync and conflicts");
+        setContentDescription("Sync status. " + head + ". " + line
+                + ". Tap to open sync and conflicts.");
+    }
+
+    /** Show a durable sync-engine status snapshot (pending/last sync/conflicts). */
+    public void show(SyncStatus status, boolean online) {
+        show(ShellSyncStatusMapper.stateFor(status, online),
+                ShellSyncStatusMapper.pendingCount(status),
+                ShellSyncStatusMapper.conflictCount(status),
+                ShellSyncStatusMapper.blockedCount(status),
+                ShellSyncStatusMapper.lastSyncEpochMs(status));
     }
 
     private int dp(int value) {
