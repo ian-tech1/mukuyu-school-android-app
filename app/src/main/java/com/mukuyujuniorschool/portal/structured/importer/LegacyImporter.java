@@ -345,9 +345,16 @@ public final class LegacyImporter {
         }
     }
 
-    /** Reflect a queued local change on its structured row, if mappable. */
+    /**
+     * Reflect a queued local change on its structured row, if mappable.
+     * Only pending/conflicted changes overlay: a blocked or failed legacy
+     * operation was not accepted as the current local value (e.g. mark
+     * entry locked), so it must not overwrite a pending local row for the
+     * same key. Its outbox row above still preserves it with its reason.
+     */
     private void overlayLocalRow(String entity, JSONObject data, String accountId, String schoolId,
                                  String nowIso, String outboxState) {
+        if ("blocked".equals(outboxState) || "failed".equals(outboxState)) return;
         try {
             String syncState = "conflicted".equals(outboxState) ? "conflicted"
                 : "blocked".equals(outboxState) ? "blocked" : "pending";
