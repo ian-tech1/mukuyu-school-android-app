@@ -1,0 +1,461 @@
+package com.mukuyujuniorschool.portal.offlineauth;
+
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * Offline PIN enrolment and unlock (Phase 1 design section 5, package A4).
+ *
+ * <p>Enrolment generates a random 256-bit data-encryption key (DEK), wraps
+ * it with a key-encryption key derived from the user's 6-digit PIN via
+ * PBKDF2-HMAC-SHA256 (128-bit random salt, iterations calibrated to ~700 ms
+ * and clamped to 100k-600k, parameters stored with the verifier), then
+ * applies the device-bound {@link OuterWrap} (AndroidKeyStore on device).
+ * A check value (known constant encrypted under the DEK) lets unlock verify
+ * the DEK after unwrapping. No plaintext PIN, password, or server hash is
+ * ever stored; a wrong PIN is detected by the AES-GCM tag.
+ *
+ * <p>Lockout: 5 consecutive failures lock unlock for 1 minute, doubling per
+ * further failure to a 60-minute cap. Counters are persisted through
+ * {@link OfflineAuthStorage} and anchored to both wall-clock and
+ * elapsed-realtime, so changing the device clock cannot shorten a lockout
+ * within the same boot, and the wall-clock deadline still applies after a
+ * reboot. Authorisation expiry: 30 days (staff) / 14 days
+ * (parent/student) from last server contact; expiry returns a typed result
+ * requiring online re-login and never deletes data.
+ *
+ * <p>This class is inert: nothing in the app calls it yet. It is not wired
+ * into MainActivity or the login flow, and it makes no claim that offline
+ * mode is ready.
+ */
+public final class OfflineAuthManager {
+
+    public static final int PIN_LENGTH = 6;
+    public static final int MAX_FAILURES_BEFORE_LOCKOUT = 5;
+    public static final long BASE_LOCKOUT_MILLIS = 60_000L;
+    public static final long MAX_LOCKOUT_MILLIS = 60L * 60_000L;
+
+    private static final String RECORD_KEY = "offline_auth_record_v1";
+    private static final String SESSION_KEY = "offline_auth_session_v1";
+    private static final int RECORD_VERSION = 1;
+    private static final int SALT_BYTES = 16; // 128-bit salt
+    private static final int DEK_BYTES = 32; // AES-256
+    private static final int KEK_BYTES = 32;
+    private static final int IV_BYTES = 12;
+    private static final int TAG_BITS = 128;
+    private static final byte[] CHECK_CONSTANT =
+            "mukuyu-offline-auth-check-v1".getBytes(StandardCharsets.UTF_8);
+
+    private final OfflineAuthStorage storage;
+    private final OuterWrap outerWrap;
+    private final AuthClock clock;
+    private final SecureRandom random;
+
+    public OfflineAuthManager(OfflineAuthStorage storage, OuterWrap outerWrap, AuthClock clock) {
+        this(storage, outerWrap, clock, new SecureRandom());
+    }
+
+    OfflineAuthManager(OfflineAuthStorage storage, OuterWrap outerWrap, AuthClock clock,
+                       SecureRandom random) {
+        if (storage == null || outerWrap == null || clock == null || random == null) {
+            throw new IllegalArgumentException("storage, outerWrap, clock and random are required");
+        }
+        this.storage = storage;
+        this.outerWrap = outerWrap;
+        this.clock = clock;
+        this.random = random;
+    }
+
+    public enum UnlockStatus {
+        SUCCESS,
+        WRONG_PIN,
+        LOCKED_OUT,
+        /** Correct PIN, but the offline window has expired: online re-login required. */
+        EXPIRED_REQUIRES_ONLINE,
+        NOT_ENROLLED,
+        INVALID_PIN_FORMAT,
+        /** Stored record unreadable/tampered; fail closed, data untouched. */
+        CORRUPT_RECORD
+    }
+
+    /** Typed unlock outcome. The DEK is present only on {@link UnlockStatus#SUCCESS}. */
+    public static final class UnlockResult {
+        public final UnlockStatus status;
+        public final long lockoutRemainingMillis;
+        public final long authorisationExpiresAtMillis;
+        private final byte[] dek;
+
+        private UnlockResult(UnlockStatus status, long lockoutRemainingMillis,
+                             long authorisationExpiresAtMillis, byte[] dek) {
+            this.status = status;
+            this.lockoutRemainingMillis = lockoutRemainingMillis;
+            this.authorisationExpiresAtMillis = authorisationExpiresAtMillis;
+            this.dek = dek;
+        }
+
+        /** Copy of the unwrapped DEK on success, otherwise {@code null}. Caller wipes it. */
+        public byte[] dek() {
+            return dek == null ? null : dek.clone();
+        }
+    }
+
+    public static boolean isValidPinFormat(char[] pin) {
+        if (pin == null || pin.length != PIN_LENGTH) return false;
+        for (char c : pin) {
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    /** Lockout duration after {@code consecutiveFailures} failures (0 below the threshold). */
+    public static long lockoutDurationMillis(int consecutiveFailures) {
+        if (consecutiveFailures < MAX_FAILURES_BEFORE_LOCKOUT) return 0L;
+        int doublings = consecutiveFailures - MAX_FAILURES_BEFORE_LOCKOUT;
+        if (doublings >= 6) return MAX_LOCKOUT_MILLIS; // 1m << 6 = 64m, capped at 60m
+        return Math.min(BASE_LOCKOUT_MILLIS << doublings, MAX_LOCKOUT_MILLIS);
+    }
+
+    public boolean isEnrolled() {
+        return storage.get(RECORD_KEY) != null;
+    }
+
+    /**
+     * Enrols a PIN for {@code accountId}. {@code lastServerContactMillis} is
+     * the wall-clock time of the online login that authorised enrolment; the
+     * offline window runs from there. Iterations are calibrated on device.
+     * Replaces any existing record (single active account per device); the
+     * caller is responsible for safe-switch checks before re-enrolling a
+     * different account (see {@link AccountLifecycle}).
+     */
+    public void enrol(char[] pin, String accountId, RoleCategory role,
+                      long lastServerContactMillis) throws GeneralSecurityException {
+        enrol(pin, accountId, role, lastServerContactMillis, Pbkdf2Sha256.calibrateForDevice());
+    }
+
+    /** Enrolment with explicit iteration count (clamped); used by tests. */
+    public void enrol(char[] pin, String accountId, RoleCategory role,
+                      long lastServerContactMillis, int iterations)
+            throws GeneralSecurityException {
+        if (!isValidPinFormat(pin)) {
+            throw new IllegalArgumentException("PIN must be exactly " + PIN_LENGTH + " digits");
+        }
+        if (accountId == null || accountId.isEmpty() || role == null) {
+            throw new IllegalArgumentException("accountId and role are required");
+        }
+        int clampedIterations = Pbkdf2Sha256.clampIterations(iterations);
+        byte[] salt = new byte[SALT_BYTES];
+        random.nextBytes(salt);
+        byte[] dek = new byte[DEK_BYTES];
+        random.nextBytes(dek);
+        byte[] kek = null;
+        try {
+            kek = Pbkdf2Sha256.derive(pin, salt, clampedIterations, KEK_BYTES);
+            byte[] wrappedDek = outerWrap.wrap(
+                    aesGcmEncrypt(kek, dek, aad(accountId, role, clampedIterations)));
+            byte[] checkValue = aesGcmEncrypt(dek, CHECK_CONSTANT, aad(accountId, role, clampedIterations));
+
+            Record record = new Record();
+            record.accountId = accountId;
+            record.role = role;
+            record.salt = salt;
+            record.iterations = clampedIterations;
+            record.wrappedDek = wrappedDek;
+            record.checkValue = checkValue;
+            record.lastServerContactMillis = lastServerContactMillis;
+            record.consecutiveFailures = 0;
+            record.lockoutUntilWallMillis = 0L;
+            record.lockoutAnchorElapsedMillis = -1L;
+            record.lockoutDurationMillis = 0L;
+            record.lastObservedWallMillis = clock.wallMillis();
+            storage.put(RECORD_KEY, record.encode());
+            storage.remove(SESSION_KEY);
+        } finally {
+            if (kek != null) Arrays.fill(kek, (byte) 0);
+            Arrays.fill(dek, (byte) 0);
+        }
+    }
+
+    /**
+     * Attempts an offline unlock. Never throws for a wrong PIN, lockout, or
+     * expiry; those are typed results. Generic outcomes only: callers must
+     * not leak counts or data on the lock screen.
+     */
+    public synchronized UnlockResult unlock(char[] pin) {
+        String encoded = storage.get(RECORD_KEY);
+        if (encoded == null) {
+            return new UnlockResult(UnlockStatus.NOT_ENROLLED, 0L, 0L, null);
+        }
+        Record record;
+        try {
+            record = Record.decode(encoded);
+        } catch (RuntimeException corrupt) {
+            return new UnlockResult(UnlockStatus.CORRUPT_RECORD, 0L, 0L, null);
+        }
+        long expiresAt = record.lastServerContactMillis + record.role.windowMillis();
+        if (!isValidPinFormat(pin)) {
+            return new UnlockResult(UnlockStatus.INVALID_PIN_FORMAT, 0L, expiresAt, null);
+        }
+
+        long remaining = lockoutRemainingMillis(record);
+        if (remaining > 0L) {
+            return new UnlockResult(UnlockStatus.LOCKED_OUT, remaining, expiresAt, null);
+        }
+
+        byte[] kek = null;
+        byte[] dek = null;
+        try {
+            kek = Pbkdf2Sha256.derive(pin, record.salt, record.iterations, KEK_BYTES);
+            byte[] pinWrappedDek = outerWrap.unwrap(record.wrappedDek);
+            dek = aesGcmDecrypt(kek, pinWrappedDek,
+                    aad(record.accountId, record.role, record.iterations));
+            byte[] check = aesGcmDecrypt(dek, record.checkValue,
+                    aad(record.accountId, record.role, record.iterations));
+            boolean checkOk = MessageDigest.isEqual(check, CHECK_CONSTANT);
+            Arrays.fill(check, (byte) 0);
+            if (!checkOk) {
+                throw new GeneralSecurityException("Offline-auth check value mismatch");
+            }
+        } catch (GeneralSecurityException failure) {
+            // Wrong PIN (GCM tag failure) and tampered/corrupt material are
+            // indistinguishable here by design; both count as a failure so
+            // tampering cannot bypass the lockout.
+            if (dek != null) Arrays.fill(dek, (byte) 0);
+            return registerFailure(record, expiresAt);
+        } finally {
+            if (kek != null) Arrays.fill(kek, (byte) 0);
+        }
+
+        // Correct PIN: reset failure state even if the window has expired.
+        record.consecutiveFailures = 0;
+        record.lockoutUntilWallMillis = 0L;
+        record.lockoutAnchorElapsedMillis = -1L;
+        record.lockoutDurationMillis = 0L;
+        record.lastObservedWallMillis = Math.max(record.lastObservedWallMillis, clock.wallMillis());
+        storage.put(RECORD_KEY, record.encode());
+
+        if (clock.wallMillis() >= expiresAt) {
+            Arrays.fill(dek, (byte) 0);
+            return new UnlockResult(UnlockStatus.EXPIRED_REQUIRES_ONLINE, 0L, expiresAt, null);
+        }
+        storage.put(SESSION_KEY, record.accountId);
+        return new UnlockResult(UnlockStatus.SUCCESS, 0L, expiresAt, dek);
+    }
+
+    /**
+     * Records a fresh server contact (online re-login / successful sync
+     * authentication), renewing the offline window without touching data,
+     * pending work, or the PIN verifier. Optionally updates the role
+     * category if the server grant changed it.
+     */
+    public synchronized boolean recordServerContact(long wallMillis, RoleCategory roleOrNull) {
+        String encoded = storage.get(RECORD_KEY);
+        if (encoded == null) return false;
+        Record record;
+        try {
+            record = Record.decode(encoded);
+        } catch (RuntimeException corrupt) {
+            return false;
+        }
+        record.lastServerContactMillis = wallMillis;
+        if (roleOrNull != null) record.role = roleOrNull;
+        record.lastObservedWallMillis = Math.max(record.lastObservedWallMillis, wallMillis);
+        storage.put(RECORD_KEY, record.encode());
+        return true;
+    }
+
+    /** Remaining lockout in milliseconds, or 0 if unlock may be attempted. */
+    public synchronized long currentLockoutRemainingMillis() {
+        String encoded = storage.get(RECORD_KEY);
+        if (encoded == null) return 0L;
+        try {
+            return lockoutRemainingMillis(Record.decode(encoded));
+        } catch (RuntimeException corrupt) {
+            return 0L;
+        }
+    }
+
+    /** Clears session state only (logout). Enrolment, records and pending work are preserved. */
+    public synchronized void clearSession() {
+        storage.remove(SESSION_KEY);
+    }
+
+    public synchronized boolean hasSession() {
+        return storage.get(SESSION_KEY) != null;
+    }
+
+    private UnlockResult registerFailure(Record record, long expiresAt) {
+        record.consecutiveFailures++;
+        long duration = lockoutDurationMillis(record.consecutiveFailures);
+        long nowWall = clock.wallMillis();
+        record.lastObservedWallMillis = Math.max(record.lastObservedWallMillis, nowWall);
+        if (duration > 0L) {
+            record.lockoutDurationMillis = duration;
+            record.lockoutUntilWallMillis = nowWall + duration;
+            record.lockoutAnchorElapsedMillis = clock.elapsedRealtimeMillis();
+        }
+        storage.put(RECORD_KEY, record.encode());
+        if (duration > 0L) {
+            return new UnlockResult(UnlockStatus.LOCKED_OUT, duration, expiresAt, null);
+        }
+        return new UnlockResult(UnlockStatus.WRONG_PIN, 0L, expiresAt, null);
+    }
+
+    /**
+     * Lockout remaining from both clocks. Within the same boot the
+     * elapsed-realtime anchor is authoritative against wall-clock jumps in
+     * either direction (taking the maximum of the two remainders means a
+     * clock change can only ever extend, never shorten, the lockout). After
+     * a reboot the anchor is in the future relative to the reset
+     * elapsed-realtime and is ignored; the persisted wall-clock deadline
+     * (floored at the last observed wall time) then applies. Residual risk:
+     * reboot plus deliberate wall-clock advance can shorten a lockout; the
+     * online-login escape remains server-rate-limited, and this is
+     * documented for the provisioning tranche.
+     */
+    private long lockoutRemainingMillis(Record record) {
+        if (record.lockoutDurationMillis <= 0L) return 0L;
+        long nowWall = clock.wallMillis();
+        long effectiveWall = Math.max(nowWall, record.lastObservedWallMillis);
+        long wallRemaining = record.lockoutUntilWallMillis - effectiveWall;
+        long remaining = wallRemaining;
+        long anchor = record.lockoutAnchorElapsedMillis;
+        long elapsed = clock.elapsedRealtimeMillis();
+        if (anchor >= 0L && elapsed >= anchor) {
+            long elapsedRemaining = record.lockoutDurationMillis - (elapsed - anchor);
+            remaining = Math.max(remaining, elapsedRemaining);
+        }
+        return Math.max(remaining, 0L);
+    }
+
+    private static byte[] aad(String accountId, RoleCategory role, int iterations) {
+        return ("mukuyu-offline-auth-v1|" + accountId + "|" + role.name() + "|" + iterations)
+                .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private byte[] aesGcmEncrypt(byte[] key, byte[] plaintext, byte[] aad)
+            throws GeneralSecurityException {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"));
+        cipher.updateAAD(aad);
+        byte[] iv = cipher.getIV();
+        if (iv == null || iv.length != IV_BYTES) {
+            throw new GeneralSecurityException("Unexpected IV from cipher");
+        }
+        byte[] ciphertext = cipher.doFinal(plaintext);
+        byte[] combined = new byte[1 + iv.length + ciphertext.length];
+        combined[0] = (byte) iv.length;
+        System.arraycopy(iv, 0, combined, 1, iv.length);
+        System.arraycopy(ciphertext, 0, combined, 1 + iv.length, ciphertext.length);
+        return combined;
+    }
+
+    private static byte[] aesGcmDecrypt(byte[] key, byte[] combined, byte[] aad)
+            throws GeneralSecurityException {
+        if (combined == null || combined.length < 1 + IV_BYTES + TAG_BITS / 8) {
+            throw new GeneralSecurityException("Wrapped value is incomplete");
+        }
+        int ivLength = combined[0] & 0xff;
+        if (ivLength != IV_BYTES) {
+            throw new GeneralSecurityException("Invalid wrapped-value IV");
+        }
+        byte[] iv = Arrays.copyOfRange(combined, 1, 1 + ivLength);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key, "AES"),
+                new GCMParameterSpec(TAG_BITS, iv));
+        cipher.updateAAD(aad);
+        return cipher.doFinal(combined, 1 + ivLength, combined.length - 1 - ivLength);
+    }
+
+    /**
+     * Stored verifier record: one {@code key=value} per line, binary fields
+     * hex-encoded. Deliberately a single opaque string so the A2 database
+     * can store it unchanged in one column.
+     */
+    static final class Record {
+        String accountId;
+        RoleCategory role;
+        byte[] salt;
+        int iterations;
+        byte[] wrappedDek;
+        byte[] checkValue;
+        long lastServerContactMillis;
+        int consecutiveFailures;
+        long lockoutUntilWallMillis;
+        long lockoutAnchorElapsedMillis;
+        long lockoutDurationMillis;
+        long lastObservedWallMillis;
+
+        String encode() {
+            StringBuilder out = new StringBuilder();
+            append(out, "version", Integer.toString(RECORD_VERSION));
+            append(out, "kdf", "PBKDF2-HMAC-SHA256");
+            append(out, "accountId", HexCodec.encode(accountId.getBytes(StandardCharsets.UTF_8)));
+            append(out, "role", role.name());
+            append(out, "salt", HexCodec.encode(salt));
+            append(out, "iterations", Integer.toString(iterations));
+            append(out, "wrappedDek", HexCodec.encode(wrappedDek));
+            append(out, "checkValue", HexCodec.encode(checkValue));
+            append(out, "lastServerContactMillis", Long.toString(lastServerContactMillis));
+            append(out, "consecutiveFailures", Integer.toString(consecutiveFailures));
+            append(out, "lockoutUntilWallMillis", Long.toString(lockoutUntilWallMillis));
+            append(out, "lockoutAnchorElapsedMillis", Long.toString(lockoutAnchorElapsedMillis));
+            append(out, "lockoutDurationMillis", Long.toString(lockoutDurationMillis));
+            append(out, "lastObservedWallMillis", Long.toString(lastObservedWallMillis));
+            return out.toString();
+        }
+
+        private static void append(StringBuilder out, String key, String value) {
+            out.append(key).append('=').append(value).append('\n');
+        }
+
+        static Record decode(String encoded) {
+            Map<String, String> fields = new HashMap<>();
+            for (String line : encoded.split("\n")) {
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                fields.put(line.substring(0, eq), line.substring(eq + 1).trim());
+            }
+            if (!Integer.toString(RECORD_VERSION).equals(fields.get("version"))
+                    || !"PBKDF2-HMAC-SHA256".equals(fields.get("kdf"))) {
+                throw new IllegalArgumentException("Unsupported offline-auth record");
+            }
+            Record record = new Record();
+            record.accountId = new String(HexCodec.decode(required(fields, "accountId")),
+                    StandardCharsets.UTF_8);
+            record.role = RoleCategory.valueOf(required(fields, "role"));
+            record.salt = HexCodec.decode(required(fields, "salt"));
+            record.iterations = Integer.parseInt(required(fields, "iterations"));
+            if (record.salt.length != SALT_BYTES
+                    || record.iterations < Pbkdf2Sha256.MIN_ITERATIONS
+                    || record.iterations > Pbkdf2Sha256.MAX_ITERATIONS) {
+                throw new IllegalArgumentException("Offline-auth KDF parameters out of range");
+            }
+            record.wrappedDek = HexCodec.decode(required(fields, "wrappedDek"));
+            record.checkValue = HexCodec.decode(required(fields, "checkValue"));
+            record.lastServerContactMillis = Long.parseLong(required(fields, "lastServerContactMillis"));
+            record.consecutiveFailures = Integer.parseInt(required(fields, "consecutiveFailures"));
+            record.lockoutUntilWallMillis = Long.parseLong(required(fields, "lockoutUntilWallMillis"));
+            record.lockoutAnchorElapsedMillis = Long.parseLong(required(fields, "lockoutAnchorElapsedMillis"));
+            record.lockoutDurationMillis = Long.parseLong(required(fields, "lockoutDurationMillis"));
+            record.lastObservedWallMillis = Long.parseLong(required(fields, "lastObservedWallMillis"));
+            return record;
+        }
+
+        private static String required(Map<String, String> fields, String key) {
+            String value = fields.get(key);
+            if (value == null || value.isEmpty()) {
+                throw new IllegalArgumentException("Missing offline-auth field: " + key);
+            }
+            return value;
+        }
+    }
+}
