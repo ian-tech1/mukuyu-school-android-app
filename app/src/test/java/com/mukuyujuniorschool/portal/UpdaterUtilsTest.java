@@ -54,12 +54,22 @@ public class UpdaterUtilsTest {
             .put(release("android-v2.0.156.1", true).put("draft", true))
             .put(release("android-v2.0.157.1", true).put("prerelease", true));
         JSONObject selected = UpdateManager.selectLatestValidAndroidRelease(candidates);
+        assertNotNull(selected);
         assertEquals("android-v2.0.154.1", selected.optString("tag_name"));
         assertTrue(UpdaterUtils.isUpdateAvailable(selected.optString("tag_name"), "2.0.128.1", 22801L));
     }
     @Test public void updaterQueriesAndroidRepositoryOnly() {
-        assertTrue(UpdateManager.API_URL.startsWith("https://api.github.com/repos/ian-tech1/mukuyu-school-android-app/releases"));
-        assertEquals("https://api.github.com/repos/ian-tech1/mukuyu-school-android-app/releases/latest", UpdateManager.LATEST_API_URL);
+        // Derive the expected owner/repo from BuildConfig instead of
+        // hard-coding it: app/build.gradle allows -PupdateRepository to
+        // override the default, and a hard-coded owner would fail this
+        // test in any build that uses the override. The invariant that
+        // matters is: the Android app repository, never the website repo.
+        assertTrue(BuildConfig.UPDATE_REPOSITORY.endsWith("/mukuyu-school-android-app"));
+        assertFalse(BuildConfig.UPDATE_REPOSITORY.endsWith("/mukuyujs"));
+        assertEquals("https://api.github.com/repos/" + BuildConfig.UPDATE_REPOSITORY
+            + "/releases?per_page=100", UpdateManager.API_URL);
+        assertEquals("https://api.github.com/repos/" + BuildConfig.UPDATE_REPOSITORY
+            + "/releases/latest", UpdateManager.LATEST_API_URL);
     }
     @Test public void automaticChecksReuseRecentSuccessButManualChecksForce() {
         long now = 1_000_000L;

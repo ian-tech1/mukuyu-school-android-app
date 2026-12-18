@@ -11,7 +11,6 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Environment;
 import androidx.core.content.FileProvider;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -197,10 +196,16 @@ public final class UpdateManager {
             if (firstPage.notModified) notModified = true;
             else {
                 JSONArray page = new JSONArray(firstPage.body);
-                for (int i = 0; i < page.length(); i++) candidates.put(page.optJSONObject(i));
+                for (int i = 0; i < page.length(); i++) {
+                    JSONObject item = page.optJSONObject(i);
+                    if (item != null) candidates.put(item);
+                }
                 for (int pageNumber = 2; page.length() == 100 && pageNumber <= MAX_RELEASE_PAGES; pageNumber++) {
                     page = new JSONArray(readUrl(API_URL + "&page=" + pageNumber));
-                    for (int i = 0; i < page.length(); i++) candidates.put(page.optJSONObject(i));
+                    for (int i = 0; i < page.length(); i++) {
+                        JSONObject item = page.optJSONObject(i);
+                        if (item != null) candidates.put(item);
+                    }
                 }
             }
         } catch (Exception exception) { if (failure == null) failure = exception; }
@@ -320,7 +325,9 @@ public final class UpdateManager {
     }
 
     private String readUrl(String address) throws Exception {
-        return readUrlConditional(address, null, false).body;
+        String body = readUrlConditional(address, null, false).body;
+        if (body == null) throw new IOException("Empty response from GitHub.");
+        return body;
     }
 
     /**
