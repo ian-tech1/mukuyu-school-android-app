@@ -113,9 +113,9 @@ public final class FirstSyncCoordinator {
                     installationId, deviceName, BuildConfig.VERSION_CODE,
                     Build.VERSION.SDK_INT);
             String accountId = login.actor == null ? null
-                    : NativeSyncClient.optString(login.actor, "id");
+                    : optString(login.actor, "id");
             String role = login.actor == null ? null
-                    : NativeSyncClient.optString(login.actor, "role");
+                    : optString(login.actor, "role");
             if (accountId == null || login.deviceToken == null) {
                 return fail(result, "INTERNAL",
                         "Sign-in did not return an account. Please try again.");
@@ -211,7 +211,7 @@ public final class FirstSyncCoordinator {
         enrolment.tokenCipher = tokenCipher;
         enrolment.tokenExpiresAt = login.tokenExpiresAt;
         enrolment.grantId = login.offlineGrant == null ? null
-                : NativeSyncClient.optString(login.offlineGrant, "grantId");
+                : optString(login.offlineGrant, "grantId");
         enrolment.grantValidUntil = grantValidUntil(login);
         enrolment.enrolledAt = SyncTime.nowIso();
         enrolment.revokedAt = null;
@@ -222,12 +222,12 @@ public final class FirstSyncCoordinator {
         profile.accountId = accountId;
         profile.schoolId = "";
         profile.fullName = login.actor == null ? ""
-                : valueOrEmpty(NativeSyncClient.optString(login.actor, "fullName"));
+                : valueOrEmpty(optString(login.actor, "fullName"));
         profile.role = role == null ? "" : role;
         profile.email = login.actor == null ? null
-                : NativeSyncClient.optString(login.actor, "email");
+                : optString(login.actor, "email");
         profile.learnerId = login.actor == null ? null
-                : NativeSyncClient.optString(login.actor, "learnerId");
+                : optString(login.actor, "learnerId");
         profile.isDeputy = login.actor != null
                 && login.actor.optBoolean("isDeputy", false);
         profile.syncState = "clean";
@@ -251,7 +251,14 @@ public final class FirstSyncCoordinator {
 
     private static String grantValidUntil(NativeSyncClient.LoginResult login) {
         JSONObject grant = login.offlineGrant;
-        return grant == null ? null : NativeSyncClient.optString(grant, "validUntil");
+        return grant == null ? null : optString(grant, "validUntil");
+    }
+
+    /** Null-safe string field: missing, JSON null or empty becomes null. */
+    private static String optString(JSONObject object, String key) {
+        if (object == null || object.isNull(key)) return null;
+        String value = object.optString(key, null);
+        return value == null || value.isEmpty() ? null : value;
     }
 
     private static String valueOrEmpty(String value) {
