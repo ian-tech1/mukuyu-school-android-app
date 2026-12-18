@@ -172,6 +172,7 @@ public final class SyncEngine {
                         "Bootstrap manifest changed mid-download; restart offline setup.");
             }
             final NativeSyncClient.BootstrapPage pageToApply = bootstrapPage;
+            final SyncManifestStore.Manifest manifestRef = manifest;
             final RowApplier.ApplyResult[] holder = new RowApplier.ApplyResult[1];
             db.runInTransaction(new Runnable() {
                 @Override public void run() {
@@ -181,8 +182,8 @@ public final class SyncEngine {
                             RowApplier.ApplyResult applied = applier.applyBootstrapRow(row);
                             total.add(applied);
                             if (applied.applied > 0 || applied.skippedUnmapped > 0) {
-                                Integer soFar = manifest.appliedCounts.get(row.entity);
-                                manifest.appliedCounts.put(row.entity,
+                                Integer soFar = manifestRef.appliedCounts.get(row.entity);
+                                manifestRef.appliedCounts.put(row.entity,
                                         (soFar == null ? 0 : soFar) + 1);
                             }
                         } catch (IntegrityRuntime e) {
