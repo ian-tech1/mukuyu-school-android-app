@@ -839,6 +839,9 @@ public final class NativeShellActivity extends Activity {
     }
 
     private View firstSyncContent() {
+        // Holder so the listener can reference the view it is passed to
+        // during construction (a direct self-reference does not compile).
+        final FirstSyncView[] viewRef = new FirstSyncView[1];
         final FirstSyncView view = new FirstSyncView(this, new FirstSyncView.Listener() {
             @Override public void onRetryOrResume() {
                 // Credential/PIN provisioning is owned by the provisioning
@@ -861,11 +864,14 @@ public final class NativeShellActivity extends Activity {
                         new ShellCallback<ReadinessVerifier.ReadyReport>() {
                             @Override public void onResult(
                                     ReadinessVerifier.ReadyReport report) {
-                                view.showReport(report);
+                                if (viewRef[0] != null) {
+                                    viewRef[0].showReport(report);
+                                }
                             }
                         });
             }
         });
+        viewRef[0] = view;
         if (gateway != null) {
             gateway.loadReadiness(new ShellCallback<ReadinessVerifier.ReadyReport>() {
                 @Override public void onResult(ReadinessVerifier.ReadyReport report) {
