@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -36,6 +37,7 @@ public final class NativePortalActivity extends Activity {
     private Spinner streamPicker;
     private NativePortalTab selectedTab;
     private String selectedYear="", selectedTerm="", selectedGrade="", selectedStream="";
+    private String learnerSearchQuery="";
     private UpdateManager updateManager;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -165,7 +167,7 @@ public final class NativePortalActivity extends Activity {
         boolean parity=tab==NativePortalTab.OVERVIEW||tab==NativePortalTab.LEARNERS||tab==NativePortalTab.ANALYSIS||tab==NativePortalTab.REPORT_CARDS||tab==NativePortalTab.MARK_LISTS||tab==NativePortalTab.STUDENTS_PROGRESS||tab==NativePortalTab.MY_RESULTS;
         if(!parity){ message.setText(tab.title()+" is authorized, but its endpoint-specific offline contract is not enabled. Continue online for live records."); return; }
         if(tab==NativePortalTab.OVERVIEW) addLines(analytics.overviewLines(selectedYear,selectedTerm));
-        else if(tab==NativePortalTab.LEARNERS) addLines(analytics.markListLines(selectedYear,selectedTerm,selectedGrade,selectedStream));
+        else if(tab==NativePortalTab.LEARNERS) renderLearners();
         else if(tab==NativePortalTab.ANALYSIS) renderAnalysis();
         else if(tab==NativePortalTab.REPORT_CARDS) renderReports();
         else if(tab==NativePortalTab.MARK_LISTS) addLines(analytics.markListLines(selectedYear,selectedTerm,selectedGrade,selectedStream));
@@ -249,6 +251,15 @@ public final class NativePortalActivity extends Activity {
             addLines(pending == 0 ? "No cached feedback status changes are pending." : pending + " feedback status change(s) are saved locally and pending replay; no reply was sent offline.");
             addLines("Replies and status changes require a connection to reach the school server. This cached view is read-only.");
         } catch (Exception exception) { addLines("Parent Feedback cache could not be validated. Stored data was preserved; reconnect for live records."); }
+    }
+    private void renderLearners(){
+        addLines("Cached learner records (read-only). Guardian details are not part of the cached offline snapshot, so they are not shown here; reconnect for live learner records.");
+        final EditText search=new EditText(this); search.setSingleLine(true); search.setHint("Search name, admission number, grade, stream or status"); search.setText(learnerSearchQuery); search.setSelection(search.getText().length());
+        rows.addView(search,new LinearLayout.LayoutParams(-1,dp(48)));
+        Button searchButton=new Button(this); searchButton.setAllCaps(false); searchButton.setText("Search cached learners");
+        searchButton.setOnClickListener(v->{ learnerSearchQuery=search.getText().toString(); renderTab(NativePortalTab.LEARNERS); });
+        rows.addView(searchButton,new LinearLayout.LayoutParams(-1,dp(48)));
+        addLines(analytics.learnerRecordLines(selectedYear,selectedGrade,selectedStream,learnerSearchQuery));
     }
     private void renderAnalysis(){ NativeWorkspaceAnalytics.Analysis a=analytics.analysis(selectedYear,selectedTerm,selectedGrade,selectedStream); addLines("Learners: "+a.learners,"Marks coverage: "+format(a.coverage)+"% ("+a.marks+"/"+a.possibleMarks+")","Class mean: "+(a.classMean==null?"—":format(a.classMean)),"Passing learners: "+a.passCount,"Risk learners: "+a.riskCount,"Grade bands: "+a.bands.toString()); }
     private void renderReports(){ List<NativeWorkspaceAnalytics.LearnerSummary> learners=analytics.learnerSummaries(selectedYear,selectedTerm,selectedGrade,selectedStream); if(learners.isEmpty()){addLines("No learners are available for this selection.");return;} for(NativeWorkspaceAnalytics.LearnerSummary row:learners){ String readiness=analytics.reportReadiness(row.id,selectedYear,selectedTerm); addLines(row.roll+". "+row.name+" · "+readiness); } }
