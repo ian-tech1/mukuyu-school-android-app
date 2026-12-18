@@ -6,6 +6,8 @@ import android.content.Intent;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.AndroidJUnit4;
 import com.mukuyujuniorschool.portal.attendance.AttendanceRepository;
+import com.mukuyujuniorschool.portal.learners.LearnerFlags;
+import com.mukuyujuniorschool.portal.reports.ReportFlags;
 import com.mukuyujuniorschool.portal.conflicts.ConflictResolver;
 import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import com.mukuyujuniorschool.portal.marks.MarksRepository;
@@ -38,6 +40,7 @@ public final class ShellWiringInstrumentedTest {
     private Context context;
     private Instrumentation instrumentation;
     private FakeGateway gateway;
+    private NativeShellActivity launchedActivity;
 
     static final class FakeGateway implements ShellDataGateway {
         int marksSaves;
@@ -182,15 +185,40 @@ public final class ShellWiringInstrumentedTest {
         instrumentation = InstrumentationRegistry.getInstrumentation();
         context = instrumentation.getTargetContext();
         gateway = new FakeGateway();
-        context.getSharedPreferences(ShellFlags.PREFS, Context.MODE_PRIVATE)
-                .edit().clear().commit();
+        clearFlagPrefs();
     }
 
     @After
     public void tearDown() {
+        // Finish and drain the activity BEFORE clearing the test gateway
+        // and flag prefs. Clearing them first left a still-live activity
+        // able to resume/destroy (and posted Spinner callbacks able to
+        // persist selection prefs) after this test had ended, leaking
+        // shell state into whichever instrumented test ran next.
+        finishActivity(launchedActivity);
+        launchedActivity = null;
         NativeShellActivity.setGatewayForTest(null);
+        clearFlagPrefs();
+    }
+
+    private void clearFlagPrefs() {
+        // The learners/reports modules read their own flag prefs; clear
+        // them too so this test's read-only/message surfaces do not
+        // depend on state left by an earlier test or run.
         context.getSharedPreferences(ShellFlags.PREFS, Context.MODE_PRIVATE)
                 .edit().clear().commit();
+        context.getSharedPreferences(LearnerFlags.PREFS, Context.MODE_PRIVATE)
+                .edit().clear().commit();
+        context.getSharedPreferences(ReportFlags.PREFS, Context.MODE_PRIVATE)
+                .edit().clear().commit();
+    }
+
+    private void finishActivity(final NativeShellActivity activity) {
+        if (activity == null || activity.isDestroyed()) return;
+        instrumentation.runOnMainSync(new Runnable() {
+            @Override public void run() { activity.finish(); }
+        });
+        instrumentation.waitForIdleSync();
     }
 
     private NativeShellActivity launch(String role, boolean shellEnabled) {
@@ -210,6 +238,7 @@ public final class ShellWiringInstrumentedTest {
         intent.putExtra(NativeShellActivity.EXTRA_ACCOUNT_ID, "usr_test_teacher");
         NativeShellActivity activity = (NativeShellActivity)
                 instrumentation.startActivitySync(intent);
+        launchedActivity = activity;
         instrumentation.waitForIdleSync();
         return activity;
     }
@@ -243,11 +272,11 @@ public final class ShellWiringInstrumentedTest {
             instrumentation.waitForIdleSync();
             assertEquals(route, activity.selectedRouteKey());
         }
-        activity.finish();
-        // Drain posted spinner callbacks before tearDown clears prefs and
-        // the test gateway, so no stale callback writes selection prefs
-        // or touches the gateway after this test ends.
-        instrumentation.waitForIdleSync();
+        // Finish on the main thread and drain posted Spinner callbacks
+        // before tearDown clears prefs and the test gateway, so no stale
+        // callback writes selection prefs or touches the gateway after
+        // this test ends.
+        finishActivity(activity);
     }
 
     @Test
@@ -262,8 +291,7 @@ public final class ShellWiringInstrumentedTest {
                 () -> activity.selectRoute(ShellRoutes.ATTENDANCE, true));
         // Attendance route opens only to show the staff-only message.
         assertEquals(ShellRoutes.ATTENDANCE, activity.selectedRouteKey());
-        activity.finish();
-        instrumentation.waitForIdleSync();
+        finishActivity(activity);
     }
 
     @Test

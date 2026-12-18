@@ -271,8 +271,16 @@ public final class OfflineAcceptanceInstrumentedTest {
     @After
     public void tearDown() {
         if (db != null) db.close();
-        context.deleteDatabase(FILE_DB);
-        new SyncManifestStore(context).clear(ACCOUNT);
+        db = null;
+        if (context != null) {
+            context.deleteDatabase(FILE_DB);
+            new SyncManifestStore(context).clear(ACCOUNT);
+            // Do not leak READY provisioning state into the next test
+            // class; setUp clears it too, but tearDown is the guarantee
+            // that holds even if the next class does not.
+            context.getSharedPreferences("mukuyu_provisioning_state",
+                    Context.MODE_PRIVATE).edit().clear().commit();
+        }
     }
 
     private MukuyuNativeDatabase inMemoryDb() {
@@ -319,7 +327,14 @@ public final class OfflineAcceptanceInstrumentedTest {
         FirstSyncCoordinator.Result result = coordinator.provision(
                 "teacher@example.invalid", "fake-password",
                 "install-acceptance", "Acceptance test");
-        assertTrue("expected READY, got " + result.failureCode, result.ready);
+        assertTrue("expected READY, got " + result.failureCode + ": "
+                + result.failureMessage
+                + (result.report == null ? ""
+                        : " state=" + result.report.state
+                                + " failedChecks=" + result.report.failedChecks),
+                result.ready);
+        assertNotNull("READY result must carry a readiness report",
+                result.report);
         assertEquals("OFFLINE MODE READY", result.report.banner());
         DeviceEnrolmentEntity enrolment = db.syncDao().deviceEnrolment(ACCOUNT);
         assertNotNull(enrolment);

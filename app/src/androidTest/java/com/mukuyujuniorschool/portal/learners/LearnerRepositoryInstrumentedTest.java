@@ -47,7 +47,7 @@ public final class LearnerRepositoryInstrumentedTest {
     }
 
     @After
-    public void tearDown() { db.close(); }
+    public void tearDown() { if (db != null) db.close(); }
 
     private void meta(SyncMeta row) {
         row.schoolId = "school1";
@@ -172,7 +172,12 @@ public final class LearnerRepositoryInstrumentedTest {
 
     @Test
     public void parentSearchAndDetailAreScopedReadOnly() throws Exception {
-        seed("parent");
+        // Change only the account role instead of re-seeding (and
+        // re-upserting) the grade/stream/learner graph.
+        AccountProfileEntity account = new AccountProfileEntity();
+        account.id = ACCOUNT; account.fullName = "Teacher One";
+        account.role = "parent"; meta(account);
+        db.accountDao().upsertAccountProfile(account);
         ParentLinkEntity link = new ParentLinkEntity();
         link.learnerId = "l1"; link.relationship = "mother"; meta(link);
         db.learnerDao().upsertParentLinks(Collections.singletonList(link));
