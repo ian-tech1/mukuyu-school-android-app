@@ -59,15 +59,13 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Before
     public void setUp() {
-        // TEMPORARY BISECT: remove before merge.
-        org.junit.Assume.assumeTrue("bisect", false);
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         cleanState();
     }
 
     @After
     public void tearDown() {
-        cleanState();
+        if (context != null) cleanState();
     }
 
     private void cleanState() {

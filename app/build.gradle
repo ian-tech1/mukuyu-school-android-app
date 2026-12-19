@@ -15,7 +15,7 @@ android {
     // (net.zetetic:sqlcipher-android 4.19+ declares minCompileSdk 36;
     // verified against 4.19.1/4.20.0/4.21.0/4.22.0). Only compileSdk
     // moved: minSdk stays 23 (Android 6) and targetSdk stays 35.
-    compileSdk 35 // TEMP BISECT
+    compileSdk 36
     buildFeatures { buildConfig true }
 
     defaultConfig {
@@ -75,13 +75,14 @@ dependencies {
     // Maintained sqlcipher-android artifact (minSdk 23), pinned stable.
     // androidx.sqlite is declared explicitly per the SQLCipher README,
     // pinned to the version Room 2.7.2 already used.
-    implementation('net.zetetic:sqlcipher-android:4.17.0') {
+    implementation('net.zetetic:sqlcipher-android:4.22.0') {
         // Keep the pre-tranche kotlin-stdlib / androidx.sqlite versions
         // that Room 2.7.2 already brought: SQLCipher's Java classes do
         // not reference kotlin-stdlib (verified in the AAR), and its
         // SupportOpenHelperFactory only needs the SupportSQLite API
-        // surface already present in sqlite 2.5.1. Upgrading both
-        // transitively broke API 23 instrumentation.
+        // surface already present in sqlite 2.5.1. Keeping the
+        // versions already proven on API 23 avoids unrelated
+        // transitive upgrades in this tranche.
         exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib'
         exclude group: 'androidx.sqlite', module: 'sqlite'
     }
