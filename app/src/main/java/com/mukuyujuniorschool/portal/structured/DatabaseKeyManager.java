@@ -374,9 +374,13 @@ public final class DatabaseKeyManager {
             // export into an attached encrypted database.
             source = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), new byte[0],
                     null, SQLiteDatabase.OPEN_READWRITE, null);
+            // Single-quoted string literal with doubled inner quotes:
+            // KEY 'x''<64 hex>''' is the raw-key form. (Double-quoted
+            // literals are disabled in SQLCipher builds, so the
+            // documented KEY "x'...'" form must not be used.)
             source.execSQL("ATTACH DATABASE '" + escapeSqlLiteral(tempFile.getAbsolutePath())
-                    + "' AS encrypted KEY \""
-                    + new String(passphrase, StandardCharsets.US_ASCII) + "\"");
+                    + "' AS encrypted KEY 'x''"
+                    + hexEncode(dek) + "'''");
             try {
                 Cursor cursor = source.rawQuery(
                         "SELECT sqlcipher_export('encrypted')", new String[0]);
