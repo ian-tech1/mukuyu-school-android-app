@@ -313,7 +313,6 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Test
     public void bulkInsertAndQueryPerformanceBound() throws Exception {
-        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
         final DatabaseKeyManager.OpenedDatabase opened =
                 DatabaseKeyManager.openEncryptedDatabase(context, dek);
