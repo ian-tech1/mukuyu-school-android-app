@@ -5,6 +5,7 @@ import androidx.annotation.NonNull;
 import androidx.work.Worker;
 import androidx.work.WorkerParameters;
 import com.mukuyujuniorschool.portal.BuildConfig;
+import com.mukuyujuniorschool.portal.offlineauth.DeviceTokenWrap;
 import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.NativeDatabaseFactory;
@@ -53,11 +54,11 @@ public final class NativeSyncWorker extends Worker {
     }
 
     /**
-     * Reads enrolment state from the structured DB. Token unwrapping is
-     * deliberately not implemented here: token_cipher is wrapped with
-     * A4/A7 key material, and inventing a plaintext fallback would be a
-     * security regression. Provisioning (A7) supplies the real unwrap;
-     * until then this returns null and the worker no-ops.
+     * Reads enrolment state from the structured DB and unwraps the
+     * device token with the Keystore wrap provisioning used at enrolment
+     * (DeviceTokenWrap). Fail-closed: any unwrap failure returns null
+     * and the worker no-ops, preserving all local work; there is no
+     * plaintext fallback and the token is never logged.
      */
     static final class EnrolmentTokenProvider implements DeviceTokenProvider {
         private final MukuyuNativeDatabase db;
@@ -96,13 +97,20 @@ public final class NativeSyncWorker extends Worker {
         }
 
         @Override public String deviceTokenOrNull() {
-            // See class doc: no plaintext fallback. A7 wires unwrapping.
-            return null;
+            DeviceEnrolmentEntity row = enrolment();
+            if (row == null || row.tokenCipher == null) return null;
+            try {
+                return new DeviceTokenWrap().unwrapToken(row.tokenCipher);
+            } catch (Exception failure) {
+                // Key missing/corrupt: fail closed, keep everything.
+                return null;
+            }
         }
 
         @Override public void onTokenInvalid() {
-            // Session clearing is owned by provisioning (A7); the outbox
-            // and structured data are never touched here.
+            // Never delete the enrolment row or outbox here: the user
+            // re-enrols from Offline setup, which replaces the token.
+            // Structured data and queued work are preserved.
         }
     }
 }

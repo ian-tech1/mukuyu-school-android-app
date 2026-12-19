@@ -25,6 +25,25 @@ import javax.crypto.spec.GCMParameterSpec;
  */
 public final class KeystoreOuterWrap implements OuterWrap {
     private static final String KEY_ALIAS = "mukuyu.offline.auth.wrap.v1";
+    private final String keyAlias;
+
+    /** Offline-auth verifier wrap (existing alias; unchanged behaviour). */
+    public KeystoreOuterWrap() {
+        this(KEY_ALIAS);
+    }
+
+    /**
+     * Wrap under a caller-chosen alias, so other secrets (for example the
+     * enrolled device token) never share the offline-auth key. Fail-closed
+     * exactly like the default alias: no plaintext fallback, no silent
+     * key replacement on unwrap.
+     */
+    public KeystoreOuterWrap(String keyAlias) {
+        if (keyAlias == null || keyAlias.isEmpty()) {
+            throw new IllegalArgumentException("keyAlias is required");
+        }
+        this.keyAlias = keyAlias;
+    }
     private static final int FORMAT_VERSION = 1;
     private static final int IV_BYTES = 12;
     private static final int TAG_BITS = 128;
@@ -73,26 +92,26 @@ public final class KeystoreOuterWrap implements OuterWrap {
         return cipher.doFinal(combined, 2 + ivLength, combined.length - 2 - ivLength);
     }
 
-    private static SecretKey getExistingKey() throws GeneralSecurityException {
+    private SecretKey getExistingKey() throws GeneralSecurityException {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
         try {
             keyStore.load(null);
         } catch (Exception failure) {
             throw new GeneralSecurityException("AndroidKeyStore could not be opened", failure);
         }
-        if (!keyStore.containsAlias(KEY_ALIAS)) return null;
-        java.security.Key key = keyStore.getKey(KEY_ALIAS, null);
+        if (!keyStore.containsAlias(keyAlias)) return null;
+        java.security.Key key = keyStore.getKey(keyAlias, null);
         if (!(key instanceof SecretKey)) return null;
         return (SecretKey) key;
     }
 
-    private static SecretKey getOrCreateKey() throws GeneralSecurityException {
+    private SecretKey getOrCreateKey() throws GeneralSecurityException {
         synchronized (KEY_LOCK) {
             SecretKey existing = getExistingKey();
             if (existing != null) return existing;
             KeyGenerator generator = KeyGenerator.getInstance(
                     KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
-            generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
+            generator.init(new KeyGenParameterSpec.Builder(keyAlias,
                     KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)

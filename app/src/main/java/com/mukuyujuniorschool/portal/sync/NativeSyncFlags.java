@@ -4,13 +4,16 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Tranche 3 (A5) native sync engine. FLAG-GATED AND INERT BY DEFAULT:
- * every flag defaults to false, nothing in production enables them, and
- * existing legacy cache/queue/WebView behaviour is unchanged while they
- * are off. The flags exist so enrolment (A7) and staged rollout can turn
- * the engine on deliberately, per device, after server enrolment opens.
- * This does not make the app work offline and is not an offline-ready
- * claim. See docs/native-sync-engine.md.
+ * Tranche 3 (A5) native sync engine. FLAG-GATED: every flag defaults to
+ * false and existing legacy cache/queue/WebView behaviour is unchanged
+ * while they are off. Offline-setup wiring tranche: the only production
+ * path that enables these flags is
+ * {@link #enableAfterSuccessfulEnrolment(Context)}, called after a
+ * verified READY first sync — never before enrolment and never on a
+ * failed or partial setup. Push additionally requires the server
+ * capabilities handshake to advertise push on every run (SyncEngine),
+ * so enabling the push flag cannot send operations the server has not
+ * opened. See docs/native-sync-engine.md and docs/offline-setup-wiring.md.
  */
 public final class NativeSyncFlags {
     public static final String PREFS = "mukuyu_native_sync_flags";
@@ -48,12 +51,25 @@ public final class NativeSyncFlags {
     public boolean engineEnabled() { return engineEnabled; }
 
     /**
-     * Push gate. The server push endpoint (S7) is not built yet, so this
-     * defaults false and the engine additionally requires the server
-     * capabilities handshake to advertise push before any operation is
-     * sent. Queued operations are preserved, never faked as applied.
+     * Push gate. Defaults false; enabled only after successful enrolment,
+     * and the engine additionally requires the server capabilities
+     * handshake to advertise push before any operation is sent. Queued
+     * operations are preserved, never faked as applied.
      */
     public boolean pushEnabled() { return pushEnabled; }
 
     public String baseUrl() { return baseUrl; }
+
+    /**
+     * Persist engine + push as enabled. Call ONLY after first sync has
+     * verified READY (OfflineSetupPolicy.enableFlagsAfterEnrolment);
+     * this is the single production enabler for these flags.
+     */
+    public static void enableAfterSuccessfulEnrolment(Context context) {
+        context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ENGINE_ENABLED, true)
+                .putBoolean(KEY_PUSH_ENABLED, true)
+                .apply();
+    }
 }

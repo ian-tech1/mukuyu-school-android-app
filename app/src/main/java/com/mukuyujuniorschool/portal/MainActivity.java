@@ -218,8 +218,17 @@ public class MainActivity extends Activity {
         findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
         findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
+        findViewById(R.id.offline_setup_button).setOnClickListener(v -> openOfflineSetup());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
         connectionStatus.setOnClickListener(v -> showConnectionDetails());
+
+        // Already-enrolled devices (flags enabled only after a verified
+        // READY first sync) keep background sync scheduled across
+        // restarts/updates. No-op while not enrolled.
+        if (com.mukuyujuniorschool.portal.sync.NativeSyncFlags.fromContext(this)
+                .engineEnabled()) {
+            com.mukuyujuniorschool.portal.sync.SyncScheduler.schedulePeriodic(this);
+        }
 
         String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
         if (urlToLoad == null) {
@@ -1534,6 +1543,18 @@ public class MainActivity extends Activity {
         portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
         offlinePanel.setVisibility(View.GONE);
         portalWebView.loadUrl(urlToLoad);
+    }
+
+    /**
+     * Visible entry to native offline provisioning/status. The setup
+     * screen checks server enrolment automatically, shows the plain
+     * gate status when closed, and only enrols (sign-in + PIN + first
+     * sync) when the server and encryption gates both allow it.
+     * Legacy WebView behaviour is unchanged while not enrolled.
+     */
+    private void openOfflineSetup() {
+        startActivity(new Intent(this,
+            com.mukuyujuniorschool.portal.provisioning.OfflineSetupActivity.class));
     }
 
     private void openUpdatePage() {

@@ -239,6 +239,19 @@
             android:textSize="10sp" />
 
         <Button
+            android:id="@+id/offline_setup_button"
+            android:layout_width="82dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="3dp"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:contentDescription="Offline setup and status"
+            android:text="Offline"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="10sp" />
+
+        <Button
             android:id="@+id/updates_button"
             android:layout_width="82dp"
             android:layout_height="44dp"

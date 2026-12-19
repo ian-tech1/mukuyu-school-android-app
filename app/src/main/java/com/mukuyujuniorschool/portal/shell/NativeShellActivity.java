@@ -26,6 +26,7 @@ import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import com.mukuyujuniorschool.portal.marks.MarksEntryView;
 import com.mukuyujuniorschool.portal.marks.MarksRepository;
 import com.mukuyujuniorschool.portal.provisioning.FirstSyncView;
+import com.mukuyujuniorschool.portal.provisioning.OfflineSetupActivity;
 import com.mukuyujuniorschool.portal.provisioning.ProvisioningState;
 import com.mukuyujuniorschool.portal.provisioning.ReadinessVerifier;
 import com.mukuyujuniorschool.portal.structured.ConflictEntity;
@@ -54,12 +55,14 @@ import java.util.Map;
  * is presented as working offline that does not.
  *
  * <p>FLAG-GATED: if the shell flag is off this activity finishes
- * immediately and nothing in production launches it yet; default
- * behaviour is unchanged. Native data surfaces additionally require an
- * enrolled account id extra and only read the structured replica
- * through {@link ShellDataGateway}. Enrolment stays OFF until the
- * encryption decision (docs/structured-db-encryption-decision.md) and
- * acceptance evidence (docs/airplane-mode-acceptance.md) land.
+ * immediately; default behaviour is unchanged. Offline-setup wiring:
+ * OfflineSetupActivity enables the shell flag and launches this
+ * activity only after a verified READY first sync, which itself
+ * requires the server enrolment gate and the structured-database
+ * encryption decision (docs/structured-db-encryption-decision.md) to
+ * allow real-account enrolment. Native data surfaces additionally
+ * require an enrolled account id extra and only read the structured
+ * replica through {@link ShellDataGateway}.
  */
 public final class NativeShellActivity extends Activity {
     public static final String EXTRA_ROLE = "shell_role";
@@ -844,12 +847,13 @@ public final class NativeShellActivity extends Activity {
         final FirstSyncView[] viewRef = new FirstSyncView[1];
         final FirstSyncView view = new FirstSyncView(this, new FirstSyncView.Listener() {
             @Override public void onRetryOrResume() {
-                // Credential/PIN provisioning is owned by the provisioning
-                // tranche; the shell never collects a password itself.
+                // The shell never collects a password itself; the setup
+                // activity owns capabilities check, sign-in, PIN and
+                // first sync, and shows the plain gate status when
+                // enrolment is closed.
                 if (online) {
-                    showMessage("Continue offline setup from the school portal "
-                            + "sign-in. Nothing on this device was erased.");
-                    openPortal(ShellRoutes.FIRST_SYNC);
+                    startActivity(new Intent(NativeShellActivity.this,
+                            OfflineSetupActivity.class));
                 } else {
                     showMessage("Offline setup needs an internet connection. "
                             + "Records already on this device are kept.");

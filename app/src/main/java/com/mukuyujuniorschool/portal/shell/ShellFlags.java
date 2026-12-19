@@ -4,11 +4,12 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Tranche 3 (A6) native shell. FLAG-GATED AND INERT BY DEFAULT: the
- * shell flag defaults off, nothing launches the shell while it is off,
- * and the existing WebView/native-portal behaviour is unchanged. The
- * only always-visible change in this package is the splash background
- * arrangement fix. No offline-ready claim.
+ * Tranche 3 (A6) native shell. FLAG-GATED: the shell flag defaults off
+ * and the existing WebView/native-portal behaviour is unchanged while
+ * it is off. Offline-setup wiring tranche: the flag is enabled only
+ * after a verified READY first sync (saveShellEnabled), and the shell
+ * is then launched from OfflineSetupActivity. No offline-ready claim
+ * is made by the flag itself; readiness is ReadinessVerifier's call.
  *
  * <p>Shell-wiring tranche: adds table-zoom persistence alongside the
  * existing density flag. Both are display preferences only; neither
@@ -59,6 +60,16 @@ public final class ShellFlags {
         if (Float.isNaN(zoom)) return 1.0f;
         return Math.max(DenseTableView.MIN_ZOOM,
                 Math.min(DenseTableView.MAX_ZOOM, zoom));
+    }
+
+    /**
+     * Persist the shell gate. Production enables it only after a verified
+     * READY first sync, so the native shell is never reachable before
+     * enrolment has actually completed.
+     */
+    public static void saveShellEnabled(Context context, boolean enabled) {
+        context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_SHELL_ENABLED, enabled).apply();
     }
 
     public static void saveCompactDensity(Context context, boolean compact) {

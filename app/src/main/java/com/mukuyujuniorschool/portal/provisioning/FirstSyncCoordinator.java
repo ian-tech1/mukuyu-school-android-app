@@ -21,7 +21,10 @@ import org.json.JSONObject;
  * progress → delta reconciliation → integrity verification → READY.
  * READY is reached only when ReadinessVerifier passes against the
  * bootstrap manifest; any failure leaves a distinct resumable state
- * and preserves all local work. Flag-gated and inert by default.
+ * and preserves all local work. Flag-gated: OfflineSetupActivity runs
+ * an enrolment attempt with in-memory enabled flags only after the
+ * server capabilities handshake and the structured-database encryption
+ * gate both allow it, and persists the flags only on READY.
  *
  * Secrets: the password is passed through to the login call only and
  * never stored or logged; the device token is wrapped immediately via
@@ -49,6 +52,9 @@ public final class FirstSyncCoordinator {
 
     public static final class Result {
         public boolean ready;
+        /** Enrolled account/role once login succeeded; null before that. */
+        public String accountId;
+        public String role;
         public ReadinessVerifier.ReadyReport report;
         public String failureCode;
         public String failureMessage;
@@ -104,9 +110,20 @@ public final class FirstSyncCoordinator {
             transition(ProvisioningState.Stage.CAPABILITIES, null, null,
                     "Checking the school system…");
             NativeSyncClient.Capabilities capabilities = client.capabilities();
-            if (!capabilities.featureNativeAuth) {
+            if (!capabilities.featureNativeAuth
+                    || !OfflineSetupPolicy.anyEnrolmentOpen(capabilities.enrolment)) {
+                // Fail before collecting a device token server-side.
                 return fail(result, "SYNC_DISABLED",
-                        "Offline setup is not open yet. Please try again later.");
+                        "Offline sync not enabled by school admin yet. The school "
+                                + "admin must enable offline enrolment on the "
+                                + "server, then open Offline setup again while online.");
+            }
+            if (!capabilities.featureBootstrap || !capabilities.featurePull) {
+                return fail(result, "SYNC_DISABLED",
+                        "Offline sync not enabled by school admin yet. The school "
+                                + "system is not offering offline downloads yet; "
+                                + "open Offline setup again once the school admin "
+                                + "enables them.");
             }
             transition(ProvisioningState.Stage.LOGIN, null, null, "Signing in…");
             NativeSyncClient.LoginResult login = client.login(email, password,
@@ -121,9 +138,20 @@ public final class FirstSyncCoordinator {
                         "Sign-in did not return an account. Please try again.");
             }
             if (!capabilities.enrolmentOpenFor(role)) {
+                // Do not keep a live device token for a closed enrolment.
+                try {
+                    client.logout(login.deviceToken);
+                } catch (Exception ignored) {
+                    // Best effort; the token is never stored on this device.
+                }
                 return fail(result, "ENROLMENT_CLOSED_FOR_ROLE",
-                        "Offline setup is not open for your role yet.");
+                        "Offline sync not enabled by school admin yet for your "
+                                + "role. Ask the school admin to enable offline "
+                                + "enrolment for your role, then open Offline "
+                                + "setup again while online.");
             }
+            result.accountId = accountId;
+            result.role = role;
             storeEnrolment(login, accountId, role);
             return continueAfterLogin(result, accountId, role,
                     login.deviceToken, grantValidUntil(login));
@@ -153,6 +181,8 @@ public final class FirstSyncCoordinator {
         }
         DeviceEnrolmentEntity enrolment = db.syncDao().deviceEnrolment(state.accountId);
         String grant = enrolment == null ? null : enrolment.grantValidUntil;
+        result.accountId = state.accountId;
+        result.role = state.role;
         return continueAfterLogin(result, state.accountId, state.role, deviceToken, grant);
     }
 
