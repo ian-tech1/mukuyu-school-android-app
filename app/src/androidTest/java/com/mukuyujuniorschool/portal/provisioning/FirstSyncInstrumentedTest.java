@@ -38,7 +38,7 @@ public final class FirstSyncInstrumentedTest {
     private FakeServer server;
 
     static final class FakeServer implements SyncTransport {
-        /** Drop bootstrap this many times (more than in-run retries). */
+        /** Drop bootstrap this many times before serving it. */
         int dropBootstrapTimes;
 
         @Override
@@ -240,7 +240,10 @@ public final class FirstSyncInstrumentedTest {
 
     @Test
     public void interruptedBootstrapResumesAndIsNotReadyMeanwhile() {
-        server.dropBootstrapTimes = 10;
+        // Exactly one run's worth of attempts (initial try + the
+        // engine's 4 in-run page retries), so provisioning fails
+        // but the resumed run succeeds. More would exhaust both.
+        server.dropBootstrapTimes = 5;
         FirstSyncCoordinator.Result first = coordinator().provision(
                 "teacher@example.invalid", "fake-password", "install-12345678", "Test");
         assertFalse(first.ready);
