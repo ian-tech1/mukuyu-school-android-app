@@ -72,6 +72,14 @@ public final class NativeSyncClient {
         public int registryVersion;
         public int minAppVersionCode;
         public final Map<String, Boolean> enrolment = new LinkedHashMap<String, Boolean>();
+        /**
+         * True when the server restricts enrolment to designated test
+         * accounts (capabilities {@code enrolmentTestAccountsOnly}).
+         * Real accounts are refused until the school admin unticks
+         * "Test accounts only" in portal Settings -> Offline sync.
+         * Absent from older servers: defaults to false.
+         */
+        public boolean enrolmentTestAccountsOnly;
         public boolean featureNativeAuth;
         public boolean featureBootstrap;
         public boolean featurePull;
@@ -189,11 +197,21 @@ public final class NativeSyncClient {
         }
         out.registryVersion = body.optInt("registryVersion", 0);
         out.minAppVersionCode = body.optInt("minAppVersionCode", 0);
+        out.enrolmentTestAccountsOnly =
+                body.optBoolean("enrolmentTestAccountsOnly", false);
         JSONObject enrolment = body.optJSONObject("enrolment");
         if (enrolment != null) {
             java.util.Iterator<String> keys = enrolment.keys();
             while (keys.hasNext()) {
                 String role = keys.next();
+                if ("enrolmentTestAccountsOnly".equals(role)
+                        || "testAccountsOnly".equals(role)) {
+                    // Tolerate the flag nested in the enrolment map; it
+                    // is not a role and must never read as one.
+                    out.enrolmentTestAccountsOnly =
+                            enrolment.optBoolean(role, false);
+                    continue;
+                }
                 out.enrolment.put(role, enrolment.optBoolean(role, false));
             }
         }

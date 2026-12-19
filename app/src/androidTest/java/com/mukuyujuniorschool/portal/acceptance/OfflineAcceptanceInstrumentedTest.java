@@ -80,6 +80,9 @@ public final class OfflineAcceptanceInstrumentedTest {
     /** Contract-fixture fake server; records pushed operation ids. */
     static final class FakeServer implements SyncTransport {
         boolean conflictOnPush;
+        boolean enrolmentTestAccountsOnly;
+        /** When set, /auth/login fails with this error code. */
+        String loginErrorCode;
         int pushCalls;
         final List<String> pushedOperationIds = new ArrayList<String>();
 
@@ -91,11 +94,24 @@ public final class OfflineAcceptanceInstrumentedTest {
                     return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
                             + "\"registryVersion\":1,\"minAppVersionCode\":0,"
                             + "\"enrolment\":{\"teacher\":true,\"parent\":true},"
+                            + "\"enrolmentTestAccountsOnly\":"
+                            + enrolmentTestAccountsOnly + ","
                             + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
                             + "\"pull\":true,\"push\":true},\"requestId\":\"req_c\","
                             + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
                 }
                 if (path.endsWith("/auth/login")) {
+                    if (loginErrorCode != null) {
+                        return new Response(
+                                "RATE_LIMITED".equals(loginErrorCode) ? 429 : 403,
+                                "{\"error\":{\"code\":\"" + loginErrorCode
+                                        + "\",\"message\":\"Refused.\","
+                                        + "\"retryable\":false},"
+                                        + "\"requestId\":\"req_e\","
+                                        + "\"serverTime\":"
+                                        + "\"2026-12-19T00:00:00.000Z\"}",
+                                new HashMap<String, String>());
+                    }
                     return json("{\"deviceId\":\"dev_test\","
                             + "\"deviceToken\":\"fake-device-token\","
                             + "\"tokenExpiresAt\":\"2027-01-18T00:00:00.000Z\","
@@ -340,6 +356,66 @@ public final class OfflineAcceptanceInstrumentedTest {
         assertNotNull(enrolment);
         assertFalse("fake-device-token".equals(enrolment.tokenCipher));
         assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+    }
+
+    /**
+     * Test-accounts-only gate (live 2026-12-19): a real account is
+     * refused with ENROLMENT_TEST_ACCOUNTS_ONLY, the message names the
+     * admin action, and nothing is enrolled or marked READY.
+     */
+    @Test
+    public void testAccountsOnlyRefusalIsHonestAndNotReady() throws Exception {
+        db = inMemoryDb();
+        server.enrolmentTestAccountsOnly = true;
+        server.loginErrorCode = "ENROLMENT_TEST_ACCOUNTS_ONLY";
+        NativeSyncClient.Capabilities capabilities =
+                new NativeSyncClient(server).capabilities();
+        assertTrue(capabilities.enrolmentTestAccountsOnly);
+        FirstSyncCoordinator.Result result = coordinator().provision(
+                "teacher@example.invalid", "fake-password",
+                "install-acceptance", "Acceptance test");
+        assertFalse(result.ready);
+        assertEquals("ENROLMENT_TEST_ACCOUNTS_ONLY", result.failureCode);
+        assertTrue(result.failureMessage.contains("test accounts only"));
+        assertTrue(result.failureMessage.contains("untick 'Test accounts only'"));
+        assertTrue(result.failureMessage.contains("not a wrong password"));
+        assertEquals(null, db.syncDao().deviceEnrolment(ACCOUNT));
+    }
+
+    @Test
+    public void invalidCredentialsRefusalHintsPortalPassword() {
+        db = inMemoryDb();
+        server.loginErrorCode = "INVALID_CREDENTIALS";
+        FirstSyncCoordinator.Result result = coordinator().provision(
+                "teacher@example.invalid", "fake-password",
+                "install-acceptance", "Acceptance test");
+        assertFalse(result.ready);
+        assertEquals("INVALID_CREDENTIALS", result.failureCode);
+        assertTrue(result.failureMessage
+                .contains("same email and password as the portal"));
+        assertEquals(null, db.syncDao().deviceEnrolment(ACCOUNT));
+    }
+
+    private FirstSyncCoordinator coordinator() {
+        return new FirstSyncCoordinator(context, db,
+                new NativeSyncFlags(true, true, NativeSyncFlags.DEFAULT_BASE_URL),
+                new ProvisioningFlags(true),
+                new NativeSyncClient(server),
+                new FirstSyncCoordinator.TokenWrapper() {
+                    @Override public String wrap(String token) {
+                        return "wrapped:" + token;
+                    }
+                    @Override public String unwrap(String cipher) {
+                        return cipher.replace("wrapped:", "");
+                    }
+                },
+                new FirstSyncCoordinator.PinEnroller() {
+                    @Override public boolean isEnrolled(String accountId) {
+                        return true;
+                    }
+                    @Override public void enrol(String accountId, String role,
+                                                String grantValidUntil) { }
+                });
     }
 
     @Test

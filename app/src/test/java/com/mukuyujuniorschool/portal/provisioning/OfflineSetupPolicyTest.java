@@ -67,6 +67,99 @@ public final class OfflineSetupPolicyTest {
     }
 
     @Test
+    public void testAccountsOnlyBannerWarnsBeforeSignIn() {
+        NativeSyncClient.Capabilities caps = capabilities(true, true);
+        caps.enrolmentTestAccountsOnly = true;
+        String banner = OfflineSetupPolicy.signInBanner(caps);
+        assertTrue(banner.contains("Test accounts only"));
+        assertTrue(banner.contains("only designated test accounts can enrol"));
+        assertTrue(banner.contains("untick 'Test accounts only'"));
+        assertTrue(banner.contains("Settings"));
+        assertTrue(banner.contains("Offline sync"));
+        // Not a credential error.
+        assertFalse(banner.contains("password is not correct"));
+    }
+
+    @Test
+    public void normalBannerHasNoTestOnlyWarning() {
+        String banner = OfflineSetupPolicy.signInBanner(capabilities(true, true));
+        assertFalse(banner.contains("Test accounts only"));
+        assertTrue(banner.contains("opened offline enrolment"));
+        assertFalse(OfflineSetupPolicy.signInBanner(null)
+                .contains("Test accounts only"));
+    }
+
+    @Test
+    public void invalidCredentialsMessageHintsPortalPassword() {
+        String message = OfflineSetupPolicy.failureMessageForCode(
+                "INVALID_CREDENTIALS", "Email or password is not correct.", 0);
+        assertTrue(message.contains("same email and password as the portal"));
+        assertTrue(message.contains("caps lock"));
+        assertTrue(message.contains("autocorrect"));
+        assertTrue(message.contains("password was changed"));
+        assertTrue(message.contains("new password"));
+    }
+
+    @Test
+    public void testAccountsOnlyRefusalIsNotAWrongPassword() {
+        String message = OfflineSetupPolicy.failureMessageForCode(
+                "ENROLMENT_TEST_ACCOUNTS_ONLY",
+                "Email or password is not correct.", 0);
+        assertTrue(message.contains("test accounts only"));
+        assertTrue(message.contains("only designated test accounts"));
+        assertTrue(message.contains("not a wrong password"));
+        assertTrue(message.contains("untick 'Test accounts only'"));
+        assertTrue(message.contains("Settings"));
+    }
+
+    @Test
+    public void eachFailureCodeHasDistinctHonestMessage() {
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "ENROLMENT_CLOSED_FOR_ROLE", null, 0).contains("for your role"));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "PASSWORD_CHANGE_REQUIRED", null, 0)
+                .contains("password must be changed"));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "SYNC_DISABLED", null, 0).contains("not enabled"));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "UPGRADE_REQUIRED", null, 0).contains("too old"));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "NETWORK", null, 0).contains("VPN"));
+        String[] codes = {"INVALID_CREDENTIALS",
+                "ENROLMENT_TEST_ACCOUNTS_ONLY", "ENROLMENT_CLOSED_FOR_ROLE",
+                "RATE_LIMITED", "PASSWORD_CHANGE_REQUIRED", "SYNC_DISABLED",
+                "UPGRADE_REQUIRED", "NETWORK"};
+        java.util.Set<String> messages = new java.util.HashSet<String>();
+        for (String code : codes) {
+            assertTrue(code, OfflineSetupPolicy.hasDistinctFailureMessage(code));
+            messages.add(OfflineSetupPolicy.failureMessageForCode(code, null, 90));
+        }
+        assertEquals(codes.length, messages.size());
+        assertFalse(OfflineSetupPolicy.hasDistinctFailureMessage("INTERNAL"));
+        assertFalse(OfflineSetupPolicy.hasDistinctFailureMessage(null));
+    }
+
+    @Test
+    public void rateLimitedMessageNamesWait() {
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "RATE_LIMITED", null, 45).contains("45 seconds"));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "RATE_LIMITED", null, 90).contains("about 2 minutes"));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "RATE_LIMITED", null, 0).contains("a few minutes"));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(
+                "RATE_LIMITED", null, 60).contains("about 1 minute"));
+    }
+
+    @Test
+    public void unknownCodeFallsBackToServerMessage() {
+        assertEquals("Server said no.", OfflineSetupPolicy
+                .failureMessageForCode("SOMETHING_ELSE", "Server said no.", 0));
+        assertTrue(OfflineSetupPolicy.failureMessageForCode(null, null, 0)
+                .contains("did not finish"));
+    }
+
+    @Test
     public void encryptionBlockedStatusSurfacesReasonHonestly() {
         String message = OfflineSetupPolicy.messageFor(
                 OfflineSetupPolicy.Decision.ENCRYPTION_GATE_BLOCKED,

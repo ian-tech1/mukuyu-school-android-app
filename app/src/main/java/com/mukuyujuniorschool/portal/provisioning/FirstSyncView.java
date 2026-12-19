@@ -25,6 +25,8 @@ public final class FirstSyncView extends LinearLayout {
     private static final int MUTED = 0xFF6B6258;
     private static final int GOOD = 0xFF1E7A46;
     private static final int BAD = 0xFFB3261E;
+    private static final int NAVY = 0xFF0E2A4A;
+    private static final int CARD = 0xFFFFFCF7;
 
     public interface Listener {
         void onRetryOrResume();
@@ -77,6 +79,9 @@ public final class FirstSyncView extends LinearLayout {
 
         actionButton = new Button(context);
         actionButton.setMinHeight(dp(48));
+        actionButton.setBackgroundColor(NAVY);
+        actionButton.setTextColor(CARD);
+        actionButton.setAllCaps(false);
         actionButton.setOnClickListener(view -> {
             if (listener != null) listener.onRetryOrResume();
         });
@@ -85,6 +90,9 @@ public final class FirstSyncView extends LinearLayout {
         Button testButton = new Button(context);
         testButton.setText("Test offline readiness");
         testButton.setMinHeight(dp(48));
+        testButton.setBackgroundColor(CARD);
+        testButton.setTextColor(INK);
+        testButton.setAllCaps(false);
         testButton.setContentDescription(
                 "Re-check offline readiness without an internet connection");
         testButton.setOnClickListener(view -> {

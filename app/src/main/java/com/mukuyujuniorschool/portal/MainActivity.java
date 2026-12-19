@@ -134,6 +134,10 @@ public class MainActivity extends Activity {
     private boolean fullscreen;
     private boolean networkCallbackRegistered;
     private boolean offlineFallbackOpened;
+    /** One automatic retry per portal load failure (PortalFallbackPolicy). */
+    private boolean portalMainFrameRetried;
+    private boolean nativeOfflineRouteOpened;
+    private Button offlinePanelButton;
     private long lastPdfDownloadId = -1L;
     private ConnectivityManager.NetworkCallback networkCallback;
     private BroadcastReceiver downloadReceiver;
@@ -220,6 +224,13 @@ public class MainActivity extends Activity {
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.offline_setup_button).setOnClickListener(v -> openOfflineSetup());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
+        offlinePanelButton = findViewById(R.id.offline_panel_button);
+        offlinePanelButton.setOnClickListener(v -> {
+            // Explicit tap always works, even after an automatic route.
+            nativeOfflineRouteOpened = false;
+            offlineFallbackOpened = false;
+            openNativeOfflineOrSetup();
+        });
         connectionStatus.setOnClickListener(v -> showConnectionDetails());
 
         // Already-enrolled devices (flags enabled only after a verified
@@ -235,7 +246,8 @@ public class MainActivity extends Activity {
             if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) {
                 openOfflineFallback();
             } else {
-                showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+                showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                        isNetworkAvailable(), isEnrolledReady()));
             }
         } else if (savedInstanceState != null) {
             if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(urlToLoad);
@@ -515,6 +527,7 @@ public class MainActivity extends Activity {
                     dataDownloadGeneration = portalDocumentGeneration;
                 }
                 offlineFallbackOpened = false;
+                portalWebView.setVisibility(View.VISIBLE);
                 loadingProgress.setVisibility(View.VISIBLE);
                 loadingOverlay.setVisibility(View.VISIBLE);
                 offlinePanel.setVisibility(View.GONE);
@@ -524,6 +537,9 @@ public class MainActivity extends Activity {
         @Override
         public void onPageFinished(WebView view, String url) {
             if (view == portalWebView && isTrustedUrl(url) && isTrustedUrl(view.getUrl())) {
+                portalMainFrameRetried = false;
+                nativeOfflineRouteOpened = false;
+                portalWebView.setVisibility(View.VISIBLE);
                 if (downloadBridgeCapability == null) downloadBridgeCapability = UUID.randomUUID().toString();
                 loadingProgress.setVisibility(View.GONE);
                 loadingOverlay.setVisibility(View.GONE);
@@ -538,20 +554,25 @@ public class MainActivity extends Activity {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (view == portalWebView && request.isForMainFrame()) {
-                showOfflineError("The school portal could not be reached. Opening the school records saved on this phone.");
-                openOfflineFallback();
+                handlePortalLoadFailure(
+                        PortalFallbackPolicy.unreachableMessage(
+                                isNetworkAvailable(), isEnrolledReady()),
+                        request.getUrl() == null ? null
+                                : request.getUrl().toString(),
+                        true);
             }
         }
 
         @Override
         public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
             if (view == portalWebView && request.isForMainFrame() && response.getStatusCode() >= 400) {
-                int status = response.getStatusCode();
-                String message = status >= 500
-                    ? "The school portal is temporarily unavailable. Please retry shortly."
-                    : "The school portal returned an error (HTTP " + status + "). Check the address or your access, then retry.";
-                showOfflineError(message);
-                openOfflineFallback();
+                handlePortalLoadFailure(
+                        PortalFallbackPolicy.httpErrorMessage(
+                                response.getStatusCode(), isNetworkAvailable(),
+                                isEnrolledReady()),
+                        request.getUrl() == null ? null
+                                : request.getUrl().toString(),
+                        true);
             }
         }
 
@@ -559,8 +580,10 @@ public class MainActivity extends Activity {
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
             handler.cancel();
             if (view == portalWebView) {
-                showOfflineError("A secure HTTPS connection could not be verified. The app stopped this connection and is opening saved school records.");
-                openOfflineFallback();
+                // Never auto-retry an unverified connection.
+                handlePortalLoadFailure(
+                        PortalFallbackPolicy.sslErrorMessage(isEnrolledReady()),
+                        null, false);
             }
         }
 
@@ -1523,25 +1546,33 @@ public class MainActivity extends Activity {
 
     private void loadPortalHome() {
         closeLoginPopup();
+        portalMainFrameRetried = false;
+        nativeOfflineRouteOpened = false;
         String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
         if (urlToLoad == null) {
-            if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openOfflineFallback();
-            else showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+            if (isEnrolledReady() || OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openNativeOfflineOrSetup();
+            else showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    isNetworkAvailable(), false));
             return;
         }
         offlinePanel.setVisibility(View.GONE);
+        portalWebView.setVisibility(View.VISIBLE);
         portalWebView.loadUrl(urlToLoad);
     }
 
     private void retryPortal() {
+        portalMainFrameRetried = false;
+        nativeOfflineRouteOpened = false;
         String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
         if (urlToLoad == null) {
-            if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openOfflineFallback();
-            else showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+            if (isEnrolledReady() || OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openNativeOfflineOrSetup();
+            else showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    isNetworkAvailable(), false));
             return;
         }
         portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
         offlinePanel.setVisibility(View.GONE);
+        portalWebView.setVisibility(View.VISIBLE);
         portalWebView.loadUrl(urlToLoad);
     }
 
@@ -1573,7 +1604,8 @@ public class MainActivity extends Activity {
         if (isFinishing() || isDestroyed() || offlineFallbackOpened) return;
         offlineFallbackOpened = true;
         if (offlineCacheStore == null || syncExecutor.isShutdown()) {
-            showOfflineError("Offline: the encrypted local database is unavailable, so the desktop portal remains open.");
+            showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    isNetworkAvailable(), isEnrolledReady()));
             return;
         }
         syncExecutor.execute(() -> {
@@ -1584,7 +1616,8 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) return;
                 if (!openNative) {
-                    showOfflineError("Offline: no validated account workspace is saved yet. Connect once to prepare offline mode.");
+                    showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                            isNetworkAvailable(), isEnrolledReady()));
                     return;
                 }
                 startActivity(new Intent(MainActivity.this, NativePortalActivity.class));
@@ -1770,9 +1803,108 @@ public class MainActivity extends Activity {
         loadingProgress.setVisibility(View.GONE);
         loadingOverlay.setVisibility(View.GONE);
         offlineMessage.setText(message);
-        offlinePanel.setVisibility(View.GONE);
-        portalWebView.setVisibility(View.VISIBLE);
+        if (offlinePanelButton != null) {
+            offlinePanelButton.setText(isEnrolledReady()
+                    ? "Open offline app" : "Offline setup");
+        }
+        offlinePanel.setVisibility(View.VISIBLE);
+        portalWebView.setVisibility(View.GONE);
         refreshConnectionStatus();
+    }
+
+    /** True only after a verified READY first sync on this device. */
+    private boolean isEnrolledReady() {
+        try {
+            com.mukuyujuniorschool.portal.provisioning.ProvisioningState state =
+                    new com.mukuyujuniorschool.portal.provisioning
+                            .ProvisioningState(this);
+            return state.stage
+                    == com.mukuyujuniorschool.portal.provisioning
+                            .ProvisioningState.Stage.READY
+                    && state.accountId != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Main-frame portal failure routing (PortalFallbackPolicy): retry
+     * once while the network is validated, then open native offline
+     * when enrolled/legacy records exist, else the honest panel.
+     * Legacy workspace behaviour (openOfflineFallback) is preserved
+     * for devices without a READY native enrolment.
+     */
+    private void handlePortalLoadFailure(String message, String failedUrl,
+                                         boolean retryAllowed) {
+        if (isFinishing() || isDestroyed()) return;
+        boolean enrolledReady = isEnrolledReady();
+        PortalFallbackPolicy.Action action = PortalFallbackPolicy.decide(
+                portalMainFrameRetried, isNetworkAvailable(), enrolledReady,
+                OfflineSupport.hasUsableOfflineData(offlineCacheStore),
+                retryAllowed);
+        switch (action) {
+            case RETRY_ONCE:
+                portalMainFrameRetried = true;
+                offlinePanel.setVisibility(View.GONE);
+                portalWebView.setVisibility(View.VISIBLE);
+                loadingOverlay.setVisibility(View.VISIBLE);
+                portalWebView.loadUrl(isTrustedUrl(failedUrl)
+                        ? failedUrl : PORTAL_URL);
+                break;
+            case OPEN_NATIVE_OFFLINE:
+                showOfflineError(message);
+                openNativeOfflineOrSetup();
+                break;
+            case SHOW_PANEL:
+            default:
+                showOfflineError(message);
+                break;
+        }
+    }
+
+    /**
+     * Open the native offline surface: READY enrolment goes to the
+     * native shell (or offline setup, which re-enables flags and
+     * offers the shell, if the shell flag is somehow off); a legacy
+     * validated workspace keeps the existing NativePortalActivity
+     * fallback; otherwise offline setup/status.
+     */
+    private void openNativeOfflineOrSetup() {
+        if (isFinishing() || isDestroyed() || nativeOfflineRouteOpened) return;
+        com.mukuyujuniorschool.portal.provisioning.ProvisioningState state =
+                new com.mukuyujuniorschool.portal.provisioning
+                        .ProvisioningState(this);
+        if (state.stage == com.mukuyujuniorschool.portal.provisioning
+                        .ProvisioningState.Stage.READY
+                && state.accountId != null) {
+            nativeOfflineRouteOpened = true;
+            if (com.mukuyujuniorschool.portal.shell.ShellFlags
+                    .fromContext(this).shellEnabled()) {
+                Intent shell = new Intent(this,
+                        com.mukuyujuniorschool.portal.shell
+                                .NativeShellActivity.class);
+                shell.putExtra(com.mukuyujuniorschool.portal.shell
+                        .NativeShellActivity.EXTRA_ACCOUNT_ID, state.accountId);
+                if (state.role != null) {
+                    shell.putExtra(com.mukuyujuniorschool.portal.shell
+                            .NativeShellActivity.EXTRA_ROLE, state.role);
+                }
+                shell.putExtra(com.mukuyujuniorschool.portal.shell
+                        .NativeShellActivity.EXTRA_ROUTE,
+                        com.mukuyujuniorschool.portal.shell.ShellRoutes
+                                .FIRST_SYNC);
+                startActivity(shell);
+            } else {
+                openOfflineSetup();
+            }
+            return;
+        }
+        if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) {
+            openOfflineFallback();
+            return;
+        }
+        nativeOfflineRouteOpened = true;
+        openOfflineSetup();
     }
 
     private boolean isNetworkAvailable() {
