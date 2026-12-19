@@ -54,7 +54,7 @@ android {
             // they would grow the universal APK by ~7.8 MB, compressed
             // by ~4.0 MB. All ABIs stay: x86_64 for the API 23 CI
             // emulator, arm64-v8a/armeabi-v7a for school devices.
-            useLegacyPackaging = true
+            useLegacyPackaging = false // TEMP BISECT
         }
     }
 
