@@ -4,11 +4,14 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 /**
- * Tranche 3 (A7) first-sync/READY. FLAG-GATED AND INERT BY DEFAULT:
- * first-sync defaults off, nothing starts provisioning, and existing
- * login/WebView behaviour is unchanged. Stacked on A5 (sync engine).
- * No offline-ready claim until a verified complete bootstrap passes
- * ReadinessVerifier on a real device.
+ * Tranche 3 (A7) first-sync/READY. FLAG-GATED: first-sync defaults off
+ * and existing login/WebView behaviour is unchanged while it is off.
+ * Offline-setup wiring tranche: OfflineSetupActivity runs the enrolment
+ * attempt with in-memory enabled flags and persists this flag only
+ * after a verified READY first sync, via
+ * {@link #enableAfterSuccessfulEnrolment(Context)}. No offline-ready
+ * claim until a verified complete bootstrap passes ReadinessVerifier
+ * on a real device.
  */
 public final class ProvisioningFlags {
     public static final String PREFS = "mukuyu_provisioning_flags";
@@ -29,4 +32,13 @@ public final class ProvisioningFlags {
     }
 
     public boolean firstSyncEnabled() { return firstSyncEnabled; }
+
+    /**
+     * Persist first-sync as enabled. Call ONLY after first sync has
+     * verified READY; never before or during an enrolment attempt.
+     */
+    public static void enableAfterSuccessfulEnrolment(Context context) {
+        context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_FIRST_SYNC_ENABLED, true).apply();
+    }
 }

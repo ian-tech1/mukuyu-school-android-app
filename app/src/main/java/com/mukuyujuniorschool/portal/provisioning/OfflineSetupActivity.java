@@ -1,0 +1,479 @@
+package com.mukuyujuniorschool.portal.provisioning;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import com.mukuyujuniorschool.portal.BuildConfig;
+import com.mukuyujuniorschool.portal.offlineauth.AndroidAuthClock;
+import com.mukuyujuniorschool.portal.offlineauth.DeviceTokenWrap;
+import com.mukuyujuniorschool.portal.offlineauth.KeystoreOuterWrap;
+import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager;
+import com.mukuyujuniorschool.portal.offlineauth.RoleCategory;
+import com.mukuyujuniorschool.portal.offlineauth.SharedPreferencesOfflineAuthStorage;
+import com.mukuyujuniorschool.portal.shell.NativeShellActivity;
+import com.mukuyujuniorschool.portal.shell.ShellFlags;
+import com.mukuyujuniorschool.portal.shell.ShellLoginView;
+import com.mukuyujuniorschool.portal.shell.ShellRoutes;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.NativeDatabaseFactory;
+import com.mukuyujuniorschool.portal.structured.StructuredDbEncryptionGate;
+import com.mukuyujuniorschool.portal.sync.HttpSyncTransport;
+import com.mukuyujuniorschool.portal.sync.NativeSyncClient;
+import com.mukuyujuniorschool.portal.sync.NativeSyncFlags;
+import com.mukuyujuniorschool.portal.sync.SyncScheduler;
+import java.io.IOException;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Visible offline-setup entry point, launched from MainActivity's
+ * "Offline" button and from the native shell's first-sync surface.
+ *
+ * <p>Flow: on open it automatically checks the server capabilities
+ * handshake. If the server gate is closed it shows the plain status
+ * ("Offline sync not enabled by school admin yet" + what is needed)
+ * and collects no credential. If the server is open but the
+ * structured-database encryption gate still blocks real-account
+ * enrolment, that is surfaced honestly and nothing is downloaded.
+ * Only when both gates allow does it collect sign-in + offline PIN
+ * and run {@link FirstSyncCoordinator}; the engine/push/shell/
+ * provisioning flags are persisted as enabled and the sync scheduler
+ * is started only after first sync verifies READY. Legacy WebView
+ * behaviour is untouched while not enrolled.
+ *
+ * <p>Secrets: the password is passed to the login call only, never
+ * stored or logged; the PIN char array is wiped after the attempt;
+ * the device token is Keystore-wrapped by {@link DeviceTokenWrap}.
+ */
+public final class OfflineSetupActivity extends Activity {
+    private static final String INSTALLATION_PREFS = "mukuyu_android_installation";
+    private static final String INSTALLATION_ID_KEY = "installation_id";
+
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private TextView titleView;
+    private TextView statusView;
+    private ProgressBar progressView;
+    private Button primaryButton;
+    private Button secondaryButton;
+    private boolean busy;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        showStatusScreen();
+        ProvisioningState state = new ProvisioningState(this);
+        if (state.stage == ProvisioningState.Stage.READY && state.accountId != null) {
+            // Enrolment already verified on this device: make sure the
+            // post-enrolment flags/scheduler are in place and offer the
+            // native shell. This never runs before a READY first sync.
+            enableFlagsAndSchedule();
+            showReady(state.accountId, state.role,
+                    "Offline mode is set up on this device. Records already "
+                            + "downloaded stay available without internet; sync "
+                            + "runs automatically when a connection returns.");
+            return;
+        }
+        checkCapabilities();
+    }
+
+    @Override
+    protected void onDestroy() {
+        executor.shutdown();
+        super.onDestroy();
+    }
+
+    // ------------------------------------------------------------------
+    // Capabilities check (automatic on open / Check again)
+    // ------------------------------------------------------------------
+
+    private void checkCapabilities() {
+        if (busy) return;
+        busy = true;
+        showStatusScreen();
+        setStatus("Offline setup",
+                "Checking whether the school system has opened offline enrolment…",
+                true);
+        primaryButton.setVisibility(View.GONE);
+        secondaryButton.setText("Back");
+        secondaryButton.setOnClickListener(view -> finish());
+        final String baseUrl = NativeSyncFlags.fromContext(this).baseUrl();
+        executor.execute(() -> {
+            NativeSyncClient client = new NativeSyncClient(
+                    new HttpSyncTransport(baseUrl, BuildConfig.VERSION_CODE));
+            try {
+                NativeSyncClient.Capabilities capabilities = client.capabilities();
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    onCapabilities(capabilities);
+                });
+            } catch (IOException failure) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    showCheckAgain("No connection to the school system",
+                            "Offline setup needs an internet connection for the "
+                                    + "first download. Connect, then tap Check "
+                                    + "again. Nothing on this device was erased.");
+                });
+            } catch (NativeSyncClient.ApiException failure) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    showCheckAgain("Offline setup could not be checked",
+                            failure.getMessage() == null
+                                    ? "Please try again while online."
+                                    : failure.getMessage());
+                });
+            }
+        });
+    }
+
+    private void onCapabilities(NativeSyncClient.Capabilities capabilities) {
+        OfflineSetupPolicy.Decision decision = OfflineSetupPolicy.decide(
+                capabilities, StructuredDbEncryptionGate.canEnrolRealAccountsNow());
+        switch (decision) {
+            case READY_TO_ENROL:
+                showSignIn(capabilities);
+                break;
+            case ENCRYPTION_GATE_BLOCKED:
+            case SERVER_GATE_CLOSED:
+            default:
+                showCheckAgain(OfflineSetupPolicy.titleFor(decision),
+                        OfflineSetupPolicy.messageFor(decision,
+                                StructuredDbEncryptionGate.currentBlockingReason()));
+                break;
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Sign-in + PIN + first sync (only when both gates allow)
+    // ------------------------------------------------------------------
+
+    private void showSignIn(final NativeSyncClient.Capabilities capabilities) {
+        final ShellLoginView[] loginRef = new ShellLoginView[1];
+        ShellLoginView loginView = new ShellLoginView(this, (email, password) -> {
+            if (email == null || email.isEmpty() || password == null || password.isEmpty()) {
+                if (loginRef[0] != null) {
+                    loginRef[0].showError("Enter your school email and password.");
+                }
+                return;
+            }
+            promptForPin(pin -> runFirstSync(capabilities, email, password, pin));
+        });
+        loginRef[0] = loginView;
+        loginView.showError(OfflineSetupPolicy.messageFor(
+                OfflineSetupPolicy.Decision.READY_TO_ENROL, null));
+        setContentView(loginView);
+    }
+
+    private void promptForPin(final PinCallback callback) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(20);
+        column.setPadding(pad, pad, pad, pad);
+        TextView label = new TextView(this);
+        label.setText("Choose a " + OfflineAuthManager.PIN_LENGTH
+                + "-digit offline PIN. You will use it to open offline records "
+                + "on this phone.");
+        column.addView(label);
+        final EditText pinField = pinEditText("Offline PIN");
+        final EditText confirmField = pinEditText("Repeat offline PIN");
+        column.addView(pinField);
+        column.addView(confirmField);
+        new AlertDialog.Builder(this)
+                .setTitle("Offline PIN")
+                .setView(column)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Start download", (dialog, which) -> {
+                    char[] pin = pinField.getText().toString().toCharArray();
+                    char[] confirm = confirmField.getText().toString().toCharArray();
+                    boolean valid = OfflineAuthManager.isValidPinFormat(pin)
+                            && Arrays.equals(pin, confirm);
+                    Arrays.fill(confirm, '\0');
+                    pinField.setText("");
+                    confirmField.setText("");
+                    if (!valid) {
+                        Arrays.fill(pin, '\0');
+                        new AlertDialog.Builder(this)
+                                .setTitle("PIN not accepted")
+                                .setMessage("Enter the same "
+                                        + OfflineAuthManager.PIN_LENGTH
+                                        + "-digit PIN twice.")
+                                .setPositiveButton("OK", null)
+                                .show();
+                        return;
+                    }
+                    callback.onPin(pin);
+                })
+                .show();
+    }
+
+    private interface PinCallback {
+        void onPin(char[] pin);
+    }
+
+    private EditText pinEditText(String hint) {
+        EditText field = new EditText(this);
+        field.setHint(hint);
+        field.setContentDescription(hint);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        field.setMinHeight(dp(48));
+        return field;
+    }
+
+    private void runFirstSync(final NativeSyncClient.Capabilities capabilities,
+                              final String email, final String password,
+                              final char[] pin) {
+        if (busy) {
+            Arrays.fill(pin, '\0');
+            return;
+        }
+        busy = true;
+        final FirstSyncView[] viewRef = new FirstSyncView[1];
+        FirstSyncView firstSyncView = new FirstSyncView(this, new FirstSyncView.Listener() {
+            @Override public void onRetryOrResume() {
+                if (!busy) checkCapabilities();
+            }
+            @Override public void onTestReadiness() {
+                // Readiness is reported by the first-sync result itself.
+            }
+        });
+        viewRef[0] = firstSyncView;
+        firstSyncView.showStage(ProvisioningState.Stage.CAPABILITIES,
+                "Starting offline setup…");
+        setContentView(firstSyncView);
+
+        final String baseUrl = NativeSyncFlags.fromContext(this).baseUrl();
+        final Map<String, Integer> applied = new HashMap<String, Integer>();
+        final Map<String, Integer> expected = new HashMap<String, Integer>();
+        executor.execute(() -> {
+            MukuyuNativeDatabase db = null;
+            try {
+                // Reached only when the encryption gate allows real-account
+                // enrolment; the factory seam is where the chosen encrypted
+                // open-helper is supplied by that tranche.
+                db = NativeDatabaseFactory.create(this, null);
+                NativeSyncClient client = new NativeSyncClient(
+                        new HttpSyncTransport(baseUrl, BuildConfig.VERSION_CODE));
+                final DeviceTokenWrap tokenWrap = new DeviceTokenWrap();
+                FirstSyncCoordinator.TokenWrapper wrapper =
+                        new FirstSyncCoordinator.TokenWrapper() {
+                            @Override public String wrap(String deviceToken) throws Exception {
+                                return tokenWrap.wrapToken(deviceToken);
+                            }
+                            @Override public String unwrap(String tokenCipher) throws Exception {
+                                return tokenWrap.unwrapToken(tokenCipher);
+                            }
+                        };
+                final OfflineAuthManager authManager = new OfflineAuthManager(
+                        new SharedPreferencesOfflineAuthStorage(this),
+                        new KeystoreOuterWrap(), new AndroidAuthClock());
+                FirstSyncCoordinator.PinEnroller pinEnroller =
+                        new FirstSyncCoordinator.PinEnroller() {
+                            @Override public boolean isEnrolled(String accountId) {
+                                return accountId != null
+                                        && accountId.equals(
+                                                authManager.enrolledAccountIdOrNull());
+                            }
+                            @Override public void enrol(String accountId, String role,
+                                                        String grantValidUntil)
+                                    throws Exception {
+                                authManager.enrol(pin, accountId,
+                                        RoleCategory.fromRoleName(role),
+                                        System.currentTimeMillis());
+                            }
+                        };
+                // In-memory enabled flags for this attempt only; persisted
+                // flags stay off until READY (see onFirstSyncResult).
+                FirstSyncCoordinator coordinator = new FirstSyncCoordinator(
+                        this, db,
+                        new NativeSyncFlags(true, capabilities.featurePush, baseUrl),
+                        new ProvisioningFlags(true),
+                        client, wrapper, pinEnroller);
+                coordinator.setProgressListener(new FirstSyncCoordinator.ProgressListener() {
+                    @Override public void onStage(ProvisioningState.Stage stage,
+                                                  String detail) {
+                        runOnUiThread(() -> {
+                            if (viewRef[0] != null && !isFinishing() && !isDestroyed()) {
+                                viewRef[0].showStage(stage, detail);
+                            }
+                        });
+                    }
+                    @Override public void onModuleProgress(String entity,
+                                                           int appliedCount,
+                                                           int expectedCount) {
+                        synchronized (applied) {
+                            applied.put(entity, appliedCount);
+                            expected.put(entity, expectedCount);
+                        }
+                        runOnUiThread(() -> {
+                            if (viewRef[0] != null && !isFinishing() && !isDestroyed()) {
+                                synchronized (applied) {
+                                    viewRef[0].showModuleProgress(
+                                            new HashMap<String, Integer>(applied),
+                                            new HashMap<String, Integer>(expected));
+                                }
+                            }
+                        });
+                    }
+                });
+                FirstSyncCoordinator.Result result = coordinator.provision(
+                        email, password, installationId(), Build.MODEL);
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    onFirstSyncResult(result);
+                });
+            } finally {
+                Arrays.fill(pin, '\0');
+                if (db != null) db.close();
+            }
+        });
+    }
+
+    private void onFirstSyncResult(FirstSyncCoordinator.Result result) {
+        if (result != null && OfflineSetupPolicy.enableFlagsAfterEnrolment(result.ready)) {
+            enableFlagsAndSchedule();
+            showReady(result.accountId, result.role,
+                    "Offline mode is ready on this device. Your records are "
+                            + "downloaded; open the offline app to use them "
+                            + "without internet. Sync runs automatically when a "
+                            + "connection returns.");
+            return;
+        }
+        // Not ready: flags stay off, nothing is presented as ready.
+        String message = result == null || result.failureMessage == null
+                ? "Offline setup did not finish. It can resume; nothing was erased."
+                : result.failureMessage;
+        showCheckAgain("Offline setup is not complete yet", message);
+    }
+
+    private void enableFlagsAndSchedule() {
+        NativeSyncFlags.enableAfterSuccessfulEnrolment(this);
+        ProvisioningFlags.enableAfterSuccessfulEnrolment(this);
+        ShellFlags.saveShellEnabled(this, true);
+        SyncScheduler.schedulePeriodic(this);
+        SyncScheduler.scheduleSyncSoon(this);
+    }
+
+    // ------------------------------------------------------------------
+    // Status screens
+    // ------------------------------------------------------------------
+
+    private void showStatusScreen() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(24);
+        column.setPadding(pad, pad, pad, pad);
+
+        titleView = new TextView(this);
+        titleView.setTextSize(22);
+        titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        column.addView(titleView);
+
+        statusView = new TextView(this);
+        statusView.setTextSize(15);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusParams.topMargin = dp(12);
+        statusView.setLayoutParams(statusParams);
+        column.addView(statusView);
+
+        progressView = new ProgressBar(this);
+        LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        progressParams.topMargin = dp(16);
+        progressView.setLayoutParams(progressParams);
+        column.addView(progressView);
+
+        primaryButton = new Button(this);
+        primaryButton.setMinHeight(dp(48));
+        LinearLayout.LayoutParams primaryParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        primaryParams.topMargin = dp(20);
+        primaryButton.setLayoutParams(primaryParams);
+        column.addView(primaryButton);
+
+        secondaryButton = new Button(this);
+        secondaryButton.setMinHeight(dp(48));
+        LinearLayout.LayoutParams secondaryParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        secondaryParams.topMargin = dp(8);
+        secondaryButton.setLayoutParams(secondaryParams);
+        column.addView(secondaryButton);
+
+        scroll.addView(column);
+        setContentView(scroll);
+    }
+
+    private void setStatus(String title, String message, boolean showProgress) {
+        titleView.setText(title);
+        statusView.setText(message);
+        progressView.setVisibility(showProgress ? View.VISIBLE : View.GONE);
+        titleView.setContentDescription(title + ". " + message);
+    }
+
+    private void showCheckAgain(String title, String message) {
+        showStatusScreen();
+        setStatus(title, message, false);
+        primaryButton.setText("Check again");
+        primaryButton.setContentDescription("Check offline enrolment again");
+        primaryButton.setVisibility(View.VISIBLE);
+        primaryButton.setOnClickListener(view -> checkCapabilities());
+        secondaryButton.setText("Back to portal");
+        secondaryButton.setOnClickListener(view -> finish());
+    }
+
+    private void showReady(final String accountId, final String role, String message) {
+        showStatusScreen();
+        setStatus("Offline mode ready", message, false);
+        primaryButton.setText("Open offline app");
+        primaryButton.setContentDescription("Open the native offline app");
+        primaryButton.setVisibility(View.VISIBLE);
+        primaryButton.setOnClickListener(view -> {
+            Intent shell = new Intent(this, NativeShellActivity.class);
+            if (accountId != null) shell.putExtra(NativeShellActivity.EXTRA_ACCOUNT_ID, accountId);
+            if (role != null) shell.putExtra(NativeShellActivity.EXTRA_ROLE, role);
+            shell.putExtra(NativeShellActivity.EXTRA_ROUTE, ShellRoutes.FIRST_SYNC);
+            startActivity(shell);
+        });
+        secondaryButton.setText("Back to portal");
+        secondaryButton.setOnClickListener(view -> finish());
+    }
+
+    private String installationId() {
+        SharedPreferences preferences =
+                getSharedPreferences(INSTALLATION_PREFS, MODE_PRIVATE);
+        String existing = preferences.getString(INSTALLATION_ID_KEY, null);
+        if (existing != null && !existing.isEmpty()) return existing;
+        String created = UUID.randomUUID().toString();
+        preferences.edit().putString(INSTALLATION_ID_KEY, created).apply();
+        return created;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+}

@@ -33,9 +33,9 @@ import javax.crypto.spec.SecretKeySpec;
  * (parent/student) from last server contact; expiry returns a typed result
  * requiring online re-login and never deletes data.
  *
- * <p>This class is inert: nothing in the app calls it yet. It is not wired
- * into MainActivity or the login flow, and it makes no claim that offline
- * mode is ready.
+ * <p>Offline-setup wiring: OfflineSetupActivity enrols the PIN through
+ * this class during first sync. PIN enrolment alone makes no claim that
+ * offline mode is ready; readiness is ReadinessVerifier's call.
  */
 public final class OfflineAuthManager {
 
@@ -126,6 +126,17 @@ public final class OfflineAuthManager {
 
     public boolean isEnrolled() {
         return storage.get(RECORD_KEY) != null;
+    }
+
+    /** Account the enrolled PIN belongs to, or null when not enrolled. */
+    public String enrolledAccountIdOrNull() {
+        String encoded = storage.get(RECORD_KEY);
+        if (encoded == null) return null;
+        try {
+            return Record.decode(encoded).accountId;
+        } catch (RuntimeException corrupt) {
+            return null;
+        }
     }
 
     /**

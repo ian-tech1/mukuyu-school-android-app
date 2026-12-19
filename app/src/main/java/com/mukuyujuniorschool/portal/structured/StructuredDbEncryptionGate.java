@@ -45,6 +45,32 @@ public final class StructuredDbEncryptionGate {
     private StructuredDbEncryptionGate() { }
 
     /**
+     * The encryption mode actually implemented in this build. This is
+     * the single switch point the offline-setup flow consults: today it
+     * is {@link Mode#UNDECIDED_PLAINTEXT}, so real-account enrolment is
+     * blocked and surfaced honestly in-app. Change this only together
+     * with the implemented mode and its recorded evidence below.
+     */
+    public static Mode currentMode() {
+        return Mode.UNDECIDED_PLAINTEXT;
+    }
+
+    /** Evidence recorded for {@link #currentMode()}; none exists yet. */
+    public static Evidence currentEvidence() {
+        return null;
+    }
+
+    /** True only when this build may enrol real accounts. */
+    public static boolean canEnrolRealAccountsNow() {
+        return canEnrolRealAccounts(currentMode(), currentEvidence());
+    }
+
+    /** Why this build cannot enrol real accounts, or null when it can. */
+    public static String currentBlockingReason() {
+        return blockingReason(currentMode(), currentEvidence());
+    }
+
+    /**
      * True only when enrolment of real accounts onto the structured
      * database is allowed. Test/fake accounts in instrumentation are
      * unaffected (they never hold real learner records).
