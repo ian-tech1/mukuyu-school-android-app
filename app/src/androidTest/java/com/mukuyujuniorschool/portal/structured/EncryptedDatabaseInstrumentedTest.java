@@ -14,6 +14,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.junit.After;
+import org.junit.Rule;
+import org.junit.rules.TestWatcher;
+import org.junit.runner.Description;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -41,6 +44,18 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     private Context context;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+    /** Surfaces failure details in CI annotations (job logs are admin-only). */
+    @Rule
+    public final TestWatcher failureReporter = new TestWatcher() {
+        @Override
+        protected void failed(Throwable e, Description description) {
+            String detail = String.valueOf(e).replace('\n', ' ');
+            System.out.println("::error::EncryptedDbTest "
+                    + description.getMethodName() + " FAILED: " + detail);
+            Log.e(TAG, "FAILED " + description.getMethodName(), e);
+        }
+    };
 
     @Before
     public void setUp() {
