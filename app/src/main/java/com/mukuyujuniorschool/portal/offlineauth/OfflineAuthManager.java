@@ -156,17 +156,84 @@ public final class OfflineAuthManager {
     public void enrol(char[] pin, String accountId, RoleCategory role,
                       long lastServerContactMillis, int iterations)
             throws GeneralSecurityException {
+        byte[] dek = enrolInternal(pin, accountId, role, lastServerContactMillis,
+                iterations, null);
+        Arrays.fill(dek, (byte) 0);
+    }
+
+    /**
+     * Enrols and returns a copy of the generated DEK (caller wipes it).
+     * The structured-database encryption tranche uses the DEK as the
+     * SQLCipher raw key, so enrolment must be able to hand it to the
+     * database key manager instead of wiping it unseen.
+     */
+    public byte[] enrolAndReturnDek(char[] pin, String accountId, RoleCategory role,
+                                    long lastServerContactMillis)
+            throws GeneralSecurityException {
+        return enrolAndReturnDek(pin, accountId, role, lastServerContactMillis,
+                Pbkdf2Sha256.calibrateForDevice());
+    }
+
+    /** {@link #enrolAndReturnDek} with explicit iteration count; used by tests. */
+    public byte[] enrolAndReturnDek(char[] pin, String accountId, RoleCategory role,
+                                    long lastServerContactMillis, int iterations)
+            throws GeneralSecurityException {
+        return enrolInternal(pin, accountId, role, lastServerContactMillis,
+                iterations, null);
+    }
+
+    /**
+     * Enrols wrapping a caller-supplied existing DEK instead of
+     * generating a new one. Re-enrolment must reuse the database DEK
+     * (DatabaseKeyManager) so the encrypted structured database is never
+     * orphaned by a fresh PIN record. The caller's array is not wiped.
+     */
+    public void enrolWithExistingDek(char[] pin, String accountId, RoleCategory role,
+                                     long lastServerContactMillis, byte[] existingDek)
+            throws GeneralSecurityException {
+        enrolWithExistingDek(pin, accountId, role, lastServerContactMillis,
+                Pbkdf2Sha256.calibrateForDevice(), existingDek);
+    }
+
+    /** {@link #enrolWithExistingDek} with explicit iteration count; used by tests. */
+    public void enrolWithExistingDek(char[] pin, String accountId, RoleCategory role,
+                                     long lastServerContactMillis, int iterations,
+                                     byte[] existingDek)
+            throws GeneralSecurityException {
+        if (existingDek == null || existingDek.length != DEK_BYTES) {
+            throw new IllegalArgumentException(
+                    "existing DEK must be " + DEK_BYTES + " bytes");
+        }
+        byte[] dek = enrolInternal(pin, accountId, role, lastServerContactMillis,
+                iterations, existingDek.clone());
+        Arrays.fill(dek, (byte) 0);
+    }
+
+    /**
+     * Shared enrolment body. {@code suppliedDekOrNull} is consumed
+     * (wiped) by this method; the returned array is a fresh copy the
+     * caller owns and wipes.
+     */
+    private byte[] enrolInternal(char[] pin, String accountId, RoleCategory role,
+                                 long lastServerContactMillis, int iterations,
+                                 byte[] suppliedDekOrNull)
+            throws GeneralSecurityException {
         if (!isValidPinFormat(pin)) {
+            if (suppliedDekOrNull != null) Arrays.fill(suppliedDekOrNull, (byte) 0);
             throw new IllegalArgumentException("PIN must be exactly " + PIN_LENGTH + " digits");
         }
         if (accountId == null || accountId.isEmpty() || role == null) {
+            if (suppliedDekOrNull != null) Arrays.fill(suppliedDekOrNull, (byte) 0);
             throw new IllegalArgumentException("accountId and role are required");
         }
         int clampedIterations = Pbkdf2Sha256.clampIterations(iterations);
         byte[] salt = new byte[SALT_BYTES];
         random.nextBytes(salt);
-        byte[] dek = new byte[DEK_BYTES];
-        random.nextBytes(dek);
+        byte[] dek = suppliedDekOrNull;
+        if (dek == null) {
+            dek = new byte[DEK_BYTES];
+            random.nextBytes(dek);
+        }
         byte[] kek = null;
         try {
             kek = Pbkdf2Sha256.derive(pin, salt, clampedIterations, KEK_BYTES);
@@ -189,6 +256,7 @@ public final class OfflineAuthManager {
             record.lastObservedWallMillis = clock.wallMillis();
             storage.put(RECORD_KEY, record.encode());
             storage.remove(SESSION_KEY);
+            return dek.clone();
         } finally {
             if (kek != null) Arrays.fill(kek, (byte) 0);
             Arrays.fill(dek, (byte) 0);

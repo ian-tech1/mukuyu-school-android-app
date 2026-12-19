@@ -1,10 +1,9 @@
 package com.mukuyujuniorschool.portal.structured;
 
 /**
- * Tranche 2 (A2) structured offline database. INERT: nothing in production
- * code opens this database yet; it is not wired to enrolment, sync or UI,
- * and its existence does not make the app work offline. Legacy cache/queue
- * behaviour is unchanged. See MukuyuNativeDatabase.
+ * Structured offline database factory. Production code opens this
+ * database only through DatabaseKeyManager's encrypted (SQLCipher)
+ * factory; see MukuyuNativeDatabase.
  */
 
 import android.content.Context;
@@ -15,18 +14,17 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 import androidx.sqlite.db.SupportSQLiteOpenHelper;
 
 /**
- * Builds {@link MukuyuNativeDatabase}. Deliberately NOT called from any
- * production path in this tranche (inert until enrolment lands).
+ * Builds {@link MukuyuNativeDatabase}.
  *
  * <p>Rules baked in here: no main-thread queries (callers must use a
  * background executor), and no destructive-migration fallback ever — a
  * schema problem must fail loudly, never wipe pending offline work.
  *
- * <p>Encryption seam: pass a non-null {@code openHelperFactory} (for
- * example a SQLCipher SupportFactory built from a Keystore-wrapped
- * passphrase) once the design 4.3 spike decision is made. Passing null
- * uses the platform SQLite factory, i.e. plaintext at rest in app-private
- * storage. No SQLCipher dependency is added in this tranche.
+ * <p>Encryption: production callers must go through
+ * {@link DatabaseKeyManager}, which supplies the SQLCipher
+ * SupportOpenHelperFactory. Passing a null factory here uses the
+ * platform SQLite factory (plaintext) and is for tests only — no
+ * production path may do it.
  */
 public final class NativeDatabaseFactory {
     private NativeDatabaseFactory() { }

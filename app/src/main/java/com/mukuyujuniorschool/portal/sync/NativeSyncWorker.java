@@ -8,7 +8,7 @@ import com.mukuyujuniorschool.portal.BuildConfig;
 import com.mukuyujuniorschool.portal.offlineauth.DeviceTokenWrap;
 import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
-import com.mukuyujuniorschool.portal.structured.NativeDatabaseFactory;
+import com.mukuyujuniorschool.portal.structured.DatabaseKeyManager;
 
 /**
  * WorkManager entry point for the native sync engine. Flag-gated: with
@@ -17,6 +17,13 @@ import com.mukuyujuniorschool.portal.structured.NativeDatabaseFactory;
  * behaviour. Transient failures ask WorkManager to retry with its
  * exponential backoff; auth/protocol/rebootstrap states do not
  * timer-retry and surface through SyncStatus instead.
+ *
+ * <p>Encryption: the database is opened through
+ * {@link DatabaseKeyManager}; the Keystore-wrapped DEK lets background
+ * sync open it without the PIN (the PIN gates UI unlock, it is not the
+ * sole database key factor). No key record (not enrolled) is an honest
+ * no-op and creates nothing; a key that cannot open the database fails
+ * closed, preserving every record and pending outbox row.
  */
 public final class NativeSyncWorker extends Worker {
     public NativeSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) {
@@ -30,7 +37,20 @@ public final class NativeSyncWorker extends Worker {
         NativeSyncFlags flags = NativeSyncFlags.fromContext(context);
         if (!flags.engineEnabled()) return Result.success();
 
-        MukuyuNativeDatabase db = NativeDatabaseFactory.create(context, null);
+        if (!DatabaseKeyManager.hasKeyRecord(context)) {
+            // Not enrolled: honest no-op, never create a database here.
+            return Result.success();
+        }
+        DatabaseKeyManager.OpenedDatabase opened;
+        try {
+            opened = DatabaseKeyManager.openEncryptedDatabase(context);
+        } catch (DatabaseKeyManager.KeyUnavailableException failure) {
+            // Key missing/corrupt or database unreadable: fail closed,
+            // preserve everything, do not timer-retry a state only
+            // re-enrolment/admin help can resolve.
+            return Result.success();
+        }
+        MukuyuNativeDatabase db = opened.db;
         try {
             DeviceTokenProvider provider = new EnrolmentTokenProvider(db);
             String accountId = provider.accountIdOrNull();
@@ -49,7 +69,7 @@ public final class NativeSyncWorker extends Worker {
             if (outcome.transientFailure) return Result.retry();
             return Result.success();
         } finally {
-            db.close();
+            opened.close();
         }
     }
 

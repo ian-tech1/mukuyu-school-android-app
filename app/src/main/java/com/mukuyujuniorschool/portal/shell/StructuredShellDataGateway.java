@@ -14,7 +14,7 @@ import com.mukuyujuniorschool.portal.structured.ExamEntity;
 import com.mukuyujuniorschool.portal.structured.GradeEntity;
 import com.mukuyujuniorschool.portal.structured.LearnerEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
-import com.mukuyujuniorschool.portal.structured.NativeDatabaseFactory;
+import com.mukuyujuniorschool.portal.structured.DatabaseKeyManager;
 import com.mukuyujuniorschool.portal.structured.StreamEntity;
 import com.mukuyujuniorschool.portal.structured.SubjectEntity;
 import com.mukuyujuniorschool.portal.structured.TermEntity;
@@ -32,14 +32,11 @@ import java.util.concurrent.Executors;
  * executor (the structured database forbids main-thread queries),
  * callbacks posted to the main thread.
  *
- * <p>Encryption gate: this opens the structured database through
- * {@link NativeDatabaseFactory} with no encrypted open-helper factory,
- * i.e. the current plaintext-at-rest state. It is therefore only
- * constructed behind the shell flag for an already-enrolled pilot
- * account, and the shell flag must not be enabled for real accounts
- * until docs/structured-db-encryption-decision.md is resolved and the
- * encrypted factory is injected here. Enrolment remains OFF by
- * default; nothing in this class enrols anyone.
+ * <p>Encryption: the structured database is opened encrypted through
+ * {@link DatabaseKeyManager} (SQLCipher). With no key record on the
+ * device (not enrolled) every call fails honestly and no plaintext
+ * database is created; a wrong/corrupt key fails closed with records
+ * preserved. Nothing in this class enrols anyone.
  */
 public final class StructuredShellDataGateway implements ShellDataGateway {
     private interface Work<T> { T run() throws Exception; }
@@ -50,6 +47,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private MukuyuNativeDatabase db;
+    private DatabaseKeyManager.OpenedDatabase opened;
     private volatile boolean closed;
 
     public StructuredShellDataGateway(Context context, String accountId, String schoolId) {
@@ -59,9 +57,15 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     /** Background thread only. */
-    private MukuyuNativeDatabase database() {
+    private MukuyuNativeDatabase database() throws Exception {
         if (db == null) {
-            db = NativeDatabaseFactory.create(appContext, null);
+            if (!DatabaseKeyManager.hasKeyRecord(appContext)) {
+                throw new IllegalStateException(
+                        "Offline records are not set up on this device yet. "
+                        + "Open Offline setup while online to enrol.");
+            }
+            opened = DatabaseKeyManager.openEncryptedDatabase(appContext);
+            db = opened.db;
         }
         return db;
     }
@@ -104,7 +108,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void loadStructure(Callback<Structure> callback) {
         run(new Work<Structure>() {
-            @Override public Structure run() {
+            @Override public Structure run() throws Exception {
                 MukuyuNativeDatabase database = database();
                 Structure out = new Structure();
                 out.grades = new ArrayList<Option>();
@@ -149,7 +153,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void loadStreams(final String gradeId, Callback<List<Option>> callback) {
         run(new Work<List<Option>>() {
-            @Override public List<Option> run() {
+            @Override public List<Option> run() throws Exception {
                 List<Option> out = new ArrayList<Option>();
                 if (gradeId == null) return out;
                 for (StreamEntity row : database().structureDao()
@@ -165,7 +169,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     public void loadLearners(final String gradeId, final String streamId,
                              Callback<List<Option>> callback) {
         run(new Work<List<Option>>() {
-            @Override public List<Option> run() {
+            @Override public List<Option> run() throws Exception {
                 List<Option> out = new ArrayList<Option>();
                 if (gradeId == null || streamId == null) return out;
                 for (LearnerEntity row : database().learnerDao()
@@ -180,7 +184,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void searchLearners(final String query, Callback<List<Option>> callback) {
         run(new Work<List<Option>>() {
-            @Override public List<Option> run() {
+            @Override public List<Option> run() throws Exception {
                 List<Option> out = new ArrayList<Option>();
                 String trimmed = query == null ? "" : query.trim();
                 if (trimmed.isEmpty()) return out;
@@ -216,7 +220,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     public void loadMarksSheet(final ShellSelection selection,
                                Callback<MarksSheet> callback) {
         run(new Work<MarksSheet>() {
-            @Override public MarksSheet run() {
+            @Override public MarksSheet run() throws Exception {
                 MarksRepository repository =
                         new MarksRepository(database(), accountId, schoolId);
                 MarksSheet out = new MarksSheet();
@@ -232,7 +236,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                           final List<MarksRepository.Entry> entries,
                           Callback<MarksRepository.SaveResult> callback) {
         run(new Work<MarksRepository.SaveResult>() {
-            @Override public MarksRepository.SaveResult run() {
+            @Override public MarksRepository.SaveResult run() throws Exception {
                 return new MarksRepository(database(), accountId, schoolId)
                         .saveSheet(marksSelection(selection), entries,
                                 System.currentTimeMillis());
@@ -244,7 +248,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     public void loadMerit(final ShellSelection selection,
                           Callback<List<MarksCalculator.LearnerResult>> callback) {
         run(new Work<List<MarksCalculator.LearnerResult>>() {
-            @Override public List<MarksCalculator.LearnerResult> run() {
+            @Override public List<MarksCalculator.LearnerResult> run() throws Exception {
                 return new MarksRepository(database(), accountId, schoolId)
                         .meritList(marksSelection(selection));
             }
@@ -255,7 +259,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     public void loadRegister(final ShellSelection selection,
                              Callback<List<AttendanceRepository.RegisterRow>> callback) {
         run(new Work<List<AttendanceRepository.RegisterRow>>() {
-            @Override public List<AttendanceRepository.RegisterRow> run() {
+            @Override public List<AttendanceRepository.RegisterRow> run() throws Exception {
                 return new AttendanceRepository(database(), accountId, schoolId)
                         .register(selection.gradeId, selection.streamId, selection.date);
             }
@@ -267,7 +271,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                              final Map<String, String> entries,
                              Callback<AttendanceRepository.SaveResult> callback) {
         run(new Work<AttendanceRepository.SaveResult>() {
-            @Override public AttendanceRepository.SaveResult run() {
+            @Override public AttendanceRepository.SaveResult run() throws Exception {
                 return new AttendanceRepository(database(), accountId, schoolId)
                         .saveRegister(selection.gradeId, selection.streamId,
                                 selection.date, entries,
@@ -276,7 +280,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
         }, callback);
     }
 
-    private SyncStatus readStatus() {
+    private SyncStatus readStatus() throws Exception {
         boolean enrolled = database().syncDao().deviceEnrolment(accountId) != null;
         // Local counts must show even while the sync engine flag is off;
         // enrolment state, not the engine flag, decides "not set up".
@@ -286,14 +290,14 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void loadSyncStatus(Callback<SyncStatus> callback) {
         run(new Work<SyncStatus>() {
-            @Override public SyncStatus run() { return readStatus(); }
+            @Override public SyncStatus run() throws Exception { return readStatus(); }
         }, callback);
     }
 
     @Override
     public void loadSyncCentre(Callback<SyncCentreData> callback) {
         run(new Work<SyncCentreData>() {
-            @Override public SyncCentreData run() {
+            @Override public SyncCentreData run() throws Exception {
                 ConflictResolver resolver =
                         new ConflictResolver(database(), accountId, schoolId);
                 SyncCentreData out = new SyncCentreData();
@@ -308,7 +312,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void retryFailed(Callback<Integer> callback) {
         run(new Work<Integer>() {
-            @Override public Integer run() {
+            @Override public Integer run() throws Exception {
                 return new ConflictResolver(database(), accountId, schoolId)
                         .retryFailed();
             }
@@ -319,7 +323,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     public void resolveConflict(final ConflictEntity conflict, final boolean keepMine,
                                 Callback<Boolean> callback) {
         run(new Work<Boolean>() {
-            @Override public Boolean run() {
+            @Override public Boolean run() throws Exception {
                 ConflictResolver resolver =
                         new ConflictResolver(database(), accountId, schoolId);
                 if (keepMine) resolver.keepMine(conflict);
@@ -332,7 +336,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void loadDashboard(Callback<DashboardData> callback) {
         run(new Work<DashboardData>() {
-            @Override public DashboardData run() {
+            @Override public DashboardData run() throws Exception {
                 DashboardData out = new DashboardData();
                 out.learnerCount = database().learnerDao().learnerCount(accountId);
                 out.gradeCount = database().structureDao().gradeCount(accountId);
@@ -343,7 +347,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
         }, callback);
     }
 
-    private ReadinessVerifier.ReadyReport verifyReadiness() {
+    private ReadinessVerifier.ReadyReport verifyReadiness() throws Exception {
         return new ReadinessVerifier(database(), new SyncManifestStore(appContext))
                 .verify(accountId, -1, System.currentTimeMillis());
     }
@@ -351,7 +355,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void loadReadiness(Callback<ReadinessVerifier.ReadyReport> callback) {
         run(new Work<ReadinessVerifier.ReadyReport>() {
-            @Override public ReadinessVerifier.ReadyReport run() {
+            @Override public ReadinessVerifier.ReadyReport run() throws Exception {
                 return verifyReadiness();
             }
         }, callback);
@@ -360,14 +364,14 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     @Override
     public void loadDatabase(Callback<MukuyuNativeDatabase> callback) {
         run(new Work<MukuyuNativeDatabase>() {
-            @Override public MukuyuNativeDatabase run() { return database(); }
+            @Override public MukuyuNativeDatabase run() throws Exception { return database(); }
         }, callback);
     }
 
     @Override
     public void runBackground(final Runnable work, Callback<Boolean> callback) {
         run(new Work<Boolean>() {
-            @Override public Boolean run() {
+            @Override public Boolean run() throws Exception {
                 work.run();
                 return Boolean.TRUE;
             }
@@ -379,7 +383,8 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
         closed = true;
         executor.shutdown();
         // Database instance is left for the process; closing it here
-        // could race an in-flight repository transaction. The executor
-        // shutdown stops new shell work.
+        // could race an in-flight repository transaction, and the
+        // passphrase array must stay valid while it is open. The
+        // executor shutdown stops new shell work.
     }
 }
