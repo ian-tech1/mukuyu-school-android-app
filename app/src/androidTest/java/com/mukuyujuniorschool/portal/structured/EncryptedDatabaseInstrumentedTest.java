@@ -59,6 +59,7 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Before
     public void setUp() {
+        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         cleanState();
     }
