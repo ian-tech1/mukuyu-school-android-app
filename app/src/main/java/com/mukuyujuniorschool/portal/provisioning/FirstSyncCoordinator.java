@@ -5,6 +5,7 @@ import android.os.Build;
 import com.mukuyujuniorschool.portal.BuildConfig;
 import com.mukuyujuniorschool.portal.structured.AccountProfileEntity;
 import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
+import com.mukuyujuniorschool.portal.structured.OfflineAuthEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.PermissionSnapshotEntity;
 import com.mukuyujuniorschool.portal.sync.NativeSyncClient;
@@ -192,6 +193,9 @@ public final class FirstSyncCoordinator {
                         "Setting up your offline PIN…");
                 pinEnroller.enrol(accountId, role, grantValidUntil);
             }
+            if (pinEnroller != null) {
+                ensureOfflineAuthMarker(accountId, grantValidUntil);
+            }
             transition(ProvisioningState.Stage.BOOTSTRAP, accountId, role,
                     "Downloading your offline records…");
             SyncEngine engine = new SyncEngine(db, accountId, "", syncFlags, client,
@@ -222,12 +226,33 @@ public final class FirstSyncCoordinator {
                 result.ready = true;
                 return result;
             }
-            return fail(result, report.state.name(),
-                    "Offline setup is not complete yet: " + report.failedChecks);
+            return fail(result, report.state.name(), report.detail()
+                    + " [" + report.failedChecks + "]");
         } catch (Exception e) {
             return fail(result, "INTERNAL",
                     "Offline setup did not finish. It can resume; nothing was erased.");
         }
+    }
+
+    /**
+     * ReadinessVerifier checks the structured offline_auth row, but
+     * the production PIN record lives in OfflineAuthManager storage;
+     * nothing wrote the row, so READY was unreachable in production
+     * even after a perfect download. Record the enrolment marker
+     * (a label, never key material) once the PIN enroller confirms
+     * enrolment. This also self-heals devices PIN-enrolled by older
+     * builds when they resume.
+     */
+    private void ensureOfflineAuthMarker(String accountId, String grantValidUntil) {
+        OfflineAuthEntity existing = db.syncDao().offlineAuth(accountId);
+        if (existing != null && existing.wrappedKey != null) return;
+        OfflineAuthEntity auth = new OfflineAuthEntity();
+        auth.id = "auth:" + accountId;
+        auth.accountId = accountId;
+        auth.wrappedKey = "offline-auth-manager-v1";
+        auth.grantValidUntil = grantValidUntil;
+        auth.enrolledAt = SyncTime.nowIso();
+        db.syncDao().upsertOfflineAuth(auth);
     }
 
     private void storeEnrolment(NativeSyncClient.LoginResult login, String accountId,

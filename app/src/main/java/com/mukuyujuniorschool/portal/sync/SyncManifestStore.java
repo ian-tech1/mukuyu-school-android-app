@@ -2,7 +2,9 @@ package com.mukuyujuniorschool.portal.sync;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.json.JSONException;
@@ -16,6 +18,14 @@ import org.json.JSONObject;
  * Stored in private preferences because the A2 sync_state table has no
  * manifest columns; a schema-v2 column is the follow-up. Counts only,
  * never record contents.
+ *
+ * <p>Writes are synchronous {@code commit()} and the result is
+ * surfaced to the caller: the previous async {@code apply()} could lose
+ * the manifest (or its completion stamp) when the process died, which
+ * left {@code bootstrapComplete} state and the manifest disagreeing
+ * forever. {@link Manifest#pagesComplete} is the explicit "every
+ * bootstrap page was received and validated against the manifest
+ * counts" flag; completion is never inferred from a null cursor again.
  */
 public final class SyncManifestStore {
     private static final String PREFS = "mukuyu_native_sync_manifest";
@@ -28,6 +38,12 @@ public final class SyncManifestStore {
         public final Map<String, Integer> counts = new LinkedHashMap<String, Integer>();
         public final Map<String, Integer> appliedCounts = new LinkedHashMap<String, Integer>();
         public String capturedAt;
+        /**
+         * True only after the final bootstrap page was applied AND the
+         * per-entity received counts satisfied {@link #counts}. Set
+         * durably before the sync state records the cleared cursor.
+         */
+        public boolean pagesComplete;
         public String completedAt;
 
         public int totalExpected() {
@@ -40,6 +56,33 @@ public final class SyncManifestStore {
             int total = 0;
             for (Integer count : appliedCounts.values()) total += count;
             return total;
+        }
+
+        public int appliedFor(String entity) {
+            Integer applied = appliedCounts.get(entity);
+            return applied == null ? 0 : applied;
+        }
+
+        /**
+         * Entities whose received count is still below the manifest
+         * count, as {@code "entity applied/expected"} strings. Empty
+         * means every promised row has been received (unknown and
+         * conflicted rows count as received; they were delivered).
+         */
+        public List<String> shortfalls() {
+            List<String> shortfalls = new ArrayList<String>();
+            for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+                int applied = appliedFor(entry.getKey());
+                if (applied < entry.getValue()) {
+                    shortfalls.add(entry.getKey() + " " + applied + "/"
+                            + entry.getValue());
+                }
+            }
+            return shortfalls;
+        }
+
+        public boolean countsSatisfied() {
+            return shortfalls().isEmpty();
         }
     }
 
@@ -55,7 +98,12 @@ public final class SyncManifestStore {
         this.prefs = prefs;
     }
 
-    public void save(String accountId, Manifest manifest) {
+    /**
+     * Persist synchronously. Returns false when the write did not
+     * reach disk so the caller can fail the sync honestly instead of
+     * advancing state past a manifest that was never stored.
+     */
+    public boolean save(String accountId, Manifest manifest) {
         try {
             JSONObject json = new JSONObject();
             json.put("epoch", manifest.epoch);
@@ -65,11 +113,11 @@ public final class SyncManifestStore {
             json.put("counts", countsJson(manifest.counts));
             json.put("appliedCounts", countsJson(manifest.appliedCounts));
             json.put("capturedAt", manifest.capturedAt);
+            json.put("pagesComplete", manifest.pagesComplete);
             json.put("completedAt", manifest.completedAt);
-            prefs.edit().putString(key(accountId), json.toString()).apply();
-        } catch (JSONException ignored) {
-            // Manifest persistence failure must not crash sync; READY
-            // verification will then fail honestly as incomplete.
+            return prefs.edit().putString(key(accountId), json.toString()).commit();
+        } catch (JSONException e) {
+            return false;
         }
     }
 
@@ -86,6 +134,7 @@ public final class SyncManifestStore {
             readCounts(json.optJSONObject("counts"), manifest.counts);
             readCounts(json.optJSONObject("appliedCounts"), manifest.appliedCounts);
             manifest.capturedAt = NativeSyncClient.optString(json, "capturedAt");
+            manifest.pagesComplete = json.optBoolean("pagesComplete", false);
             manifest.completedAt = NativeSyncClient.optString(json, "completedAt");
             return manifest;
         } catch (JSONException e) {
@@ -93,8 +142,8 @@ public final class SyncManifestStore {
         }
     }
 
-    public void clear(String accountId) {
-        prefs.edit().remove(key(accountId)).apply();
+    public boolean clear(String accountId) {
+        return prefs.edit().remove(key(accountId)).commit();
     }
 
     private static String key(String accountId) {

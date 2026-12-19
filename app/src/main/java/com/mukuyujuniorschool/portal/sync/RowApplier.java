@@ -111,21 +111,25 @@ public final class RowApplier {
             return result;
         }
         String[] keyParts = SyncEntityRegistry.parseEntityKey(key);
-        ExistingRow existing = existingRow(def, keyParts);
-        if (existing != null && isLocallyDirty(existing.syncState)
-                && hash != null && !hash.equals(existing.baseHash)
-                && !hash.equals(existing.serverHash)) {
-            recordConflict(def, key, data, version, hash, null);
-            result.conflictsRecorded++;
-            return result;
+        try {
+            ExistingRow existing = existingRow(def, keyParts);
+            if (existing != null && isLocallyDirty(existing.syncState)
+                    && hash != null && !hash.equals(existing.baseHash)
+                    && !hash.equals(existing.serverHash)) {
+                recordConflict(def, key, data, version, hash, null);
+                result.conflictsRecorded++;
+                return result;
+            }
+            upsertMapped(def, data, version, hash, serverUpdatedAt);
+        } catch (RuntimeException failure) {
+            throw asIntegrity(entity, key, failure);
         }
-        upsertMapped(def, data, version, hash, serverUpdatedAt);
         result.applied++;
         return result;
     }
 
     private ApplyResult applyDelete(String entity, String key, long version,
-                                    String serverUpdatedAt) {
+                                    String serverUpdatedAt) throws IntegrityException {
         ApplyResult result = new ApplyResult();
         SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(entity);
         if (def == null) {
@@ -137,14 +141,23 @@ public final class RowApplier {
             return result;
         }
         String[] keyParts = SyncEntityRegistry.parseEntityKey(key);
-        ExistingRow existing = existingRow(def, keyParts);
+        ExistingRow existing;
+        try {
+            existing = existingRow(def, keyParts);
+        } catch (RuntimeException failure) {
+            throw asIntegrity(entity, key, failure);
+        }
         if (existing == null) {
             // Already absent locally; nothing to tombstone.
             result.tombstoned++;
             return result;
         }
         if (isLocallyDirty(existing.syncState)) {
-            recordConflict(def, key, null, version, null, null);
+            try {
+                recordConflict(def, key, null, version, null, null);
+            } catch (RuntimeException failure) {
+                throw asIntegrity(entity, key, failure);
+            }
             result.conflictsRecorded++;
             return result;
         }
@@ -157,7 +170,11 @@ public final class RowApplier {
         args.add(SyncTime.nowIso());
         args.add(accountId);
         appendPkWhere(def, keyParts, sql, args);
-        writable().execSQL(sql.toString(), args.toArray());
+        try {
+            writable().execSQL(sql.toString(), args.toArray());
+        } catch (RuntimeException failure) {
+            throw asIntegrity(entity, key, failure);
+        }
         result.tombstoned++;
         return result;
     }
@@ -186,6 +203,27 @@ public final class RowApplier {
         } catch (JSONException e) {
             throw new IntegrityException("Unreadable row for " + def.entity + ".");
         }
+    }
+
+    /**
+     * A database constraint failure (foreign key, NOT NULL, unique)
+     * while storing a server row is an integrity failure naming the
+     * entity and key, so the page rolls back whole and the cursor is
+     * not advanced past a row that could not be stored. Other runtime
+     * failures propagate unchanged.
+     */
+    static IntegrityException asIntegrity(String entity, String key,
+                                          RuntimeException failure) {
+        String type = failure.getClass().getName();
+        String message = failure.getMessage() == null ? "" : failure.getMessage();
+        boolean constraint = type.contains("SQLiteConstraint")
+                || message.contains("FOREIGN KEY constraint")
+                || message.contains("NOT NULL constraint")
+                || message.contains("UNIQUE constraint");
+        if (!constraint) throw failure;
+        return new IntegrityException("Could not store " + entity + " row " + key
+                + " (" + message + "); the download page was not saved and"
+                + " will be retried whole.");
     }
 
     private static boolean isLocallyDirty(String syncState) {

@@ -59,6 +59,63 @@ public final class ReadinessVerifier {
         public String banner() {
             return isReady() ? "OFFLINE MODE READY" : "Offline mode not ready";
         }
+
+        /**
+         * Plain-language reason for the failed checks, for the setup
+         * screen. Names the actual missing piece and the next step
+         * instead of a raw internal code.
+         */
+        public String detail() {
+            if (isReady()) return banner();
+            StringBuilder out = new StringBuilder();
+            for (String check : failedChecks) {
+                if (out.length() > 0) out.append(' ');
+                out.append(describeCheck(check));
+            }
+            if (expectedRows > 0 && localRows < expectedRows) {
+                if (out.length() > 0) out.append(' ');
+                out.append("Downloaded ").append(localRows).append(" of ")
+                        .append(expectedRows).append(" records so far.");
+            }
+            return out.length() == 0
+                    ? "Offline setup is not complete yet (" + state.name() + ")."
+                    : out.toString();
+        }
+
+        private static String describeCheck(String check) {
+            if ("bootstrap_not_complete".equals(check)) {
+                return "The first download has not finished yet. Stay"
+                        + " online and tap Check again to resume it; it"
+                        + " continues where it stopped.";
+            }
+            if ("manifest_missing".equals(check)) {
+                return "The download record is missing on this phone."
+                        + " Tap Check again while online to rebuild it.";
+            }
+            if ("manifest_incomplete".equals(check)) {
+                return "The download finished but was not confirmed."
+                        + " Tap Check again while online to confirm it.";
+            }
+            if ("cursor_not_durable".equals(check)) {
+                return "The sync position was not saved. Tap Check again"
+                        + " while online.";
+            }
+            if ("last_sync_missing".equals(check)) {
+                return "No completed sync has been recorded yet. Tap"
+                        + " Check again while online to finish syncing.";
+            }
+            if ("partial_scope".equals(check)) {
+                return "Some record types are missing or do not match the"
+                        + " school system yet.";
+            }
+            if ("offline_verifier_not_enrolled".equals(check)) {
+                return "The offline PIN is not set up yet.";
+            }
+            if ("not_enrolled".equals(check)) {
+                return "Offline mode is not set up on this device yet.";
+            }
+            return "Offline setup is not complete yet (" + check + ").";
+        }
     }
 
     /** Inputs gathered from durable state; decision logic is pure. */
@@ -102,7 +159,15 @@ public final class ReadinessVerifier {
         if (!in.clockTrusted) { failedChecks.add("clock_untrusted"); return ReadyState.CLOCK_UNTRUSTED; }
         if (!in.bootstrapComplete || !in.manifestPresent || !in.manifestComplete
                 || !in.cursorDurable || !in.lastSyncPresent) {
-            failedChecks.add("bootstrap_incomplete");
+            // Distinct check per cause: the old single
+            // "bootstrap_incomplete" hid whether the download, the
+            // manifest stamp, the cursor or the last-sync record was
+            // the missing piece, so nobody could tell what to fix.
+            if (!in.bootstrapComplete) failedChecks.add("bootstrap_not_complete");
+            if (!in.manifestPresent) failedChecks.add("manifest_missing");
+            else if (!in.manifestComplete) failedChecks.add("manifest_incomplete");
+            if (!in.cursorDurable) failedChecks.add("cursor_not_durable");
+            if (!in.lastSyncPresent) failedChecks.add("last_sync_missing");
             return ReadyState.BOOTSTRAP_INCOMPLETE;
         }
         if (!in.countsAgree || in.unmappedScopeRows || !in.referenceDataPresent
@@ -174,6 +239,10 @@ public final class ReadinessVerifier {
             SyncManifestStore.Manifest manifest = expectedAccountId == null ? null
                     : manifestStore.load(expectedAccountId);
             in.manifestPresent = manifest != null;
+            // completedAt is only stamped after pagesComplete +
+            // counts were validated (or by an older build after its
+            // checkpoint); local count agreement below still guards
+            // against a premature stamp.
             in.manifestComplete = manifest != null && manifest.completedAt != null;
             if (manifest != null) {
                 report.expectedRows = manifest.totalExpected();
