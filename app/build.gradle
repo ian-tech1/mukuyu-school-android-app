@@ -73,10 +73,19 @@ dependencies {
     implementation 'androidx.room:room-runtime:2.7.2'
     // Whole-database encryption (docs/structured-db-encryption-decision.md).
     // Maintained sqlcipher-android artifact (minSdk 23), pinned stable.
-    // androidx.sqlite is declared explicitly per the SQLCipher README;
-    // it also pins the SupportSQLite API the factory implements.
-    implementation 'net.zetetic:sqlcipher-android:4.22.0'
-    implementation 'androidx.sqlite:sqlite:2.7.0'
+    // androidx.sqlite is declared explicitly per the SQLCipher README,
+    // pinned to the version Room 2.7.2 already used.
+    implementation('net.zetetic:sqlcipher-android:4.22.0') {
+        // Keep the pre-tranche kotlin-stdlib / androidx.sqlite versions
+        // that Room 2.7.2 already brought: SQLCipher's Java classes do
+        // not reference kotlin-stdlib (verified in the AAR), and its
+        // SupportOpenHelperFactory only needs the SupportSQLite API
+        // surface already present in sqlite 2.5.1. Upgrading both
+        // transitively broke API 23 instrumentation.
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib'
+        exclude group: 'androidx.sqlite', module: 'sqlite'
+    }
+    implementation 'androidx.sqlite:sqlite:2.5.1'
     annotationProcessor 'androidx.room:room-compiler:2.7.2'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
