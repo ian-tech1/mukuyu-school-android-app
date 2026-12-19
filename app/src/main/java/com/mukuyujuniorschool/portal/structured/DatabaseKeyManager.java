@@ -368,30 +368,28 @@ public final class DatabaseKeyManager {
                 dbFile.getName() + ".encrypted.tmp");
         deleteWithSidecars(tempFile);
         byte[] passphrase = rawKeyPassphrase(dek);
-        SQLiteDatabase source = null;
+        SQLiteDatabase target = null;
         try {
-            // Open the plaintext database with an empty passphrase and
-            // export into an attached encrypted database.
-            source = SQLiteDatabase.openDatabase(dbFile.getAbsolutePath(), new byte[0],
-                    null, SQLiteDatabase.OPEN_READWRITE, null);
-            // Single-quoted string literal with doubled inner quotes:
-            // KEY 'x''<64 hex>''' is the raw-key form. (Double-quoted
-            // literals are disabled in SQLCipher builds, so the
-            // documented KEY "x'...'" form must not be used.)
-            source.execSQL("ATTACH DATABASE '" + escapeSqlLiteral(tempFile.getAbsolutePath())
-                    + "' AS encrypted KEY 'x''"
-                    + hexEncode(dek) + "'''");
+            // Open the new encrypted database as main, attach the
+            // plaintext original with an empty key (the documented
+            // sqlcipher_export migration form), and export into main.
+            // Opening a plaintext file through the encrypted API with
+            // an empty passphrase is not reliable, so it is avoided.
+            target = SQLiteDatabase.openOrCreateDatabase(tempFile, passphrase,
+                    null, null);
+            target.execSQL("ATTACH DATABASE '" + escapeSqlLiteral(dbFile.getAbsolutePath())
+                    + "' AS plaintext KEY ''");
             try {
-                Cursor cursor = source.rawQuery(
-                        "SELECT sqlcipher_export('encrypted')", new String[0]);
+                Cursor cursor = target.rawQuery(
+                        "SELECT sqlcipher_export('main', 'plaintext')", new String[0]);
                 try {
                     cursor.moveToFirst();
                 } finally {
                     cursor.close();
                 }
-                source.execSQL("PRAGMA encrypted.user_version = " + userVersion);
+                target.execSQL("PRAGMA user_version = " + userVersion);
             } finally {
-                source.execSQL("DETACH DATABASE encrypted");
+                target.execSQL("DETACH DATABASE plaintext");
             }
         } catch (RuntimeException failure) {
             deleteWithSidecars(tempFile);
@@ -399,7 +397,7 @@ public final class DatabaseKeyManager {
                     "Offline database encryption conversion failed; "
                     + "original records preserved.", failure);
         } finally {
-            if (source != null) source.close();
+            if (target != null) target.close();
         }
 
         // Verify the encrypted copy before touching the original.
