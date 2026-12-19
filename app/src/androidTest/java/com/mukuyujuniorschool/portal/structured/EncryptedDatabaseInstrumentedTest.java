@@ -138,7 +138,6 @@ public final class EncryptedDatabaseInstrumentedTest {
     @Test
     public void encryptedCreateReopenHeaderNotPlaintextAndRestartPersistence()
             throws Exception {
-        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
         assertEquals(32, dek.length);
         assertTrue(DatabaseKeyManager.hasKeyRecord(context));
@@ -190,7 +189,6 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Test
     public void wrongKeyFailsClosedAndCorrectKeyRecoversRows() throws Exception {
-        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
         DatabaseKeyManager.OpenedDatabase opened =
                 DatabaseKeyManager.openEncryptedDatabase(context, dek);
