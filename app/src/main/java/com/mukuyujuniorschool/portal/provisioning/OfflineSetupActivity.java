@@ -25,8 +25,8 @@ import com.mukuyujuniorschool.portal.shell.NativeShellActivity;
 import com.mukuyujuniorschool.portal.shell.ShellFlags;
 import com.mukuyujuniorschool.portal.shell.ShellLoginView;
 import com.mukuyujuniorschool.portal.shell.ShellRoutes;
+import com.mukuyujuniorschool.portal.structured.DatabaseKeyManager;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
-import com.mukuyujuniorschool.portal.structured.NativeDatabaseFactory;
 import com.mukuyujuniorschool.portal.structured.StructuredDbEncryptionGate;
 import com.mukuyujuniorschool.portal.sync.HttpSyncTransport;
 import com.mukuyujuniorschool.portal.sync.NativeSyncClient;
@@ -264,12 +264,18 @@ public final class OfflineSetupActivity extends Activity {
         final Map<String, Integer> applied = new HashMap<String, Integer>();
         final Map<String, Integer> expected = new HashMap<String, Integer>();
         executor.execute(() -> {
-            MukuyuNativeDatabase db = null;
+            DatabaseKeyManager.OpenedDatabase opened = null;
+            byte[] dek = null;
             try {
-                // Reached only when the encryption gate allows real-account
-                // enrolment; the factory seam is where the chosen encrypted
-                // open-helper is supplied by that tranche.
-                db = NativeDatabaseFactory.create(this, null);
+                // Encryption first, before the database is created or any
+                // record is written: establish/load the database DEK
+                // (converting any plaintext pilot database), open
+                // encrypted, and only then log in and enrol the PIN
+                // around that same DEK. Re-enrolment therefore reuses the
+                // existing database key and can never orphan it.
+                dek = DatabaseKeyManager.ensureKeyForEnrolment(this);
+                opened = DatabaseKeyManager.openEncryptedDatabase(this, dek);
+                MukuyuNativeDatabase db = opened.db;
                 NativeSyncClient client = new NativeSyncClient(
                         new HttpSyncTransport(baseUrl, BuildConfig.VERSION_CODE));
                 final DeviceTokenWrap tokenWrap = new DeviceTokenWrap();
@@ -285,19 +291,24 @@ public final class OfflineSetupActivity extends Activity {
                 final OfflineAuthManager authManager = new OfflineAuthManager(
                         new SharedPreferencesOfflineAuthStorage(this),
                         new KeystoreOuterWrap(), new AndroidAuthClock());
+                final byte[] enrolmentDek = dek;
                 FirstSyncCoordinator.PinEnroller pinEnroller =
                         new FirstSyncCoordinator.PinEnroller() {
                             @Override public boolean isEnrolled(String accountId) {
-                                return accountId != null
-                                        && accountId.equals(
-                                                authManager.enrolledAccountIdOrNull());
+                                // Always (re-)enrol during setup: the user
+                                // just signed in online and chose this PIN,
+                                // and the PIN record must wrap the database
+                                // DEK established above. A stale record
+                                // wrapping a different DEK would orphan
+                                // the encrypted database at unlock time.
+                                return false;
                             }
                             @Override public void enrol(String accountId, String role,
                                                         String grantValidUntil)
                                     throws Exception {
-                                authManager.enrol(pin, accountId,
+                                authManager.enrolWithExistingDek(pin, accountId,
                                         RoleCategory.fromRoleName(role),
-                                        System.currentTimeMillis());
+                                        System.currentTimeMillis(), enrolmentDek);
                             }
                         };
                 // In-memory enabled flags for this attempt only; persisted
@@ -341,9 +352,22 @@ public final class OfflineSetupActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     onFirstSyncResult(result);
                 });
+            } catch (DatabaseKeyManager.KeyUnavailableException failure) {
+                // Fail closed: key missing/corrupt or database unreadable.
+                // Nothing was erased and no plaintext database was created.
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    showCheckAgain("Offline records could not be opened",
+                            "The encrypted offline database on this phone could "
+                                    + "not be opened. Nothing was erased. "
+                                    + "Please contact the school admin before "
+                                    + "trying again.");
+                });
             } finally {
                 Arrays.fill(pin, '\0');
-                if (db != null) db.close();
+                if (dek != null) Arrays.fill(dek, (byte) 0);
+                if (opened != null) opened.close();
             }
         });
     }
@@ -423,6 +447,16 @@ public final class OfflineSetupActivity extends Activity {
         secondaryParams.topMargin = dp(8);
         secondaryButton.setLayoutParams(secondaryParams);
         column.addView(secondaryButton);
+
+        TextView licenceView = new TextView(this);
+        licenceView.setTextSize(11);
+        licenceView.setText(DatabaseKeyManager.LICENCE_NOTICE);
+        LinearLayout.LayoutParams licenceParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        licenceParams.topMargin = dp(24);
+        licenceView.setLayoutParams(licenceParams);
+        column.addView(licenceView);
 
         scroll.addView(column);
         setContentView(scroll);

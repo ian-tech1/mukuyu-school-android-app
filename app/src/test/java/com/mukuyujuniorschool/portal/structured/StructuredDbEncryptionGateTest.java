@@ -1,6 +1,7 @@
 package com.mukuyujuniorschool.portal.structured;
 
 import org.junit.Test;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
@@ -36,6 +37,19 @@ public final class StructuredDbEncryptionGateTest {
                 StructuredDbEncryptionGate.Mode.WHOLE_DATABASE, evidence));
         assertFalse(StructuredDbEncryptionGate.canEnrolRealAccounts(
                 StructuredDbEncryptionGate.Mode.FIELD_LEVEL, null));
+    }
+
+    @Test
+    public void currentBuildIsWholeDatabaseWithRecordedEvidence() {
+        // Pins the SQLCipher tranche decision: mode flipped only with
+        // the implemented encryption and its recorded evidence. Server
+        // enrolment gates still decide who may actually enrol, and the
+        // Redmi 14C acceptance remains a separate device step.
+        assertEquals(StructuredDbEncryptionGate.Mode.WHOLE_DATABASE,
+                StructuredDbEncryptionGate.currentMode());
+        assertNotNull(StructuredDbEncryptionGate.currentEvidence());
+        assertTrue(StructuredDbEncryptionGate.canEnrolRealAccountsNow());
+        assertNull(StructuredDbEncryptionGate.currentBlockingReason());
     }
 
     @Test

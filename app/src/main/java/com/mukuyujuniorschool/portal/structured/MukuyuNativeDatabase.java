@@ -1,10 +1,8 @@
 package com.mukuyujuniorschool.portal.structured;
 
 /**
- * Tranche 2 (A2) structured offline database. INERT: nothing in production
- * code opens this database yet; it is not wired to enrolment, sync or UI,
- * and its existence does not make the app work offline. Legacy cache/queue
- * behaviour is unchanged. See MukuyuNativeDatabase.
+ * Structured offline database (Room). Production opens are encrypted
+ * with SQLCipher via DatabaseKeyManager; see MukuyuNativeDatabase.
  */
 
 import androidx.room.Database;
@@ -19,14 +17,11 @@ import androidx.room.RoomDatabase;
  * lands in {@code app/schemas/com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase/1.json}
  * and cannot collide with the legacy OfflineRoomDatabase schemas.
  *
- * <p>Encryption: no SQLCipher dependency in this tranche (spike decision
- * pending, design 4.3). {@link NativeDatabaseFactory} accepts an injected
- * SupportSQLiteOpenHelper.Factory so an encrypted factory/passphrase can be
- * supplied later without changing callers. Until then, if this database
- * were populated it would be plaintext at rest inside app-private storage;
- * it is inert and unpopulated in production, which is the current
- * mitigation. Do not enrol real accounts onto it before the encryption
- * decision lands.
+ * <p>Encryption: whole-database SQLCipher via {@link DatabaseKeyManager}
+ * (Ian's decision 2026-12-19; docs/structured-db-encryption-decision.md).
+ * The file on disk is ciphertext; a plaintext pilot file is converted on
+ * first open, preserving pending outbox work. No production path opens
+ * this database without the encrypted factory.
  */
 @Database(
     entities = {

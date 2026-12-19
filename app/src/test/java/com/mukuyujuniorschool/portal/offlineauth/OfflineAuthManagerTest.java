@@ -283,4 +283,52 @@ public final class OfflineAuthManagerTest {
         storage.put("offline_auth_record_v1", "not a record");
         assertEquals(OfflineAuthManager.UnlockStatus.CORRUPT_RECORD, manager.unlock(TEST_PIN).status);
     }
+
+    @Test
+    public void enrolAndReturnDekMatchesUnlockDek() throws Exception {
+        InMemoryOfflineAuthStorage storage = new InMemoryOfflineAuthStorage();
+        FakeClock clock = new FakeClock(T0, 10_000L);
+        OfflineAuthManager manager = new OfflineAuthManager(
+                storage, new FakeOuterWrap(), clock);
+        byte[] dek = manager.enrolAndReturnDek(TEST_PIN, "test-account-1",
+                RoleCategory.STAFF, clock.wall, Pbkdf2Sha256.MIN_ITERATIONS);
+        assertNotNull(dek);
+        assertEquals(32, dek.length);
+        OfflineAuthManager.UnlockResult result = manager.unlock(TEST_PIN);
+        assertEquals(OfflineAuthManager.UnlockStatus.SUCCESS, result.status);
+        org.junit.Assert.assertArrayEquals(dek, result.dek());
+    }
+
+    @Test
+    public void enrolWithExistingDekReusesThatDekAtUnlock() throws Exception {
+        InMemoryOfflineAuthStorage storage = new InMemoryOfflineAuthStorage();
+        FakeClock clock = new FakeClock(T0, 10_000L);
+        OfflineAuthManager manager = new OfflineAuthManager(
+                storage, new FakeOuterWrap(), clock);
+        byte[] existingDek = new byte[32];
+        for (int i = 0; i < existingDek.length; i++) existingDek[i] = (byte) (i + 7);
+        manager.enrolWithExistingDek(TEST_PIN, "test-account-1",
+                RoleCategory.STAFF, clock.wall, Pbkdf2Sha256.MIN_ITERATIONS,
+                existingDek);
+        // Caller's array is not wiped by enrolment.
+        assertEquals(7, existingDek[0]);
+        OfflineAuthManager.UnlockResult result = manager.unlock(TEST_PIN);
+        assertEquals(OfflineAuthManager.UnlockStatus.SUCCESS, result.status);
+        org.junit.Assert.assertArrayEquals(existingDek, result.dek());
+    }
+
+    @Test
+    public void enrolWithExistingDekRejectsWrongLength() throws Exception {
+        OfflineAuthManager manager = new OfflineAuthManager(
+                new InMemoryOfflineAuthStorage(), new FakeOuterWrap(),
+                new FakeClock(T0, 10_000L));
+        try {
+            manager.enrolWithExistingDek(TEST_PIN, "test-account-1",
+                    RoleCategory.STAFF, T0, Pbkdf2Sha256.MIN_ITERATIONS,
+                    new byte[16]);
+            fail("16-byte DEK must be rejected");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
 }

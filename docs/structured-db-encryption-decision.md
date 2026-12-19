@@ -1,13 +1,79 @@
 # Structured-database encryption: decision record
 
-Status: **undecided, enrolment stays OFF.** This document records the
-verified current state, the options, the recommendation, and the
-exact steps that must happen before any real account is enrolled onto
-the structured database. No encryption code was added in this tranche
-beyond an executable gate (`StructuredDbEncryptionGate` + unit test),
-because neither option is safely decidable or testable locally
-without orphaning data or faking evidence. The existing database is
-not broken, migrated, re-keyed or opened differently by this tranche.
+Status: **decided and implemented (Ian, 2026-12-19): option A,
+whole-database SQLCipher encryption.** The sections below the
+implementation record are the original decision analysis, kept for
+history. Server-side enrolment gates still decide who may actually
+enrol (test accounts first); the Redmi 14C airplane-mode acceptance
+remains a separate device step and is not claimed by this tranche.
+
+## Implementation record (2026-12-19 tranche)
+
+- Dependency: `net.zetetic:sqlcipher-android:4.22.0` (maintained
+  artifact, minSdk 23) plus explicit `androidx.sqlite:sqlite:2.5.1`
+  per the SQLCipher README, pinned to the version Room 2.7.2 already
+  used. SQLCipher's transitive kotlin-stdlib 2.2.10 / sqlite 2.7.0
+  upgrades are excluded: its Java classes do not reference
+  kotlin-stdlib (verified in the AAR) and its factory only needs the
+  SupportSQLite surface already in sqlite 2.5.1, so this tranche
+  avoids unrelated transitive upgrades on API 23. Every stable release from 4.19.0 to
+  4.22.0 declares `minCompileSdk=36` in its AAR metadata (verified by
+  inspecting 4.19.1/4.20.0/4.21.0/4.22.0), so `compileSdk` moved
+  35 -> 36 and CI installs `platforms;android-36`. `minSdk` stays 23
+  and `targetSdk` stays 35.
+- Key model (key-model candidate 1, Ian's choice): the 256-bit DEK
+  from PIN enrolment is the SQLCipher raw key (`x'<64 hex>'`, no
+  PBKDF2 on open). The same DEK is also wrapped by a dedicated
+  AndroidKeyStore key (`mukuyu.native.db.key.v1`) and stored in
+  SharedPreferences outside the database, so background sync can open
+  the database without the PIN. Honest consequence: the PIN is not
+  the sole database key factor. An extracted database file alone is
+  unreadable (Keystore keys are non-exportable); code running as this
+  app on the device can unwrap the DEK. The PIN gates UI unlock and
+  the offline authorisation window.
+- Wiring: `DatabaseKeyManager` is the only production opener.
+  Offline setup establishes/loads the DEK and opens encrypted before
+  login/first write, then PIN enrolment wraps that same DEK
+  (`enrolWithExistingDek`), so re-enrolment reuses the database key
+  and can never orphan an existing encrypted database. The shell
+  gateway and `NativeSyncWorker` open through the key manager; with
+  no key record they fail/no-op honestly and create nothing (never a
+  plaintext database).
+- Fail-closed: preflight probe before Room opens (wrong key surfaces
+  as `SQLiteNotADatabaseException` at first query, no `onCorruption`
+  callback); wrong key / missing or corrupt wrap preserves the file
+  and outbox, never deletes, re-keys or falls back to plaintext. A
+  fresh key is refused over existing ciphertext whose key record is
+  missing.
+- Plaintext conversion: a pre-encryption pilot database is converted
+  via `ATTACH` + `sqlcipher_export`, preserving every row (including
+  pending outbox) and `user_version`; per-table row counts and
+  integrity are verified on the encrypted copy before the plaintext
+  original is deleted, with restore-on-failure.
+- Size: SQLCipher ships four ABIs. Native libraries are 7.8 MB
+  uncompressed / 4.0 MB compressed in the AAR (arm64-v8a 2.15 MB,
+  armeabi-v7a 1.08 MB, x86 2.30 MB, x86_64 2.28 MB uncompressed).
+  `packaging.jniLibs.useLegacyPackaging = true` compresses them in
+  the universal APK (extracted at install), keeping x86_64 for the
+  API 23 CI emulator and arm ABIs for school devices; expected APK
+  growth is ~4.1 MB plus small dex deltas (kotlin-stdlib and
+  androidx.sqlite were already transitive via Room), inside the 6 MB
+  budget. Final growth is measured from the signed release assets.
+- Evidence: `EncryptedDatabaseInstrumentedTest` on the API 23 CI
+  emulator (encrypted create/reopen, non-plaintext header, payload
+  not readable in file, wrong-key fail-closed + correct-key recovery,
+  plaintext conversion preserving outbox, missing-key refusal,
+  Keystore wrap round-trip, restart persistence, bulk insert/query
+  timing with generous bound), `DatabaseKeyManagerTest` and gate
+  pinning unit tests. `StructuredDbEncryptionGate` now reports
+  `WHOLE_DATABASE` with all evidence items recorded;
+  `deviceSpikePassed` means the API 23 instrumentation evidence, not
+  the Redmi 14C run.
+- Licence: SQLCipher BSD notice is shown in-app on the offline setup
+  screen (`DatabaseKeyManager.LICENCE_NOTICE`).
+- Still outstanding after this tranche: Ian enables test sync in the
+  portal, updates the app, and runs the Redmi 14C airplane-mode
+  acceptance; real-account enrolment follows that evidence.
 
 ## Verified current state (read in source)
 

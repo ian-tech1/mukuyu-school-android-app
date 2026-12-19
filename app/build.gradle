@@ -11,7 +11,11 @@ if (!(configuredUpdateRepository ==~ /[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+/)) {
 
 android {
     namespace 'com.mukuyujuniorschool.portal'
-    compileSdk 35
+    // compileSdk 36 is required by the SQLCipher AAR metadata
+    // (net.zetetic:sqlcipher-android 4.19+ declares minCompileSdk 36;
+    // verified against 4.19.1/4.20.0/4.21.0/4.22.0). Only compileSdk
+    // moved: minSdk stays 23 (Android 6) and targetSdk stays 35.
+    compileSdk 36
     buildFeatures { buildConfig true }
 
     defaultConfig {
@@ -43,6 +47,17 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    packaging {
+        jniLibs {
+            // Compress native libraries in the APK (extracted at
+            // install). SQLCipher ships four ABIs; stored uncompressed
+            // they would grow the universal APK by ~7.8 MB, compressed
+            // by ~4.0 MB. All ABIs stay: x86_64 for the API 23 CI
+            // emulator, arm64-v8a/armeabi-v7a for school devices.
+            useLegacyPackaging = true
+        }
+    }
+
     buildTypes {
         release {
             // GitHub Actions zipaligns and signs this release APK with apksigner.
@@ -56,6 +71,22 @@ dependencies {
     implementation 'androidx.core:core:1.15.0'
     implementation 'androidx.work:work-runtime:2.10.1'
     implementation 'androidx.room:room-runtime:2.7.2'
+    // Whole-database encryption (docs/structured-db-encryption-decision.md).
+    // Maintained sqlcipher-android artifact (minSdk 23), pinned stable.
+    // androidx.sqlite is declared explicitly per the SQLCipher README,
+    // pinned to the version Room 2.7.2 already used.
+    implementation('net.zetetic:sqlcipher-android:4.22.0') {
+        // Keep the pre-tranche kotlin-stdlib / androidx.sqlite versions
+        // that Room 2.7.2 already brought: SQLCipher's Java classes do
+        // not reference kotlin-stdlib (verified in the AAR), and its
+        // SupportOpenHelperFactory only needs the SupportSQLite API
+        // surface already present in sqlite 2.5.1. Keeping the
+        // versions already proven on API 23 avoids unrelated
+        // transitive upgrades in this tranche.
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib'
+        exclude group: 'androidx.sqlite', module: 'sqlite'
+    }
+    implementation 'androidx.sqlite:sqlite:2.5.1'
     annotationProcessor 'androidx.room:room-compiler:2.7.2'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
