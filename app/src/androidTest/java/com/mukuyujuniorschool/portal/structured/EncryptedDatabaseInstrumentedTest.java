@@ -220,7 +220,6 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Test
     public void plaintextConversionPreservesPendingOutboxWork() throws Exception {
-        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         // Pre-encryption pilot state: plaintext Room database with
         // pending outbox rows.
         final MukuyuNativeDatabase plain = Room.databaseBuilder(
