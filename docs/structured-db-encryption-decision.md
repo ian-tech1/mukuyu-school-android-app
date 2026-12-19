@@ -10,8 +10,13 @@ remains a separate device step and is not claimed by this tranche.
 ## Implementation record (2026-12-19 tranche)
 
 - Dependency: `net.zetetic:sqlcipher-android:4.22.0` (maintained
-  artifact, minSdk 23) plus explicit `androidx.sqlite:sqlite:2.7.0`
-  per the SQLCipher README. Every stable release from 4.19.0 to
+  artifact, minSdk 23) plus explicit `androidx.sqlite:sqlite:2.5.1`
+  per the SQLCipher README, pinned to the version Room 2.7.2 already
+  used. SQLCipher's transitive kotlin-stdlib 2.2.10 / sqlite 2.7.0
+  upgrades are excluded: its Java classes do not reference
+  kotlin-stdlib (verified in the AAR) and its factory only needs the
+  SupportSQLite surface already in sqlite 2.5.1, so this tranche
+  avoids unrelated transitive upgrades on API 23. Every stable release from 4.19.0 to
   4.22.0 declares `minCompileSdk=36` in its AAR metadata (verified by
   inspecting 4.19.1/4.20.0/4.21.0/4.22.0), so `compileSdk` moved
   35 -> 36 and CI installs `platforms;android-36`. `minSdk` stays 23
