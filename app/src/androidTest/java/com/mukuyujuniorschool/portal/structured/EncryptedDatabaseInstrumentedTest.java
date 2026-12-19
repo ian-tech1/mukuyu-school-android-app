@@ -59,7 +59,6 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Before
     public void setUp() {
-        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         cleanState();
     }
@@ -139,6 +138,7 @@ public final class EncryptedDatabaseInstrumentedTest {
     @Test
     public void encryptedCreateReopenHeaderNotPlaintextAndRestartPersistence()
             throws Exception {
+        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
         assertEquals(32, dek.length);
         assertTrue(DatabaseKeyManager.hasKeyRecord(context));
@@ -190,6 +190,7 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Test
     public void wrongKeyFailsClosedAndCorrectKeyRecoversRows() throws Exception {
+        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
         DatabaseKeyManager.OpenedDatabase opened =
                 DatabaseKeyManager.openEncryptedDatabase(context, dek);
@@ -221,6 +222,7 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Test
     public void plaintextConversionPreservesPendingOutboxWork() throws Exception {
+        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         // Pre-encryption pilot state: plaintext Room database with
         // pending outbox rows.
         final MukuyuNativeDatabase plain = Room.databaseBuilder(
@@ -314,6 +316,7 @@ public final class EncryptedDatabaseInstrumentedTest {
 
     @Test
     public void bulkInsertAndQueryPerformanceBound() throws Exception {
+        org.junit.Assume.assumeTrue("bisect", false); // TEMP BISECT
         byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
         final DatabaseKeyManager.OpenedDatabase opened =
                 DatabaseKeyManager.openEncryptedDatabase(context, dek);
