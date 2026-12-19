@@ -21,6 +21,7 @@ import com.mukuyujuniorschool.portal.offlineauth.KeystoreOuterWrap;
 import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager;
 import com.mukuyujuniorschool.portal.offlineauth.RoleCategory;
 import com.mukuyujuniorschool.portal.offlineauth.SharedPreferencesOfflineAuthStorage;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
 import com.mukuyujuniorschool.portal.shell.NativeShellActivity;
 import com.mukuyujuniorschool.portal.shell.ShellFlags;
 import com.mukuyujuniorschool.portal.shell.ShellLoginView;
@@ -127,18 +128,15 @@ public final class OfflineSetupActivity extends Activity {
                     busy = false;
                     if (isFinishing() || isDestroyed()) return;
                     showCheckAgain("No connection to the school system",
-                            "Offline setup needs an internet connection for the "
-                                    + "first download. Connect, then tap Check "
-                                    + "again. Nothing on this device was erased.");
+                            OfflineSetupPolicy.failureMessageForCode(
+                                    "NETWORK", null, 0));
                 });
             } catch (NativeSyncClient.ApiException failure) {
                 runOnUiThread(() -> {
                     busy = false;
                     if (isFinishing() || isDestroyed()) return;
                     showCheckAgain("Offline setup could not be checked",
-                            failure.getMessage() == null
-                                    ? "Please try again while online."
-                                    : failure.getMessage());
+                            OfflineSetupPolicy.failureMessageFor(failure));
                 });
             }
         });
@@ -177,20 +175,22 @@ public final class OfflineSetupActivity extends Activity {
             promptForPin(pin -> runFirstSync(capabilities, email, password, pin));
         });
         loginRef[0] = loginView;
-        loginView.showError(OfflineSetupPolicy.messageFor(
-                OfflineSetupPolicy.Decision.READY_TO_ENROL, null));
+        loginView.showNotice(OfflineSetupPolicy.signInBanner(capabilities));
         setContentView(loginView);
     }
 
     private void promptForPin(final PinCallback callback) {
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(BrandTokens.CARD);
         int pad = dp(20);
         column.setPadding(pad, pad, pad, pad);
         TextView label = new TextView(this);
         label.setText("Choose a " + OfflineAuthManager.PIN_LENGTH
                 + "-digit offline PIN. You will use it to open offline records "
                 + "on this phone.");
+        label.setTextColor(BrandTokens.INK);
+        label.setTextSize(15);
         column.addView(label);
         final EditText pinField = pinEditText("Offline PIN");
         final EditText confirmField = pinEditText("Repeat offline PIN");
@@ -234,6 +234,8 @@ public final class OfflineSetupActivity extends Activity {
         field.setContentDescription(hint);
         field.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        field.setTextColor(BrandTokens.INK);
+        field.setHintTextColor(BrandTokens.MUTED);
         field.setMinHeight(dp(48));
         return field;
     }
@@ -403,18 +405,22 @@ public final class OfflineSetupActivity extends Activity {
 
     private void showStatusScreen() {
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(BrandTokens.NAVY);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
+        column.setBackgroundColor(BrandTokens.NAVY);
         int pad = dp(24);
         column.setPadding(pad, pad, pad, pad);
 
         titleView = new TextView(this);
         titleView.setTextSize(22);
+        titleView.setTextColor(BrandTokens.ON_NAVY);
         titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         column.addView(titleView);
 
         statusView = new TextView(this);
         statusView.setTextSize(15);
+        statusView.setTextColor(BrandTokens.BRASS_SOFT);
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -423,6 +429,8 @@ public final class OfflineSetupActivity extends Activity {
         column.addView(statusView);
 
         progressView = new ProgressBar(this);
+        progressView.setIndeterminateTintList(
+                android.content.res.ColorStateList.valueOf(BrandTokens.BRASS_SOFT));
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -432,6 +440,9 @@ public final class OfflineSetupActivity extends Activity {
 
         primaryButton = new Button(this);
         primaryButton.setMinHeight(dp(48));
+        primaryButton.setBackgroundColor(BrandTokens.CARD);
+        primaryButton.setTextColor(BrandTokens.INK);
+        primaryButton.setAllCaps(false);
         LinearLayout.LayoutParams primaryParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -441,6 +452,9 @@ public final class OfflineSetupActivity extends Activity {
 
         secondaryButton = new Button(this);
         secondaryButton.setMinHeight(dp(48));
+        secondaryButton.setBackgroundColor(BrandTokens.NAVY_LIGHT);
+        secondaryButton.setTextColor(BrandTokens.ON_NAVY);
+        secondaryButton.setAllCaps(false);
         LinearLayout.LayoutParams secondaryParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -450,6 +464,7 @@ public final class OfflineSetupActivity extends Activity {
 
         TextView licenceView = new TextView(this);
         licenceView.setTextSize(11);
+        licenceView.setTextColor(BrandTokens.BRASS_SOFT);
         licenceView.setText(DatabaseKeyManager.LICENCE_NOTICE);
         LinearLayout.LayoutParams licenceParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,

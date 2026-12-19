@@ -114,16 +114,13 @@ public final class FirstSyncCoordinator {
                     || !OfflineSetupPolicy.anyEnrolmentOpen(capabilities.enrolment)) {
                 // Fail before collecting a device token server-side.
                 return fail(result, "SYNC_DISABLED",
-                        "Offline sync not enabled by school admin yet. The school "
-                                + "admin must enable offline enrolment on the "
-                                + "server, then open Offline setup again while online.");
+                        OfflineSetupPolicy.failureMessageForCode(
+                                "SYNC_DISABLED", null, 0));
             }
             if (!capabilities.featureBootstrap || !capabilities.featurePull) {
                 return fail(result, "SYNC_DISABLED",
-                        "Offline sync not enabled by school admin yet. The school "
-                                + "system is not offering offline downloads yet; "
-                                + "open Offline setup again once the school admin "
-                                + "enables them.");
+                        OfflineSetupPolicy.failureMessageForCode(
+                                "SYNC_DISABLED", null, 0));
             }
             transition(ProvisioningState.Stage.LOGIN, null, null, "Signing in…");
             NativeSyncClient.LoginResult login = client.login(email, password,
@@ -145,10 +142,8 @@ public final class FirstSyncCoordinator {
                     // Best effort; the token is never stored on this device.
                 }
                 return fail(result, "ENROLMENT_CLOSED_FOR_ROLE",
-                        "Offline sync not enabled by school admin yet for your "
-                                + "role. Ask the school admin to enable offline "
-                                + "enrolment for your role, then open Offline "
-                                + "setup again while online.");
+                        OfflineSetupPolicy.failureMessageForCode(
+                                "ENROLMENT_CLOSED_FOR_ROLE", null, 0));
             }
             result.accountId = accountId;
             result.role = role;
@@ -157,10 +152,13 @@ public final class FirstSyncCoordinator {
                     login.deviceToken, grantValidUntil(login));
         } catch (NativeSyncClient.ApiException e) {
             result.requestId = e.requestId;
-            return fail(result, e.code, e.getMessage());
+            // Distinct honest message per code (test-accounts-only,
+            // invalid credentials, rate limit, ...); never surface a
+            // generic server string that masks the real reason.
+            return fail(result, e.code, OfflineSetupPolicy.failureMessageFor(e));
         } catch (IOException e) {
             return fail(result, "NETWORK",
-                    "No connection to the school system. Setup can resume when online.");
+                    OfflineSetupPolicy.failureMessageForCode("NETWORK", null, 0));
         } catch (Exception e) {
             return fail(result, "KEY_UNAVAILABLE",
                     "This device could not secure offline access. Nothing was erased.");
@@ -205,7 +203,12 @@ public final class FirstSyncCoordinator {
             });
             SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
             if (outcome.errorCode != null) {
-                return fail(result, outcome.errorCode, outcome.errorMessage);
+                String message = OfflineSetupPolicy.hasDistinctFailureMessage(
+                        outcome.errorCode)
+                        ? OfflineSetupPolicy.failureMessageForCode(
+                                outcome.errorCode, outcome.errorMessage, 0)
+                        : outcome.errorMessage;
+                return fail(result, outcome.errorCode, message);
             }
             transition(ProvisioningState.Stage.VERIFY, accountId, role,
                     "Checking offline records…");

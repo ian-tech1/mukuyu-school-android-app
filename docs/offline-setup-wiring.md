@@ -54,3 +54,35 @@ capabilities handshake reported enrolment closed.
    until then the app honestly refuses real-account enrolment.
 3. Acceptance: airplane-mode test on the Redmi 14C after enrolment.
    No purely-offline claim until that passes.
+
+## Test-accounts-only, contrast, bottom bar, portal-unreachable (2026-12-19)
+
+- **Test accounts only:** capabilities now parse
+  `enrolmentTestAccountsOnly`. When true, the sign-in screen warns
+  before any credential is typed that only designated test accounts
+  can enrol and that a real account needs the admin to untick
+  "Test accounts only" in portal Settings → Offline sync.
+  `OfflineSetupPolicy.failureMessageForCode` gives a distinct honest
+  message per failure code (`INVALID_CREDENTIALS` with portal
+  password/caps/autocorrect hints, `ENROLMENT_TEST_ACCOUNTS_ONLY`,
+  `ENROLMENT_CLOSED_FOR_ROLE`, `RATE_LIMITED` with the wait,
+  `PASSWORD_CHANGE_REQUIRED`, `SYNC_DISABLED`, `UPGRADE_REQUIRED`,
+  `NETWORK`); a generic server string no longer masks the reason.
+- **Contrast:** the setup status screen, PIN dialog and
+  `ShellLoginView` fields set explicit navy/card backgrounds and
+  white/ink text. Previously the light-theme default dark text sat
+  on the navy window background (dark-on-dark).
+- **Bottom bar:** all 7 actions share the width equally
+  (0dp + weight 1, 9sp); the old fixed 82dp buttons in a horizontal
+  scroller clipped Offline/Downloads on ~360dp screens.
+- **Portal unreachable while "Online":** `showOfflineError` hid the
+  native panel and re-showed the WebView, so the PWA service
+  worker's offline page stayed on screen under an Online header.
+  Now (`PortalFallbackPolicy`): a main-frame failure retries once
+  while the network is validated, then opens native offline when
+  enrolled READY (or the legacy workspace), otherwise shows the
+  honest native panel with Try again + Offline setup/Open offline
+  app. The message names the VPN possibility. SSL failures never
+  auto-retry. A service-worker offline page served with HTTP 200
+  still cannot be detected natively; the retry/panel covers
+  main-frame errors.

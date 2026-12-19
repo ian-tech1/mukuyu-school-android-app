@@ -57,6 +57,42 @@ public final class NativeSyncClientContractTest {
     }
 
     @Test
+    public void capabilitiesParseEnrolmentTestAccountsOnly() throws Exception {
+        FakeTransport transport = new FakeTransport();
+        transport.next = json(200, "{\"protocol\":{\"current\":1,\"minSupported\":1},"
+                + "\"registryVersion\":1,\"minAppVersionCode\":0,"
+                + "\"enrolment\":{\"teacher\":true,\"admin\":true},"
+                + "\"enrolmentTestAccountsOnly\":true,"
+                + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
+                + "\"pull\":true,\"push\":true},"
+                + "\"requestId\":\"req_t\",\"serverTime\":\"2026-12-19T00:00:00.000Z\"}");
+        NativeSyncClient.Capabilities capabilities =
+                new NativeSyncClient(transport).capabilities();
+        assertTrue(capabilities.enrolmentTestAccountsOnly);
+        assertTrue(capabilities.enrolmentOpenFor("teacher"));
+    }
+
+    @Test
+    public void capabilitiesTestAccountsOnlyDefaultsFalseAndToleratesNesting()
+            throws Exception {
+        FakeTransport transport = new FakeTransport();
+        // Older server: field absent.
+        transport.next = json(200, "{\"enrolment\":{\"teacher\":true},"
+                + "\"features\":{\"nativeAuth\":true}}");
+        assertFalse(new NativeSyncClient(transport).capabilities()
+                .enrolmentTestAccountsOnly);
+        // Nested inside the enrolment map: parsed as the flag, never
+        // as a role.
+        transport.next = json(200, "{\"enrolment\":{\"teacher\":true,"
+                + "\"enrolmentTestAccountsOnly\":true},"
+                + "\"features\":{\"nativeAuth\":true}}");
+        NativeSyncClient.Capabilities nested =
+                new NativeSyncClient(transport).capabilities();
+        assertTrue(nested.enrolmentTestAccountsOnly);
+        assertFalse(nested.enrolment.containsKey("enrolmentTestAccountsOnly"));
+    }
+
+    @Test
     public void bootstrapAndPullParseContractShapes() throws Exception {
         FakeTransport transport = new FakeTransport();
         NativeSyncClient client = new NativeSyncClient(transport);

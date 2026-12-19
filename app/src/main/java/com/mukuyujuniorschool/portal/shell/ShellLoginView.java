@@ -26,6 +26,7 @@ public final class ShellLoginView extends FrameLayout {
 
     private final EditText emailField;
     private final EditText passwordField;
+    private final TextView noticeLine;
     private final TextView errorLine;
 
     public ShellLoginView(Context context, final Listener listener) {
@@ -72,11 +73,29 @@ public final class ShellLoginView extends FrameLayout {
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(heading);
 
+        // Informational banner (e.g. test-accounts-only warning). Kept
+        // separate from the error line so a warning is never styled or
+        // read as a credential error. Explicit ink/info colours on the
+        // card: theme defaults rendered dark-on-dark on some devices.
+        noticeLine = new TextView(context);
+        noticeLine.setTextColor(BrandTokens.INFO);
+        noticeLine.setTextSize(13);
+        noticeLine.setVisibility(GONE);
+        LinearLayout.LayoutParams noticeParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        noticeParams.topMargin = dp(8);
+        noticeParams.bottomMargin = dp(4);
+        noticeLine.setLayoutParams(noticeParams);
+        card.addView(noticeLine);
+
         emailField = new EditText(context);
         emailField.setHint("Email");
         emailField.setContentDescription("Email address");
         emailField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        emailField.setTextColor(BrandTokens.INK);
+        emailField.setHintTextColor(BrandTokens.MUTED);
         emailField.setMinHeight(dp(48));
         card.addView(emailField);
 
@@ -85,6 +104,8 @@ public final class ShellLoginView extends FrameLayout {
         passwordField.setContentDescription("Password");
         passwordField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        passwordField.setTextColor(BrandTokens.INK);
+        passwordField.setHintTextColor(BrandTokens.MUTED);
         passwordField.setMinHeight(dp(48));
         card.addView(passwordField);
 
@@ -96,6 +117,9 @@ public final class ShellLoginView extends FrameLayout {
 
         Button signIn = new Button(context);
         signIn.setText("Sign in");
+        signIn.setBackgroundColor(BrandTokens.NAVY);
+        signIn.setTextColor(BrandTokens.ON_NAVY);
+        signIn.setAllCaps(false);
         signIn.setMinHeight(dp(48));
         signIn.setContentDescription("Sign in to Mukuyu Junior School");
         signIn.setOnClickListener(view -> {
@@ -109,6 +133,16 @@ public final class ShellLoginView extends FrameLayout {
         scroll.addView(column);
         addView(scroll, new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+    }
+
+    /** Show an informational banner above the fields (not an error). */
+    public void showNotice(String message) {
+        noticeLine.setText(message);
+        noticeLine.setVisibility(
+                message == null || message.isEmpty() ? GONE : VISIBLE);
+        if (message != null && !message.isEmpty()) {
+            noticeLine.setContentDescription(message);
+        }
     }
 
     public void showError(String message) {
