@@ -25,6 +25,12 @@ public final class ShellRoutes {
     public static final String ATTENDANCE = "attendance";
     /** Portal-style full menu (More) page. */
     public static final String MORE = "more";
+    /** Registry v2 native screens reached from School Services. */
+    public static final String HOMEWORK = "homework";
+    public static final String EVENTS = "events";
+    public static final String TEXTBOOKS = "textbooks";
+    public static final String MEETINGS = "meetings";
+    public static final String DOCUMENTS = "documents";
 
     public static final String LEARNERS_MODULE_CLASS =
             "com.mukuyujuniorschool.portal.learners.LearnersModule";
@@ -36,7 +42,9 @@ public final class ShellRoutes {
     public static boolean isInternalRoute(String routeKey) {
         return SYNC_CENTRE.equals(routeKey) || CONFLICTS.equals(routeKey)
                 || FIRST_SYNC.equals(routeKey) || ATTENDANCE.equals(routeKey)
-                || MORE.equals(routeKey);
+                || MORE.equals(routeKey) || HOMEWORK.equals(routeKey)
+                || EVENTS.equals(routeKey) || TEXTBOOKS.equals(routeKey)
+                || MEETINGS.equals(routeKey) || DOCUMENTS.equals(routeKey);
     }
 
     public static String titleFor(String routeKey) {
@@ -45,6 +53,11 @@ public final class ShellRoutes {
         if (FIRST_SYNC.equals(routeKey)) return "Offline setup";
         if (ATTENDANCE.equals(routeKey)) return "Attendance";
         if (MORE.equals(routeKey)) return "More";
+        if (HOMEWORK.equals(routeKey)) return "Homework";
+        if (EVENTS.equals(routeKey)) return "School events";
+        if (TEXTBOOKS.equals(routeKey)) return "Textbooks";
+        if (MEETINGS.equals(routeKey)) return "Meeting requests";
+        if (DOCUMENTS.equals(routeKey)) return "Documents";
         ShellTabs.Tab tab = ShellTabs.byRouteKey(routeKey);
         return tab == null ? "Mukuyu Junior School" : tab.title;
     }

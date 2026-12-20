@@ -5,7 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Client mirror of the server sync registry v1 (mukuyujs
+ * Client mirror of the server sync registry v2 (31 entities) (mukuyujs
  * src/lib/school/sync-registry.ts, tranche 2 S2): entity names, key
  * fields and field allow-lists used for inbound validation and row-hash
  * verification, plus the A2 structured table / primary-key columns each
@@ -25,7 +25,7 @@ import java.util.Map;
  */
 public final class SyncEntityRegistry {
     public static final int PROTOCOL_VERSION = 1;
-    public static final int REGISTRY_VERSION = 1;
+    public static final int REGISTRY_VERSION = 2;
 
     public static final class EntityDef {
         public final String entity;
@@ -71,10 +71,14 @@ public final class SyncEntityRegistry {
     public static boolean isSensitiveFieldName(String field) {
         if (field == null) return true;
         String lower = field.toLowerCase(java.util.Locale.US);
+        // contentHash (document integrity digest) and serverHash
+        // (row version hash) are not credentials.
+        if (lower.equals("contenthash") || lower.equals("serverhash")) {
+            return false;
+        }
         return lower.contains("password") || lower.contains("token")
                 || lower.contains("secret") || lower.contains("publiccode")
-                || lower.contains("public_code") || lower.contains("hash")
-                && !lower.equals("serverhash");
+                || lower.contains("public_code") || lower.contains("hash");
     }
 
     /** Entity key: parts joined by | with % escaping, as on the server. */
@@ -185,6 +189,61 @@ public final class SyncEntityRegistry {
                 new String[]{"id", "learnerId", "name", "relationship", "phone",
                         "email", "preferredChannel", "notes"},
                 new String[]{"id"}, 21);
+
+        // --- Registry v2 (31 entities total). Declared only now that
+        // every v2 entity has a Room table + RowApplier mapping; the
+        // server withholds v2 rows from v1-declaring clients. ---
+        add(map, "timetable_periods", "timetable_periods", new String[]{"id"},
+                new String[]{"id", "yearId", "termId", "label", "startTime",
+                        "endTime", "sort", "isBreak"},
+                new String[]{"id"}, 14);
+        add(map, "timetable_entries", "timetable_entries", new String[]{"id"},
+                new String[]{"id", "yearId", "termId", "dayOfWeek", "periodId",
+                        "gradeId", "streamId", "subjectId", "teacherUserId",
+                        "room", "notes", "blockLength", "locked"},
+                new String[]{"id"}, 15);
+        add(map, "school_events", "school_events", new String[]{"id"},
+                new String[]{"id", "title", "eventDate", "audience", "venue",
+                        "details"},
+                new String[]{"id"}, 17);
+        add(map, "homework_tasks", "homework_tasks", new String[]{"id"},
+                new String[]{"id", "title", "instructions", "subjectId",
+                        "gradeId", "streamId", "yearId", "termId", "dueDate",
+                        "assignedBy"},
+                new String[]{"id"}, 32);
+        add(map, "homework_progress", "homework_progress",
+                new String[]{"taskId", "learnerId"},
+                new String[]{"taskId", "learnerId", "status"},
+                new String[]{"task_id", "learner_id"}, 33);
+        add(map, "textbook_assignments", "textbook_assignments",
+                new String[]{"id"},
+                new String[]{"id", "learnerId", "title", "author", "subjectId",
+                        "dueDate", "notes", "assignedBy", "assignmentGroupId"},
+                new String[]{"id"}, 34);
+        add(map, "notifications", "notifications", new String[]{"id"},
+                new String[]{"id", "fromUser", "toRole", "toUser", "title",
+                        "body", "kind", "scopeLabel", "createdAt"},
+                new String[]{"id"}, 35);
+        add(map, "notification_recipients", "notification_recipients",
+                new String[]{"notificationId", "userId"},
+                new String[]{"notificationId", "userId", "readAt"},
+                new String[]{"notification_id", "user_id"}, 36);
+        add(map, "parent_meeting_requests", "parent_meeting_requests",
+                new String[]{"id"},
+                new String[]{"id", "learnerId", "parentUserId", "topic",
+                        "preferredMethod", "preferredDate", "status",
+                        "staffResponse", "createdAt"},
+                new String[]{"id"}, 37);
+        add(map, "qr_parent_feedback", "qr_parent_feedback", new String[]{"id"},
+                new String[]{"id", "learnerId", "parentName", "teacherUserId",
+                        "teacherUserIds", "recipientScope", "message",
+                        "status", "staffReply", "createdAt"},
+                new String[]{"id"}, 38);
+        add(map, "documents", "documents", new String[]{"id"},
+                new String[]{"id", "title", "filename", "kind", "mimeType",
+                        "sizeBytes", "contentHash", "visibility", "learnerId",
+                        "uploadedBy", "createdAt"},
+                new String[]{"id"}, 39);
         return map;
     }
 

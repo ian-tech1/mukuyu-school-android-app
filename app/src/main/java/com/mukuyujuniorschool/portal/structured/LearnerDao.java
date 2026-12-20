@@ -50,4 +50,6 @@ public interface LearnerDao {
     List<ParentLinkEntity> parentLinks(String accountId);
     @Query("SELECT COUNT(*) FROM learners WHERE account_id = :accountId AND is_tombstone = 0")
     int learnerCount(String accountId);
+    @Query("SELECT * FROM learners WHERE account_id = :accountId AND is_tombstone = 0 ORDER BY full_name")
+    List<LearnerEntity> learners(String accountId);
 }

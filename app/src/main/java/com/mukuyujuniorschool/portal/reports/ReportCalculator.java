@@ -64,6 +64,8 @@ public final class ReportCalculator {
     public static final class Subject {
         public final String id;
         public final String name;
+        public String shortName;
+        public String initials;
         public Subject(String id, String name) { this.id = id; this.name = name; }
     }
 
@@ -154,6 +156,20 @@ public final class ReportCalculator {
         public int genderExamOutOf;
         public String classTeacherNote;
         public String headTeacherNote;
+        /** Days present / expected (attendance prints as a fraction,
+         *  never a percentage) and conduct, from term notes. */
+        public Integer daysPresent;
+        public Integer daysExpected;
+        public String conduct;
+    }
+
+    private static Integer parseIntOrNull(String value) {
+        if (value == null || value.isEmpty()) return null;
+        try {
+            return Integer.valueOf(value.trim());
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     public static final class ClassReport {
@@ -383,6 +399,11 @@ public final class ReportCalculator {
             if (notes != null) {
                 learnerReport.classTeacherNote = notes.length > 0 ? notes[0] : null;
                 learnerReport.headTeacherNote = notes.length > 1 ? notes[1] : null;
+                learnerReport.daysPresent = notes.length > 2
+                        ? parseIntOrNull(notes[2]) : null;
+                learnerReport.daysExpected = notes.length > 3
+                        ? parseIntOrNull(notes[3]) : null;
+                learnerReport.conduct = notes.length > 4 ? notes[4] : null;
             }
             report.learners.add(learnerReport);
         }

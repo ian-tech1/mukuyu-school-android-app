@@ -168,7 +168,7 @@ public final class FirstSyncView extends LinearLayout {
     private static String labelFor(String key) {
         if ("bootstrap".equals(key)) return "Records downloaded";
         if ("pull".equals(key)) return "Updates applied";
-        return key;
+        return key.replace('_', ' ');
     }
 
     private int dp(int value) {

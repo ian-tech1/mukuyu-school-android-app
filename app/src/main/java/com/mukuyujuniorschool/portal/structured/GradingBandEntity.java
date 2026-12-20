@@ -20,4 +20,8 @@ public final class GradingBandEntity extends SyncMeta {
     @Nullable @ColumnInfo(name = "max_score") public Double maxScore;
     @Nullable @ColumnInfo(name = "descriptor") public String descriptor;
     @ColumnInfo(name = "sort_order") public int sortOrder;
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "points") public Integer points;
+    @Nullable @ColumnInfo(name = "head_remark") public String headRemark;
+    @Nullable @ColumnInfo(name = "class_remark") public String classRemark;
 }

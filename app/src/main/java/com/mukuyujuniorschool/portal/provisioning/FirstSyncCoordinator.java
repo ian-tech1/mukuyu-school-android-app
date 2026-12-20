@@ -60,6 +60,9 @@ public final class FirstSyncCoordinator {
         public String failureCode;
         public String failureMessage;
         public String requestId;
+        /** True when enroll-session is unavailable server-side and a
+         * one-time password confirmation is the honest fallback. */
+        public boolean sessionEnrolmentUnavailable;
     }
 
     private final MukuyuNativeDatabase db;
@@ -101,6 +104,36 @@ public final class FirstSyncCoordinator {
      */
     public Result provision(String email, String password, String installationId,
                             String deviceName) {
+        return provisionInternal(installationId, deviceName, null,
+                () -> client.login(email, password, installationId, deviceName,
+                        BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT));
+    }
+
+    /**
+     * PIN-only first enrolment from the authenticated WebView portal
+     * session cookie (no second password). When the server has no
+     * enroll-session endpoint yet, the result carries
+     * {@code sessionEnrolmentUnavailable} and nothing is stored, so
+     * the caller can fall back to one password confirmation honestly.
+     * An already-READY / enrolled device is never touched here:
+     * callers route those to resume/PIN unlock first, and a session
+     * for a different account than {@code expectedAccountId} is
+     * refused without overwriting the enrolled account.
+     */
+    public Result provisionFromSession(String cookieHeader, String installationId,
+                                       String deviceName, String expectedAccountId) {
+        return provisionInternal(installationId, deviceName, expectedAccountId,
+                () -> client.enrollSession(cookieHeader, installationId,
+                        deviceName, BuildConfig.VERSION_CODE,
+                        Build.VERSION.SDK_INT));
+    }
+
+    private interface LoginCall {
+        NativeSyncClient.LoginResult run() throws Exception;
+    }
+
+    private Result provisionInternal(String installationId, String deviceName,
+                                     String expectedAccountId, LoginCall loginCall) {
         Result result = new Result();
         if (!provisioningFlags.firstSyncEnabled() || !syncFlags.engineEnabled()) {
             result.failureCode = "DISABLED";
@@ -124,9 +157,7 @@ public final class FirstSyncCoordinator {
                                 "SYNC_DISABLED", null, 0));
             }
             transition(ProvisioningState.Stage.LOGIN, null, null, "Signing in…");
-            NativeSyncClient.LoginResult login = client.login(email, password,
-                    installationId, deviceName, BuildConfig.VERSION_CODE,
-                    Build.VERSION.SDK_INT);
+            NativeSyncClient.LoginResult login = loginCall.run();
             String accountId = login.actor == null ? null
                     : optString(login.actor, "id");
             String role = login.actor == null ? null
@@ -134,6 +165,17 @@ public final class FirstSyncCoordinator {
             if (accountId == null || login.deviceToken == null) {
                 return fail(result, "INTERNAL",
                         "Sign-in did not return an account. Please try again.");
+            }
+            if (expectedAccountId != null
+                    && !expectedAccountId.equals(accountId)) {
+                try {
+                    client.logout(login.deviceToken);
+                } catch (Exception ignored) {
+                    // Best effort; token never stored.
+                }
+                return fail(result, "ACCOUNT_MISMATCH",
+                        "The signed-in account changed. Offline records on "
+                                + "this phone were kept as they were.");
             }
             if (!capabilities.enrolmentOpenFor(role)) {
                 // Do not keep a live device token for a closed enrolment.
@@ -153,6 +195,8 @@ public final class FirstSyncCoordinator {
                     login.deviceToken, grantValidUntil(login));
         } catch (NativeSyncClient.ApiException e) {
             result.requestId = e.requestId;
+            result.sessionEnrolmentUnavailable =
+                    NativeSyncClient.isEnrollSessionUnavailable(e);
             // Distinct honest message per code (test-accounts-only,
             // invalid credentials, rate limit, ...); never surface a
             // generic server string that masks the real reason.

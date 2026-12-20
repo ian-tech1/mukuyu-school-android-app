@@ -6,4 +6,8 @@
     <cache-path name="report_cache" path="reports/" />
     <!-- Camera captures for portal file-upload inputs. -->
     <cache-path name="capture_cache" path="captures/" />
+    <!-- Cached synced documents + queued uploads (DocumentStore):
+         app-private files, shared only via FileProvider grants. -->
+    <files-path name="documents" path="documents/" />
+    <files-path name="document_uploads" path="document-uploads/" />
 </paths>

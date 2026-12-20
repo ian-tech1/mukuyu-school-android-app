@@ -22,4 +22,17 @@ public final class MarkControlEntity extends SyncMeta {
     @ColumnInfo(name = "edit_open") public boolean editOpen;
     @Nullable @ColumnInfo(name = "deadline_at") public String deadlineAt;
     @ColumnInfo(name = "approved") public boolean approved;
+    // Schema v3: detailed permission flags the registry already
+    // sent but v2 dropped.
+    @androidx.annotation.Nullable @ColumnInfo(name = "reason") public String reason;
+    @androidx.annotation.Nullable @ColumnInfo(name = "admins_can_enter") public Boolean adminsCanEnter;
+    @androidx.annotation.Nullable @ColumnInfo(name = "subject_teachers_can_enter") public Boolean subjectTeachersCanEnter;
+    @androidx.annotation.Nullable @ColumnInfo(name = "class_teachers_can_enter") public Boolean classTeachersCanEnter;
+    @androidx.annotation.Nullable @ColumnInfo(name = "class_teachers_all_subjects") public Boolean classTeachersAllSubjects;
+    @androidx.annotation.Nullable @ColumnInfo(name = "admins_can_view_marks") public Boolean adminsCanViewMarks;
+    @androidx.annotation.Nullable @ColumnInfo(name = "subject_teachers_can_view_marks") public Boolean subjectTeachersCanViewMarks;
+    @androidx.annotation.Nullable @ColumnInfo(name = "class_teachers_can_view_marks") public Boolean classTeachersCanViewMarks;
+    @androidx.annotation.Nullable @ColumnInfo(name = "admins_can_edit_locked") public Boolean adminsCanEditLocked;
+    @androidx.annotation.Nullable @ColumnInfo(name = "subject_teachers_can_edit_locked") public Boolean subjectTeachersCanEditLocked;
+    @androidx.annotation.Nullable @ColumnInfo(name = "class_teachers_can_edit_locked") public Boolean classTeachersCanEditLocked;
 }

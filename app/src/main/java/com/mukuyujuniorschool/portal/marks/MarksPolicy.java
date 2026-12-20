@@ -10,9 +10,17 @@ package com.mukuyujuniorschool.portal.marks;
  * marks; edit-closed blocks changing an existing mark; teachers must be
  * assigned to the class/subject (an assignment with no subject covers
  * the whole class); admin/super_admin bypass assignment but not locks
- * or deadlines. Parent/student roles never enter marks. When no
- * mark-control row has synced yet, entry is blocked (fail closed)
- * rather than guessed open.
+ * or deadlines. Parent/student roles never enter marks.
+ *
+ * <p>Missing mark-control row = online default, NOT a lock: the
+ * portal's {@code markControlFor} returns entryAllowed/editAllowed
+ * true with no deadline when no settings row exists for the
+ * year/term/exam (most exams have no row until an admin locks one).
+ * The previous fail-closed behaviour blocked authorised offline
+ * saves on READY devices whose exam simply had no settings row
+ * (device report 2026-12-20). Role/assignment are still checked,
+ * known locks/deadlines are still enforced, and the server
+ * re-checks everything on push.
  */
 public final class MarksPolicy {
     public static final class Decision {
@@ -35,9 +43,12 @@ public final class MarksPolicy {
             return new Decision(false, "Your role cannot enter marks.");
         }
         if (!controlKnown) {
-            return new Decision(false,
-                    "Mark entry settings for this exam have not synced to this "
-                            + "device yet. Connect once, then try again.");
+            // Online default for an exam with no settings row:
+            // entry and edit open, no deadline. Caller-passed
+            // entryOpen/editOpen/deadline are meaningless here.
+            entryOpen = true;
+            editOpen = true;
+            deadlineMs = null;
         }
         if (deadlineMs != null && nowMs > deadlineMs) {
             return new Decision(false,

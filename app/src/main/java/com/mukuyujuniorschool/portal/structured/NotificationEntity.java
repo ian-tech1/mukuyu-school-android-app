@@ -21,4 +21,11 @@ public final class NotificationEntity extends SyncMeta {
     @Nullable @ColumnInfo(name = "learner_id") public String learnerId;
     @Nullable @ColumnInfo(name = "published_at") public String publishedAt;
     @ColumnInfo(name = "is_read") public boolean isRead;
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "from_user") public String fromUser;
+    @Nullable @ColumnInfo(name = "to_role") public String toRole;
+    @Nullable @ColumnInfo(name = "to_user") public String toUser;
+    @Nullable @ColumnInfo(name = "kind") public String kind;
+    @Nullable @ColumnInfo(name = "scope_label") public String scopeLabel;
+    @Nullable @ColumnInfo(name = "created_at") public String createdAt;
 }

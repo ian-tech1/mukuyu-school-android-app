@@ -114,6 +114,28 @@ public final class MarksRepositoryInstrumentedTest {
     }
 
     @Test
+    public void missingMarkControlRowUsesOnlineDefaultAndSavesOnce() {
+        // Device fixture 2026-12-20: READY device, exam with no
+        // mark-entry settings row (online default is open). Save
+        // must succeed offline and queue exactly one operation;
+        // re-saving the same sheet queues no duplicate.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM mark_controls WHERE account_id = ?",
+                new Object[]{ACCOUNT});
+        MarksRepository.SaveResult result = repository.saveSheet(selection,
+                Arrays.asList(new MarksRepository.Entry("l1", "74")),
+                System.currentTimeMillis());
+        assertEquals(1, result.saved);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        MarksRepository.SaveResult again = repository.saveSheet(selection,
+                Arrays.asList(new MarksRepository.Entry("l1", "74")),
+                System.currentTimeMillis());
+        assertEquals(0, again.saved);
+        assertEquals(1, again.unchanged);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+    }
+
+    @Test
     public void savedMarkAndOutboxSurviveDatabaseReopen() {
         // Process-death/restart persistence: file-backed database,
         // save offline, close, reopen — mark and its pending outbox

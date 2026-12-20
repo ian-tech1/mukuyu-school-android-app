@@ -51,12 +51,15 @@ import java.util.Map;
  *
  * <p>Deliberate gaps, stated to the user rather than faked:
  * <ul>
- *   <li>Class positions / period averages are omitted: nothing in the
- *       shell context proves stream/grade cohort completeness for this
- *       account's sync scope (the bootstrap manifest counts are
- *       account-wide, not per-stream), so this adapter never asserts
- *       {@code streamCohortComplete}/{@code gradeCohortComplete}. The
- *       generated card discloses the omission.</li>
+ *   <li>Class positions / period averages are shown only when
+ *       CohortCompleteness proves the cohort from the completed
+ *       bootstrap manifest plus account scope (admin/super-admin:
+ *       grade+stream; class teacher: stream). Parent/student
+ *       devices omit and disclose them.</li>
+ *   <li>QR/report links are omitted: the report link code
+ *       (publicCode) never syncs, so no honest QR can be drawn
+ *       offline yet. KJSEA pathway estimates are computed from
+ *       synced marks; recorded pathway results do not sync.</li>
  *   <li>"Save as..." (SAF) cannot complete here: ShellModuleContext
  *       gives no activity-result channel and NativeShellActivity does
  *       not forward onActivityResult to modules, so launching the
@@ -64,8 +67,8 @@ import java.util.Map;
  *       explains this and points at Save to Downloads. Closing the gap
  *       needs a shell change (forward the result, then
  *       ReportFileActions.copyToUri off the main thread).</li>
- *   <li>No school logo bitmap is supplied (none is in the structured
- *       replica); the writer renders branding text only.</li>
+ *   <li>The bundled school logo is drawn (no synced logo field
+ *       exists in the registry).</li>
  * </ul>
  *
  * <p>The learner picker is filled from LearnerRepository.search
@@ -125,6 +128,8 @@ public final class ReportsModule implements ShellTabModule {
         private final Map<String, String> streamLabels =
                 new HashMap<String, String>();
         private ReportRepository repository;
+        private MukuyuNativeDatabase database;
+        private boolean positionsShown;
         private LearnerRepository learnerSearch;
         private boolean busy;
         private File generatedFile;
@@ -291,14 +296,45 @@ public final class ReportsModule implements ShellTabModule {
         }
 
         /**
-         * Cohort completeness is never asserted (see class doc), so
-         * positions are omitted and disclosed on the card rather than
-         * estimated from a possibly partial replica.
+         * Cohort completeness is asserted only when the completed
+         * bootstrap manifest plus the account's scope prove the
+         * whole cohort is on this device (CohortCompleteness);
+         * otherwise positions are omitted and disclosed.
          */
+        private CohortCompleteness.Result evaluateCohort() {
+            try {
+                com.mukuyujuniorschool.portal.sync.SyncManifestStore.Manifest
+                        manifest = new com.mukuyujuniorschool.portal.sync
+                        .SyncManifestStore(shell.context)
+                        .load(shell.accountId);
+                if (manifest == null || database == null) {
+                    return new CohortCompleteness.Result();
+                }
+                boolean classTeacher = false;
+                for (com.mukuyujuniorschool.portal.structured.AssignmentEntity
+                        assignment : database.accountDao()
+                        .assignmentsForStaff(shell.accountId, shell.accountId)) {
+                    if ("class_teacher".equals(assignment.kind)
+                            || "class".equals(assignment.kind)) {
+                        classTeacher = true;
+                    }
+                }
+                return CohortCompleteness.evaluate(shell.role,
+                        manifest.pagesComplete, manifest.countsSatisfied(),
+                        manifest.counts.get("learners"),
+                        database.learnerDao().learnerCount(shell.accountId),
+                        classTeacher);
+            } catch (Exception ignored) {
+                return new CohortCompleteness.Result();
+            }
+        }
+
         private ReportRepository.Options options() {
             ReportRepository.Options options = new ReportRepository.Options();
-            options.streamCohortComplete = false;
-            options.gradeCohortComplete = false;
+            CohortCompleteness.Result cohort = evaluateCohort();
+            options.streamCohortComplete = cohort.streamComplete;
+            options.gradeCohortComplete = cohort.gradeComplete;
+            positionsShown = cohort.streamComplete || cohort.gradeComplete;
             options.expectedStreamRosterCount = null;
             options.generatedAtLabel = new SimpleDateFormat(
                     "d MMM yyyy, HH:mm", Locale.UK).format(new Date());
@@ -344,9 +380,11 @@ public final class ReportsModule implements ShellTabModule {
                             .append(generated.pages == 1
                                     ? " page, " : " pages, ")
                             .append(generated.periodLabel).append(".");
-                    message.append(" Class positions are not shown: this "
-                            + "device cannot prove the whole class is "
-                            + "saved on it.");
+                    if (!positionsShown) {
+                        message.append(" Class positions are not shown: "
+                                + "this device cannot prove the whole "
+                                + "class is saved on it.");
+                    }
                     if (generated.hasPendingChanges) {
                         message.append(" Some marks on this card are still "
                                 + "waiting to sync, so figures may change "

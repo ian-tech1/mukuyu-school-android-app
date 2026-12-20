@@ -20,4 +20,8 @@ public final class LearnerTermNoteEntity extends SyncMeta {
     @NonNull @ColumnInfo(name = "term_id") public String termId = "";
     @Nullable @ColumnInfo(name = "class_teacher_note") public String classTeacherNote;
     @Nullable @ColumnInfo(name = "head_teacher_note") public String headTeacherNote;
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "days_present") public Integer daysPresent;
+    @Nullable @ColumnInfo(name = "days_expected") public Integer daysExpected;
+    @Nullable @ColumnInfo(name = "conduct") public String conduct;
 }

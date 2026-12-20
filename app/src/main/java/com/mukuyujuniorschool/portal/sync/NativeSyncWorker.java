@@ -64,6 +64,14 @@ public final class NativeSyncWorker extends Worker {
                     new HttpSyncTransport(flags.baseUrl(), BuildConfig.VERSION_CODE));
             SyncEngine engine = new SyncEngine(db, accountId, provider.schoolId(),
                     flags, client, new SyncManifestStore(context));
+            // Queued offline document uploads post before sync so
+            // their metadata returns in this run's pull.
+            try {
+                new com.mukuyujuniorschool.portal.documents.DocumentStore(
+                        context, db, accountId).processUploads(client, token);
+            } catch (Exception ignored) {
+                // Upload rows keep their own backoff state; sync proceeds.
+            }
             SyncEngine.SyncOutcome outcome = engine.syncNow(token);
             if (outcome.authRequired) provider.onTokenInvalid();
             if (outcome.transientFailure) return Result.retry();

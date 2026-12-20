@@ -69,4 +69,6 @@ public interface MarksDao {
     @Query("SELECT * FROM subject_remarks WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND learner_id = :learnerId AND year_id = :yearId AND term_id = :termId ORDER BY subject_id")
     List<SubjectRemarkEntity> remarks(String accountId, String learnerId, String yearId, String termId);
+    @Query("SELECT * FROM marks WHERE account_id = :accountId AND is_tombstone = 0")
+    List<MarkEntity> marks(String accountId);
 }

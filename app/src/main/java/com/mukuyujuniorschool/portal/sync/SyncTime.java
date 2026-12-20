@@ -20,6 +20,10 @@ public final class SyncTime {
         return format.format(new Date(epochMs));
     }
 
+    public static String isoAfterMinutes(long minutes) {
+        return format(System.currentTimeMillis() + minutes * 60000L);
+    }
+
     /** Parse ISO-8601 UTC (with or without millis); returns -1 on failure. */
     public static long parseIso(String text) {
         if (text == null) return -1L;

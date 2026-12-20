@@ -16,6 +16,17 @@ import com.mukuyujuniorschool.portal.structured.LearnerEntity;
 import com.mukuyujuniorschool.portal.structured.LearnerTermNoteEntity;
 import com.mukuyujuniorschool.portal.structured.MarkControlEntity;
 import com.mukuyujuniorschool.portal.structured.MarkEntity;
+import com.mukuyujuniorschool.portal.structured.DocumentEntity;
+import com.mukuyujuniorschool.portal.structured.HomeworkProgressEntity;
+import com.mukuyujuniorschool.portal.structured.HomeworkTaskEntity;
+import com.mukuyujuniorschool.portal.structured.NotificationEntity;
+import com.mukuyujuniorschool.portal.structured.NotificationRecipientEntity;
+import com.mukuyujuniorschool.portal.structured.ParentMeetingRequestEntity;
+import com.mukuyujuniorschool.portal.structured.QrParentFeedbackEntity;
+import com.mukuyujuniorschool.portal.structured.SchoolEventEntity;
+import com.mukuyujuniorschool.portal.structured.TextbookAssignmentEntity;
+import com.mukuyujuniorschool.portal.structured.TimetableEntryEntity;
+import com.mukuyujuniorschool.portal.structured.TimetablePeriodEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.PermissionSnapshotEntity;
 import com.mukuyujuniorschool.portal.structured.SchoolProfileEntity;
@@ -147,6 +158,8 @@ public final class RowApplier {
         if ("guardian_contacts".equals(entity)) {
             return applyGuardianDelete(key, keyParts[0], version, serverUpdatedAt);
         }
+        boolean recipientTombstone = "notification_recipients".equals(entity)
+                && keyParts.length >= 2 && accountId.equals(keyParts[1]);
         ExistingRow existing;
         try {
             existing = existingRow(def, keyParts);
@@ -178,6 +191,13 @@ public final class RowApplier {
         appendPkWhere(def, keyParts, sql, args);
         try {
             writable().execSQL(sql.toString(), args.toArray());
+            if (recipientTombstone) {
+                // Message deleted server-side: drop the inbox row even
+                // if this account also holds it as sender.
+                writable().execSQL("UPDATE notifications SET is_tombstone = 1,"
+                        + " last_synced_at = ? WHERE account_id = ? AND id = ?",
+                        new Object[]{SyncTime.nowIso(), accountId, keyParts[0]});
+            }
         } catch (RuntimeException failure) {
             throw asIntegrity(entity, key, failure);
         }
@@ -404,6 +424,7 @@ public final class RowApplier {
             StreamEntity row = new StreamEntity();
             row.id = req(d, "id"); row.gradeId = req(d, "gradeId"); row.name = req(d, "name");
             row.sortOrder = optIntOr(d, "sort", 0);
+            row.classTeacherLabel = opt(d, "classTeacherLabel");
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertStreams(single(row));
         } else if ("subjects".equals(entity)) {
@@ -434,6 +455,8 @@ public final class RowApplier {
             TermDateEntity row = new TermDateEntity();
             row.yearId = req(d, "yearId"); row.termId = req(d, "termId");
             row.endsOn = opt(d, "closingDate"); row.startsOn = opt(d, "openingDate");
+            row.reportTitle = opt(d, "reportTitle");
+            row.requirements = opt(d, "requirements");
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertTermDates(single(row));
         } else if ("grading_bands".equals(entity)) {
@@ -442,6 +465,9 @@ public final class RowApplier {
             row.id = gradingBandId(numberText(d, "minScore"));
             row.code = req(d, "code");
             row.descriptor = opt(d, "subjectRemark");
+            row.points = optInt(d, "points");
+            row.headRemark = opt(d, "headRemark");
+            row.classRemark = opt(d, "classRemark");
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertGradingBands(single(row));
         } else if ("learners".equals(entity)) {
@@ -451,6 +477,7 @@ public final class RowApplier {
             row.gender = opt(d, "gender");
             row.gradeId = req(d, "gradeId"); row.streamId = req(d, "streamId");
             row.status = optOr(d, "status", "");
+            row.roll = opt(d, "roll"); row.cohortYear = opt(d, "cohortYear");
             meta(row, version, hash, serverUpdatedAt);
             db.learnerDao().upsertLearner(row);
         } else if ("marks".equals(entity)) {
@@ -476,6 +503,9 @@ public final class RowApplier {
             row.learnerId = req(d, "learnerId"); row.yearId = req(d, "yearId");
             row.termId = req(d, "termId");
             row.classTeacherNote = opt(d, "comment");
+            row.daysPresent = optInt(d, "daysPresent");
+            row.daysExpected = optInt(d, "daysExpected");
+            row.conduct = opt(d, "conduct");
             meta(row, version, hash, serverUpdatedAt);
             db.marksDao().upsertNotes(single(row));
         } else if ("subject_remarks".equals(entity)) {
@@ -492,12 +522,37 @@ public final class RowApplier {
             row.entryOpen = d.optBoolean("entryAllowed", false);
             row.editOpen = d.optBoolean("editAllowed", false);
             row.deadlineAt = opt(d, "deadlineAt");
+            row.reason = opt(d, "reason");
+            row.adminsCanEnter = optBool(d, "adminsCanEnter");
+            row.subjectTeachersCanEnter = optBool(d, "subjectTeachersCanEnter");
+            row.classTeachersCanEnter = optBool(d, "classTeachersCanEnter");
+            row.classTeachersAllSubjects = optBool(d, "classTeachersAllSubjects");
+            row.adminsCanViewMarks = optBool(d, "adminsCanViewMarks");
+            row.subjectTeachersCanViewMarks = optBool(d, "subjectTeachersCanViewMarks");
+            row.classTeachersCanViewMarks = optBool(d, "classTeachersCanViewMarks");
+            row.adminsCanEditLocked = optBool(d, "adminsCanEditLocked");
+            row.subjectTeachersCanEditLocked = optBool(d, "subjectTeachersCanEditLocked");
+            row.classTeachersCanEditLocked = optBool(d, "classTeachersCanEditLocked");
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertMarkControls(single(row));
         } else if ("school_profile".equals(entity)) {
             SchoolProfileEntity row = new SchoolProfileEntity();
             row.id = numberText(d, "id"); row.name = optOr(d, "name", "");
             row.motto = opt(d, "motto"); row.address = opt(d, "poBox");
+            row.poBox = opt(d, "poBox");
+            row.mission = opt(d, "mission"); row.vision = opt(d, "vision");
+            row.headTeacher = opt(d, "headTeacher"); row.dos = opt(d, "dos");
+            row.location = opt(d, "location");
+            row.academicYear = opt(d, "academicYear");
+            row.termName = opt(d, "termName");
+            row.reportTitle = opt(d, "reportTitle");
+            row.closingDate = opt(d, "closingDate");
+            row.resumptionDate = opt(d, "resumptionDate");
+            row.catNote = opt(d, "catNote");
+            row.activeYearId = opt(d, "activeYearId");
+            row.activeTermId = opt(d, "activeTermId");
+            row.showRemarks = optBool(d, "showRemarks");
+            row.showPositions = optBool(d, "showPositions");
             row.phone = opt(d, "contact"); row.email = opt(d, "email");
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertSchoolProfile(row);
@@ -517,6 +572,7 @@ public final class RowApplier {
             row.role = optOr(d, "role", "");
             row.title = opt(d, "initials");
             row.isActive = d.optBoolean("active", true);
+            row.isDeputy = optBool(d, "isDeputy");
             meta(row, version, hash, serverUpdatedAt);
             db.accountDao().upsertStaff(single(row));
         } else if ("assignments".equals(entity)) {
@@ -534,6 +590,145 @@ public final class RowApplier {
             row.numberDigits = optIntOr(d, "numberDigits", 0);
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertAdmissionNumberSettings(row);
+        } else if ("timetable_periods".equals(entity)) {
+            TimetablePeriodEntity row = new TimetablePeriodEntity();
+            row.id = req(d, "id"); row.yearId = req(d, "yearId");
+            row.termId = req(d, "termId"); row.label = optOr(d, "label", "");
+            row.startTime = optOr(d, "startTime", "");
+            row.endTime = optOr(d, "endTime", "");
+            row.sortOrder = optIntOr(d, "sort", 0);
+            row.isBreak = d.optBoolean("isBreak", false);
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertTimetablePeriod(row);
+        } else if ("timetable_entries".equals(entity)) {
+            TimetableEntryEntity row = new TimetableEntryEntity();
+            row.id = req(d, "id"); row.yearId = req(d, "yearId");
+            row.termId = req(d, "termId");
+            row.dayOfWeek = optIntOr(d, "dayOfWeek", 0);
+            row.periodId = req(d, "periodId"); row.gradeId = req(d, "gradeId");
+            row.streamId = opt(d, "streamId");
+            row.subjectId = req(d, "subjectId");
+            row.teacherUserId = optOr(d, "teacherUserId", "");
+            row.room = opt(d, "room"); row.notes = opt(d, "notes");
+            row.blockLength = optIntOr(d, "blockLength", 1);
+            row.locked = d.optBoolean("locked", false);
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertTimetableEntry(row);
+        } else if ("school_events".equals(entity)) {
+            SchoolEventEntity row = new SchoolEventEntity();
+            row.id = req(d, "id"); row.title = optOr(d, "title", "");
+            row.eventDate = opt(d, "eventDate");
+            row.audience = opt(d, "audience"); row.venue = opt(d, "venue");
+            row.details = opt(d, "details");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertSchoolEvent(row);
+        } else if ("homework_tasks".equals(entity)) {
+            HomeworkTaskEntity row = new HomeworkTaskEntity();
+            row.id = req(d, "id"); row.title = optOr(d, "title", "");
+            row.instructions = opt(d, "instructions");
+            row.subjectId = req(d, "subjectId"); row.gradeId = req(d, "gradeId");
+            row.streamId = opt(d, "streamId"); row.yearId = req(d, "yearId");
+            row.termId = req(d, "termId"); row.dueDate = opt(d, "dueDate");
+            row.assignedBy = opt(d, "assignedBy");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertHomeworkTask(row);
+        } else if ("homework_progress".equals(entity)) {
+            HomeworkProgressEntity row = new HomeworkProgressEntity();
+            row.taskId = req(d, "taskId"); row.learnerId = req(d, "learnerId");
+            row.status = optOr(d, "status", "pending");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertHomeworkProgress(row);
+        } else if ("textbook_assignments".equals(entity)) {
+            TextbookAssignmentEntity row = new TextbookAssignmentEntity();
+            row.id = req(d, "id"); row.learnerId = req(d, "learnerId");
+            row.title = optOr(d, "title", ""); row.author = opt(d, "author");
+            row.subjectId = opt(d, "subjectId");
+            row.dueDate = opt(d, "dueDate"); row.notes = opt(d, "notes");
+            row.assignedBy = opt(d, "assignedBy");
+            row.assignmentGroupId = opt(d, "assignmentGroupId");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertTextbookAssignment(row);
+        } else if ("notifications".equals(entity)) {
+            NotificationEntity row = new NotificationEntity();
+            row.id = req(d, "id"); row.title = optOr(d, "title", "");
+            row.body = opt(d, "body");
+            row.fromUser = opt(d, "fromUser"); row.toRole = opt(d, "toRole");
+            row.toUser = opt(d, "toUser"); row.kind = opt(d, "kind");
+            row.scopeLabel = opt(d, "scopeLabel");
+            row.audience = row.scopeLabel != null ? row.scopeLabel : row.toRole;
+            row.createdAt = opt(d, "createdAt");
+            row.publishedAt = row.createdAt;
+            // Read state lives on the recipient row; preserve it when
+            // the notification row itself is re-delivered.
+            NotificationRecipientEntity recipient =
+                    db.v2Dao().notificationRecipient(accountId, row.id, accountId);
+            row.isRead = recipient != null && recipient.readAt != null;
+            meta(row, version, hash, serverUpdatedAt);
+            db.accountDao().upsertNotifications(single(row));
+        } else if ("notification_recipients".equals(entity)) {
+            NotificationRecipientEntity row = new NotificationRecipientEntity();
+            row.notificationId = req(d, "notificationId");
+            row.userId = req(d, "userId"); row.readAt = opt(d, "readAt");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertNotificationRecipient(row);
+            if (accountId.equals(row.userId)) {
+                writable().execSQL("UPDATE notifications SET is_read = ?"
+                        + " WHERE account_id = ? AND id = ?",
+                        new Object[]{row.readAt != null ? 1 : 0, accountId,
+                                row.notificationId});
+            }
+        } else if ("parent_meeting_requests".equals(entity)) {
+            ParentMeetingRequestEntity row = new ParentMeetingRequestEntity();
+            row.id = req(d, "id"); row.learnerId = req(d, "learnerId");
+            row.parentUserId = optOr(d, "parentUserId", "");
+            row.topic = opt(d, "topic");
+            row.preferredMethod = opt(d, "preferredMethod");
+            row.preferredDate = opt(d, "preferredDate");
+            row.status = optOr(d, "status", "pending");
+            row.staffResponse = opt(d, "staffResponse");
+            row.createdAt = opt(d, "createdAt");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertParentMeetingRequest(row);
+        } else if ("qr_parent_feedback".equals(entity)) {
+            QrParentFeedbackEntity row = new QrParentFeedbackEntity();
+            row.id = req(d, "id"); row.learnerId = opt(d, "learnerId");
+            row.parentName = opt(d, "parentName");
+            row.teacherUserId = opt(d, "teacherUserId");
+            Object teacherIds = d.opt("teacherUserIds");
+            row.teacherUserIdsJson = teacherIds == null
+                    || teacherIds == JSONObject.NULL ? null
+                    : teacherIds.toString();
+            row.recipientScope = opt(d, "recipientScope");
+            row.message = opt(d, "message");
+            row.status = optOr(d, "status", "new");
+            row.staffReply = opt(d, "staffReply");
+            row.createdAt = opt(d, "createdAt");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v2Dao().upsertQrParentFeedback(row);
+        } else if ("documents".equals(entity)) {
+            DocumentEntity row = new DocumentEntity();
+            row.id = req(d, "id"); row.title = optOr(d, "title", "");
+            row.filename = opt(d, "filename");
+            row.kind = optOr(d, "kind", "");
+            row.mimeType = opt(d, "mimeType");
+            row.sizeBytes = optLong(d, "sizeBytes");
+            row.contentHash = opt(d, "contentHash");
+            row.sha256 = row.contentHash;
+            row.visibility = opt(d, "visibility");
+            row.learnerId = opt(d, "learnerId");
+            row.uploadedBy = opt(d, "uploadedBy");
+            row.createdAt = opt(d, "createdAt");
+            row.generatedAt = row.createdAt;
+            // Keep cached bytes only while they still match the
+            // server content hash; a changed document must re-fetch.
+            DocumentEntity existing = db.v2Dao().document(accountId, row.id);
+            if (existing != null && row.contentHash != null
+                    && row.contentHash.equals(existing.contentHash)) {
+                row.localPath = existing.localPath;
+                row.cachedAt = existing.cachedAt;
+            }
+            meta(row, version, hash, serverUpdatedAt);
+            db.accountDao().upsertDocuments(single(row));
         } else if ("guardian_contacts".equals(entity)) {
             upsertGuardianContact(d, version, hash, serverUpdatedAt);
         } else {
@@ -650,6 +845,25 @@ public final class RowApplier {
         if (value == null) return null;
         String text = String.valueOf(value);
         return text.isEmpty() ? null : text;
+    }
+
+    private static Boolean optBool(JSONObject data, String field) {
+        if (data.isNull(field)) return null;
+        Object value = data.opt(field);
+        if (value instanceof Boolean) return (Boolean) value;
+        if (value instanceof Number) return ((Number) value).intValue() != 0;
+        return value == null ? null : Boolean.valueOf(String.valueOf(value));
+    }
+
+    private static long optLong(JSONObject data, String field) {
+        Object value = data.opt(field);
+        if (value instanceof Number) return ((Number) value).longValue();
+        try {
+            return value == null || value == JSONObject.NULL ? 0
+                    : Long.parseLong(String.valueOf(value));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
 
     private static String optOr(JSONObject data, String field, String fallback) {
