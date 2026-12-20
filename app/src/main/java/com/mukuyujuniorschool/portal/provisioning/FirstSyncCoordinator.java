@@ -205,29 +205,44 @@ public final class FirstSyncCoordinator {
                     progressListener.onModuleProgress(stage, applied, expected);
                 }
             });
-            SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
-            if (outcome.errorCode != null) {
-                String message = OfflineSetupPolicy.hasDistinctFailureMessage(
-                        outcome.errorCode)
-                        ? OfflineSetupPolicy.failureMessageForCode(
-                                outcome.errorCode, outcome.errorMessage, 0)
-                        : outcome.errorMessage;
-                return fail(result, outcome.errorCode, message);
-            }
-            transition(ProvisioningState.Stage.VERIFY, accountId, role,
-                    "Checking offline records…");
             ReadinessVerifier verifier = new ReadinessVerifier(db, manifestStore);
-            ReadinessVerifier.ReadyReport report =
-                    verifier.verify(accountId, -1, System.currentTimeMillis());
-            result.report = report;
-            if (report.isReady()) {
-                transition(ProvisioningState.Stage.READY, accountId, role,
-                        report.banner());
-                result.ready = true;
-                return result;
+            // At most one repair pass: when verification finds record
+            // types locally short of the manifest (PARTIAL_SCOPE),
+            // the engine's self-heal resets the download and the
+            // second sync re-bootstraps safely (records, pending work
+            // and PIN kept) instead of leaving Check again looping on
+            // the same incomplete state. A second PARTIAL_SCOPE is
+            // reported honestly with the missing types named.
+            for (int attempt = 0; attempt < 2; attempt++) {
+                SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
+                if (outcome.errorCode != null) {
+                    String message = OfflineSetupPolicy.hasDistinctFailureMessage(
+                            outcome.errorCode)
+                            ? OfflineSetupPolicy.failureMessageForCode(
+                                    outcome.errorCode, outcome.errorMessage, 0)
+                            : outcome.errorMessage;
+                    return fail(result, outcome.errorCode, message);
+                }
+                transition(ProvisioningState.Stage.VERIFY, accountId, role,
+                        "Checking offline records…");
+                ReadinessVerifier.ReadyReport report =
+                        verifier.verify(accountId, -1, System.currentTimeMillis());
+                result.report = report;
+                if (report.isReady()) {
+                    transition(ProvisioningState.Stage.READY, accountId, role,
+                            report.banner());
+                    result.ready = true;
+                    return result;
+                }
+                if (report.state != ReadinessVerifier.ReadyState.PARTIAL_SCOPE
+                        || attempt == 1) {
+                    return fail(result, report.state.name(), report.detail());
+                }
+                transition(ProvisioningState.Stage.BOOTSTRAP, accountId, role,
+                        "Repairing your offline records…");
             }
-            return fail(result, report.state.name(), report.detail()
-                    + " [" + report.failedChecks + "]");
+            return fail(result, "INTERNAL",
+                    "Offline setup did not finish. It can resume; nothing was erased.");
         } catch (Exception e) {
             return fail(result, "INTERNAL",
                     "Offline setup did not finish. It can resume; nothing was erased.");

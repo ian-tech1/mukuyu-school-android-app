@@ -129,6 +129,55 @@ public final class BootstrapResumeInstrumentedTest {
                         .put("admissionNumber", "ADM" + i)
                         .put("cohortYear", "2026"));
             }
+            // Every remaining server registry entity, including the
+            // staff-scope rows a super-admin manifest always carries.
+            // The old scale fake omitted these, which is how a
+            // complete download could still fail PARTIAL_SCOPE.
+            add("term_dates", "yr_0|trm_0", new JSONObject()
+                    .put("yearId", "yr_0").put("termId", "trm_0")
+                    .put("closingDate", "2026-04-01")
+                    .put("openingDate", "2026-01-05"));
+            add("grading_bands", "90", new JSONObject()
+                    .put("minScore", 90).put("code", "EE1").put("points", 8));
+            add("grading_bands", "75", new JSONObject()
+                    .put("minScore", 75).put("code", "EE2").put("points", 7));
+            add("school_profile", "1", new JSONObject()
+                    .put("id", 1).put("name", "Test School"));
+            add("role_access_policy", "1", new JSONObject()
+                    .put("id", 1).put("policy", new JSONObject()));
+            add("admission_number_settings", "1", new JSONObject()
+                    .put("id", 1).put("prefix", "MKS")
+                    .put("includeYear", true).put("numberDigits", 4));
+            for (int i = 0; i < 3; i++) {
+                add("staff_directory", "stf_" + i, new JSONObject()
+                        .put("id", "stf_" + i).put("fullName", "Staff " + i)
+                        .put("role", "teacher").put("active", true)
+                        .put("isDeputy", false));
+            }
+            for (int i = 0; i < 12; i++) {
+                add("guardian_contacts", "gct_" + i, new JSONObject()
+                        .put("id", "gct_" + i).put("learnerId", "lrn_" + i)
+                        .put("name", "Guardian " + i)
+                        .put("relationship", "Mother")
+                        .put("phone", "07000000" + i)
+                        .put("email", "guardian" + i + "@example.invalid")
+                        .put("preferredChannel", "phone").put("notes", ""));
+                add("daily_attendance", "lrn_" + i + "|2026-01-05",
+                        new JSONObject()
+                                .put("learnerId", "lrn_" + i)
+                                .put("attendanceDate", "2026-01-05")
+                                .put("yearId", "yr_0").put("termId", "trm_0")
+                                .put("gradeId", "grd_0").put("streamId", "str_0")
+                                .put("status", "present"));
+            }
+            add("term_notes", "lrn_0|yr_0|trm_0", new JSONObject()
+                    .put("learnerId", "lrn_0").put("yearId", "yr_0")
+                    .put("termId", "trm_0").put("daysPresent", 18)
+                    .put("daysExpected", 20).put("comment", "Good"));
+            add("subject_remarks", "lrn_0|sub_0|yr_0|trm_0", new JSONObject()
+                    .put("learnerId", "lrn_0").put("subjectId", "sub_0")
+                    .put("yearId", "yr_0").put("termId", "trm_0")
+                    .put("remark", "Keep it up"));
             int marks = SCALE_TOTAL - rows.size();
             for (int i = 0; i < marks; i++) {
                 String learner = "lrn_" + (i % 600);
@@ -518,9 +567,14 @@ public final class BootstrapResumeInstrumentedTest {
         manifest.completedAt = null;
         manifest.pagesComplete = false;
         manifestStore.save(ACCOUNT, manifest);
-        // Local data no longer matches the manifest promise.
+        // Local data no longer matches the manifest promise. The row
+        // must be genuinely missing: a tombstoned row still counts as
+        // downloaded, so tombstoning alone is not a disagreement.
         db.getOpenHelper().getWritableDatabase().execSQL(
-                "UPDATE learners SET is_tombstone = 1 WHERE account_id = ?",
+                "DELETE FROM marks WHERE account_id = ?",
+                new Object[]{ACCOUNT});
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM learners WHERE account_id = ?",
                 new Object[]{ACCOUNT});
         int callsBefore = server.bootstrapCalls;
         SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
@@ -709,6 +763,93 @@ public final class BootstrapResumeInstrumentedTest {
         engine(true).syncNow("faketoken123");
         assertEquals(pushCalls, server.pushCalls);
         assertEquals(1, server.pushedOperationIds.size());
+    }
+
+    /**
+     * Ian's 2026-12-20 state: bootstrap completed and the manifest was
+     * stamped, but guardian contacts and admission settings were never
+     * stored, so readiness said PARTIAL_SCOPE and Check again looped.
+     * Resume must repair by safe re-bootstrap, preserving pending work.
+     */
+    @Test
+    public void partialScopeFromDroppedStaffEntitiesRepairsOnResume()
+            throws Exception {
+        FirstSyncCoordinator.Result first = coordinator(false).provision(
+                "teacher@example.invalid", "fake-password",
+                "install-partial-scope", "Test");
+        assertTrue("expected READY, got " + first.failureCode + ": "
+                + first.failureMessage, first.ready);
+        // Simulate the older build dropping those rows after a
+        // complete, stamped download.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM admission_number_settings");
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM guardian_contacts");
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM guardians");
+        ReadinessVerifier.ReadyReport broken = new ReadinessVerifier(
+                db, manifestStore).verify(ACCOUNT, -1,
+                System.currentTimeMillis());
+        assertEquals(ReadinessVerifier.ReadyState.PARTIAL_SCOPE, broken.state);
+        assertTrue(broken.detail(),
+                broken.detail().contains("guardian contacts 0 of 12"));
+        assertTrue(broken.detail(),
+                broken.detail().contains("admission number settings 0 of 1"));
+        assertFalse(broken.detail(), broken.detail().contains("[["));
+        // Pending offline work must survive the repair.
+        MarksRepository.Selection selection = new MarksRepository.Selection();
+        selection.gradeId = "grd_0";
+        selection.streamId = "str_0";
+        selection.subjectId = "sub_0";
+        selection.examId = "exm_0";
+        selection.yearId = "yr_0";
+        selection.termId = "trm_0";
+        new MarksRepository(db, ACCOUNT, "").saveSheet(selection,
+                Collections.singletonList(
+                        new MarksRepository.Entry("lrn_0", "88")),
+                System.currentTimeMillis());
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+
+        int callsBefore = server.bootstrapCalls;
+        FirstSyncCoordinator.Result repaired =
+                coordinator(false).resume("faketoken123");
+        assertTrue("expected READY after repair, got "
+                + repaired.failureCode + ": " + repaired.failureMessage,
+                repaired.ready);
+        assertTrue("repair must re-download",
+                server.bootstrapCalls > callsBefore);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        assertNotNull(db.structureDao().admissionNumberSettings(ACCOUNT));
+        assertEquals(2, db.learnerDao()
+                .contactsForLearner(ACCOUNT, "lrn_0").size());
+        ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
+                db, manifestStore).verify(ACCOUNT, -1,
+                System.currentTimeMillis());
+        assertTrue(report.detail(), report.isReady());
+    }
+
+    private FirstSyncCoordinator coordinator(boolean push) {
+        return new FirstSyncCoordinator(
+                context, db,
+                new NativeSyncFlags(true, push,
+                        NativeSyncFlags.DEFAULT_BASE_URL),
+                new ProvisioningFlags(true),
+                new NativeSyncClient(server),
+                new FirstSyncCoordinator.TokenWrapper() {
+                    @Override public String wrap(String token) {
+                        return "wrapped:" + token;
+                    }
+                    @Override public String unwrap(String cipher) {
+                        return cipher.replace("wrapped:", "");
+                    }
+                },
+                new FirstSyncCoordinator.PinEnroller() {
+                    @Override public boolean isEnrolled(String accountId) {
+                        return true;
+                    }
+                    @Override public void enrol(String accountId, String role,
+                                                String grantValidUntil) { }
+                });
     }
 
     private List<JSONObject> smallRows() throws Exception {

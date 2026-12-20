@@ -3,12 +3,15 @@ package com.mukuyujuniorschool.portal.sync;
 import android.database.Cursor;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 import com.mukuyujuniorschool.portal.structured.AcademicYearEntity;
+import com.mukuyujuniorschool.portal.structured.AdmissionNumberSettingsEntity;
 import com.mukuyujuniorschool.portal.structured.AssignmentEntity;
 import com.mukuyujuniorschool.portal.structured.ConflictEntity;
 import com.mukuyujuniorschool.portal.structured.DailyAttendanceEntity;
 import com.mukuyujuniorschool.portal.structured.ExamEntity;
 import com.mukuyujuniorschool.portal.structured.GradeEntity;
 import com.mukuyujuniorschool.portal.structured.GradingBandEntity;
+import com.mukuyujuniorschool.portal.structured.GuardianContactEntity;
+import com.mukuyujuniorschool.portal.structured.GuardianEntity;
 import com.mukuyujuniorschool.portal.structured.LearnerEntity;
 import com.mukuyujuniorschool.portal.structured.LearnerTermNoteEntity;
 import com.mukuyujuniorschool.portal.structured.MarkControlEntity;
@@ -141,6 +144,9 @@ public final class RowApplier {
             return result;
         }
         String[] keyParts = SyncEntityRegistry.parseEntityKey(key);
+        if ("guardian_contacts".equals(entity)) {
+            return applyGuardianDelete(key, keyParts[0], version, serverUpdatedAt);
+        }
         ExistingRow existing;
         try {
             existing = existingRow(def, keyParts);
@@ -265,7 +271,17 @@ public final class RowApplier {
         appendPkWhere(def, keyParts, sql, args);
         Cursor cursor = writable().query(sql.toString(), args.toArray());
         try {
-            if (!cursor.moveToFirst()) return null;
+            if (!cursor.moveToFirst()) {
+                // A guardian contact with no phone is stored only as
+                // its "-email" split row; the dirty check must still
+                // see it instead of overwriting pending local work.
+                if ("guardian_contacts".equals(def.entity)
+                        && keyParts.length > 0
+                        && !keyParts[0].endsWith("-email")) {
+                    return existingRow(def, new String[]{keyParts[0] + "-email"});
+                }
+                return null;
+            }
             ExistingRow row = new ExistingRow();
             row.syncState = cursor.getString(0);
             row.serverHash = cursor.getString(1);
@@ -274,6 +290,46 @@ public final class RowApplier {
         } finally {
             cursor.close();
         }
+    }
+
+    /** Tombstone both split rows (phone + email) of one guardian contact. */
+    private ApplyResult applyGuardianDelete(String key, String contactId,
+                                            long version, String serverUpdatedAt)
+            throws IntegrityException {
+        ApplyResult result = new ApplyResult();
+        SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get("guardian_contacts");
+        ExistingRow existing;
+        try {
+            existing = existingRow(def, new String[]{contactId});
+        } catch (RuntimeException failure) {
+            throw asIntegrity("guardian_contacts", key, failure);
+        }
+        if (existing == null) {
+            result.tombstoned++;
+            return result;
+        }
+        if (isLocallyDirty(existing.syncState)) {
+            try {
+                recordConflict(def, key, null, version, null, null);
+            } catch (RuntimeException failure) {
+                throw asIntegrity("guardian_contacts", key, failure);
+            }
+            result.conflictsRecorded++;
+            return result;
+        }
+        try {
+            writable().execSQL(
+                    "UPDATE guardian_contacts SET is_tombstone = 1,"
+                            + " server_version = ?, server_updated_at = ?,"
+                            + " last_synced_at = ? WHERE account_id = ?"
+                            + " AND id IN (?, ?)",
+                    new Object[]{version, serverUpdatedAt, SyncTime.nowIso(),
+                            accountId, contactId, contactId + "-email"});
+        } catch (RuntimeException failure) {
+            throw asIntegrity("guardian_contacts", key, failure);
+        }
+        result.tombstoned++;
+        return result;
     }
 
     private void appendPkWhere(SyncEntityRegistry.EntityDef def, String[] keyParts,
@@ -298,14 +354,24 @@ public final class RowApplier {
         return db.getOpenHelper().getWritableDatabase();
     }
 
-    /** Local row count for manifest verification (non-tombstone, account-scoped). */
+    /**
+     * Stored row count for manifest verification (account-scoped,
+     * tombstones included). A row delivered by bootstrap and later
+     * tombstoned by a delta delete or a pending local archive was
+     * still downloaded, so excluding tombstones made a complete
+     * download look partial. role_access_policy shares the
+     * permission_snapshot table with the login snapshot row, so only
+     * policy rows count toward its manifest entry.
+     */
     public int localCount(String entity) {
         SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(entity);
         if (def == null || !def.isMapped()) return -1;
-        Cursor cursor = writable().query(
-                "SELECT COUNT(*) FROM " + def.table
-                        + " WHERE account_id = ? AND is_tombstone = 0",
-                new Object[]{accountId});
+        String sql = "SELECT COUNT(*) FROM " + def.table
+                + " WHERE account_id = ?";
+        if ("role_access_policy".equals(entity)) {
+            sql += " AND id LIKE 'role_access_policy:%'";
+        }
+        Cursor cursor = writable().query(sql, new Object[]{accountId});
         try {
             return cursor.moveToFirst() ? cursor.getInt(0) : 0;
         } finally {
@@ -460,9 +526,108 @@ public final class RowApplier {
             row.subjectId = opt(d, "subjectId"); row.kind = optOr(d, "kind", "");
             meta(row, version, hash, serverUpdatedAt);
             db.accountDao().upsertAssignments(single(row));
+        } else if ("admission_number_settings".equals(entity)) {
+            AdmissionNumberSettingsEntity row = new AdmissionNumberSettingsEntity();
+            row.id = numberText(d, "id");
+            row.prefix = optOr(d, "prefix", "");
+            row.includeYear = d.optBoolean("includeYear", false);
+            row.numberDigits = optIntOr(d, "numberDigits", 0);
+            meta(row, version, hash, serverUpdatedAt);
+            db.structureDao().upsertAdmissionNumberSettings(row);
+        } else if ("guardian_contacts".equals(entity)) {
+            upsertGuardianContact(d, version, hash, serverUpdatedAt);
         } else {
             throw new IntegrityException("No structured mapping for entity " + entity + ".");
         }
+    }
+
+    /**
+     * Store one server guardian contact as a guardians row plus
+     * phone/email split rows (the shape LearnerRepository reads and
+     * edits). Reuses the guardian id of an existing split row so a
+     * locally created guardian is not duplicated on sync; split rows
+     * the server no longer sends (phone/email removed) are tombstoned
+     * instead of lingering.
+     */
+    private void upsertGuardianContact(JSONObject d, long version, String hash,
+                                       String serverUpdatedAt)
+            throws IntegrityException {
+        String contactId = req(d, "id");
+        String learnerId = req(d, "learnerId");
+        String phone = opt(d, "phone");
+        String email = opt(d, "email");
+        String guardianId = null;
+        Cursor cursor = writable().query(
+                "SELECT guardian_id FROM guardian_contacts"
+                        + " WHERE account_id = ? AND id IN (?, ?) LIMIT 1",
+                new Object[]{accountId, contactId, contactId + "-email"});
+        try {
+            if (cursor.moveToFirst()) guardianId = cursor.getString(0);
+        } finally {
+            cursor.close();
+        }
+        if (guardianId == null) guardianId = "grd-" + contactId;
+        GuardianEntity guardian = new GuardianEntity();
+        guardian.id = guardianId;
+        guardian.fullName = optOr(d, "name", "");
+        guardian.relationship = opt(d, "relationship");
+        meta(guardian, version, hash, serverUpdatedAt);
+        db.learnerDao().upsertGuardians(single(guardian));
+
+        List<GuardianContactEntity> rows = new ArrayList<GuardianContactEntity>();
+        if (phone != null) {
+            rows.add(guardianRow(contactId, guardianId, learnerId, "phone",
+                    phone, true, d, version, hash, serverUpdatedAt));
+        }
+        if (email != null) {
+            rows.add(guardianRow(contactId + "-email", guardianId, learnerId,
+                    "email", email, phone == null, d, version, hash,
+                    serverUpdatedAt));
+        }
+        if (rows.isEmpty()) {
+            // Neither phone nor email: keep one contact row so the
+            // guardian (and the manifest count) is not lost.
+            rows.add(guardianRow(contactId, guardianId, learnerId, "contact",
+                    optOr(d, "notes", ""), true, d, version, hash,
+                    serverUpdatedAt));
+        }
+        db.learnerDao().upsertGuardianContacts(rows);
+        // Tombstone split rows this delivery no longer contains.
+        StringBuilder keep = new StringBuilder();
+        List<Object> args = new ArrayList<Object>();
+        args.add(SyncTime.nowIso());
+        args.add(accountId);
+        args.add(contactId);
+        args.add(contactId + "-email");
+        for (GuardianContactEntity row : rows) {
+            keep.append(keep.length() == 0 ? " AND id NOT IN (" : ", ");
+            keep.append("?");
+            args.add(row.id);
+        }
+        keep.append(")");
+        writable().execSQL(
+                "UPDATE guardian_contacts SET is_tombstone = 1,"
+                        + " last_synced_at = ? WHERE account_id = ?"
+                        + " AND id IN (?, ?) AND is_tombstone = 0" + keep,
+                args.toArray());
+    }
+
+    private GuardianContactEntity guardianRow(String id, String guardianId,
+                                              String learnerId, String kind,
+                                              String value, boolean primary,
+                                              JSONObject d, long version,
+                                              String hash, String serverUpdatedAt) {
+        GuardianContactEntity row = new GuardianContactEntity();
+        row.id = id;
+        row.guardianId = guardianId;
+        row.learnerId = learnerId;
+        row.kind = kind;
+        row.value = value;
+        row.isPrimary = primary;
+        row.preferredChannel = opt(d, "preferredChannel");
+        row.notes = opt(d, "notes");
+        meta(row, version, hash, serverUpdatedAt);
+        return row;
     }
 
     private static <T> List<T> single(T row) {

@@ -166,7 +166,7 @@ public final class MukuyuNativeDatabaseTest {
         MukuyuNativeDatabase fileDb = Room.databaseBuilder(context, MukuyuNativeDatabase.class, name)
             .allowMainThreadQueries().build();
         try {
-            assertEquals(1, fileDb.getOpenHelper().getWritableDatabase().getVersion());
+            assertEquals(2, fileDb.getOpenHelper().getWritableDatabase().getVersion());
             assertNotNull(fileDb.learnerDao());
             fileDb.close();
             fileDb = Room.databaseBuilder(context, MukuyuNativeDatabase.class, name)

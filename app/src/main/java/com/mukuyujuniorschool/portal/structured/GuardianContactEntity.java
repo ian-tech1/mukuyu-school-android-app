@@ -21,4 +21,7 @@ public final class GuardianContactEntity extends SyncMeta {
     @NonNull @ColumnInfo(name = "kind") public String kind = "";
     @NonNull @ColumnInfo(name = "value") public String value = "";
     @ColumnInfo(name = "is_primary") public boolean isPrimary;
+    /** Server contact fields with no split-row equivalent (schema v2). */
+    @Nullable @ColumnInfo(name = "preferred_channel") public String preferredChannel;
+    @Nullable @ColumnInfo(name = "notes") public String notes;
 }

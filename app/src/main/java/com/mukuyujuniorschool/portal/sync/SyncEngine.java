@@ -489,6 +489,22 @@ public final class SyncEngine {
                 manifest.pagesComplete = true;
                 manifestStore.save(accountId, manifest);
             }
+            // But a stamp is not proof the rows are stored: builds
+            // that could not store every record type (guardian
+            // contacts, admission settings) completed the download,
+            // dropped those rows, and left PARTIAL_SCOPE forever
+            // because sync skipped bootstrap and delta pull never
+            // re-delivers unchanged rows. When a known record type
+            // is locally short of the manifest, repair by safe
+            // re-bootstrap in this same run: stored records, pending
+            // outbox work and the PIN are preserved, upserts are
+            // idempotent. Unknown record types do not trigger this
+            // (re-downloading cannot store them either; readiness
+            // names them as needing an app update).
+            RowApplier applier = new RowApplier(db, accountId, schoolId);
+            if (!localCountsAgree(manifest, applier)) {
+                resetBootstrap(state);
+            }
             return state;
         }
         RowApplier applier = new RowApplier(db, accountId, schoolId);
