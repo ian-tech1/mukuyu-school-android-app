@@ -27,11 +27,13 @@ import com.mukuyujuniorschool.portal.shell.ShellFlags;
 import com.mukuyujuniorschool.portal.shell.ShellLoginView;
 import com.mukuyujuniorschool.portal.shell.ShellRoutes;
 import com.mukuyujuniorschool.portal.structured.DatabaseKeyManager;
+import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.StructuredDbEncryptionGate;
 import com.mukuyujuniorschool.portal.sync.HttpSyncTransport;
 import com.mukuyujuniorschool.portal.sync.NativeSyncClient;
 import com.mukuyujuniorschool.portal.sync.NativeSyncFlags;
+import com.mukuyujuniorschool.portal.sync.SyncManifestStore;
 import com.mukuyujuniorschool.portal.sync.SyncScheduler;
 import java.io.IOException;
 import java.util.Arrays;
@@ -89,7 +91,259 @@ public final class OfflineSetupActivity extends Activity {
                             + "runs automatically when a connection returns.");
             return;
         }
+        if (state.accountId != null && state.isResumable()) {
+            // A previous attempt enrolled this device but did not
+            // finish downloading. Offer resume with the stored device
+            // token instead of sending the user back through sign-in;
+            // the download continues from its saved position.
+            showResumeScreen(state);
+            return;
+        }
         checkCapabilities();
+    }
+
+    private void showResumeScreen(ProvisioningState state) {
+        showStatusScreen();
+        String detail = state.failureMessage == null
+                ? "Offline setup started on this device but the download"
+                        + " did not finish. Resume it while online; it"
+                        + " continues where it stopped and nothing is"
+                        + " downloaded twice."
+                : state.failureMessage;
+        setStatus("Offline setup is not complete yet", detail, false);
+        primaryButton.setText("Resume download");
+        primaryButton.setContentDescription(
+                "Resume the offline download with the stored enrolment");
+        primaryButton.setVisibility(View.VISIBLE);
+        primaryButton.setOnClickListener(view -> resumeEnrolled());
+        secondaryButton.setText("Sign in again");
+        secondaryButton.setOnClickListener(view -> checkCapabilities());
+    }
+
+    /**
+     * Check again: when this device is already enrolled, unwrap the
+     * stored device token and resume first sync (the download
+     * continues from its persisted cursor). Only a device with no
+     * enrolment goes through the capabilities/sign-in flow. The old
+     * behaviour re-ran capabilities and re-login forever without ever
+     * resuming, so a partial download could never complete.
+     */
+    private void checkAgain() {
+        ProvisioningState state = new ProvisioningState(this);
+        if (state.accountId != null && state.stage != ProvisioningState.Stage.READY) {
+            resumeEnrolled();
+        } else {
+            checkCapabilities();
+        }
+    }
+
+    private void resumeEnrolled() {
+        if (busy) return;
+        busy = true;
+        final FirstSyncView[] viewRef = new FirstSyncView[1];
+        FirstSyncView firstSyncView = new FirstSyncView(this, new FirstSyncView.Listener() {
+            @Override public void onRetryOrResume() {
+                if (!busy) checkAgain();
+            }
+            @Override public void onTestReadiness() {
+                if (!busy) testReadiness();
+            }
+        });
+        viewRef[0] = firstSyncView;
+        firstSyncView.showStage(ProvisioningState.Stage.BOOTSTRAP,
+                "Resuming your offline download…");
+        setContentView(firstSyncView);
+        final String baseUrl = NativeSyncFlags.fromContext(this).baseUrl();
+        final Map<String, Integer> applied = new HashMap<String, Integer>();
+        final Map<String, Integer> expected = new HashMap<String, Integer>();
+        executor.execute(() -> {
+            DatabaseKeyManager.OpenedDatabase opened = null;
+            try {
+                if (!DatabaseKeyManager.hasKeyRecord(this)) {
+                    runOnUiThread(() -> {
+                        busy = false;
+                        if (!isFinishing() && !isDestroyed()) checkCapabilities();
+                    });
+                    return;
+                }
+                opened = DatabaseKeyManager.openEncryptedDatabase(this);
+                MukuyuNativeDatabase db = opened.db;
+                ProvisioningState state = new ProvisioningState(this);
+                DeviceEnrolmentEntity enrolment = state.accountId == null ? null
+                        : db.syncDao().deviceEnrolment(state.accountId);
+                OfflineAuthManager authManager = new OfflineAuthManager(
+                        new SharedPreferencesOfflineAuthStorage(this),
+                        new KeystoreOuterWrap(), new AndroidAuthClock());
+                boolean pinReady = enrolment != null
+                        && enrolment.accountId.equals(
+                                authManager.enrolledAccountIdOrNull());
+                if (enrolment == null || enrolment.tokenCipher == null
+                        || enrolment.revokedAt != null || !pinReady) {
+                    // No usable stored enrolment/PIN: sign-in + PIN
+                    // setup is the honest path (bootstrap still
+                    // resumes from its saved cursor after login).
+                    runOnUiThread(() -> {
+                        busy = false;
+                        if (!isFinishing() && !isDestroyed()) checkCapabilities();
+                    });
+                    return;
+                }
+                String deviceToken;
+                try {
+                    deviceToken = new DeviceTokenWrap()
+                            .unwrapToken(enrolment.tokenCipher);
+                } catch (Exception unwrapFailure) {
+                    runOnUiThread(() -> {
+                        busy = false;
+                        if (!isFinishing() && !isDestroyed()) checkCapabilities();
+                    });
+                    return;
+                }
+                NativeSyncClient client = new NativeSyncClient(
+                        new HttpSyncTransport(baseUrl, BuildConfig.VERSION_CODE));
+                boolean featurePush = false;
+                try {
+                    featurePush = client.capabilities().featurePush;
+                } catch (Exception ignored) {
+                    // Resume still attempts the download; the engine
+                    // surfaces the real connection error with retries.
+                }
+                final DeviceTokenWrap tokenWrap = new DeviceTokenWrap();
+                FirstSyncCoordinator coordinator = new FirstSyncCoordinator(
+                        this, db,
+                        new NativeSyncFlags(true, featurePush, baseUrl),
+                        new ProvisioningFlags(true),
+                        client,
+                        new FirstSyncCoordinator.TokenWrapper() {
+                            @Override public String wrap(String token) throws Exception {
+                                return tokenWrap.wrapToken(token);
+                            }
+                            @Override public String unwrap(String cipher) throws Exception {
+                                return tokenWrap.unwrapToken(cipher);
+                            }
+                        },
+                        new FirstSyncCoordinator.PinEnroller() {
+                            @Override public boolean isEnrolled(String accountId) {
+                                return accountId != null && accountId.equals(
+                                        authManager.enrolledAccountIdOrNull());
+                            }
+                            @Override public void enrol(String accountId, String role,
+                                                        String grantValidUntil) {
+                                throw new IllegalStateException(
+                                        "Offline PIN setup needs sign-in.");
+                            }
+                        });
+                attachProgress(coordinator, viewRef, applied, expected);
+                FirstSyncCoordinator.Result result = coordinator.resume(deviceToken);
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (result != null && ("DEVICE_TOKEN_INVALID".equals(result.failureCode)
+                            || "NOT_ENROLLED".equals(result.failureCode))) {
+                        // Stored token no longer accepted: re-login
+                        // replaces it; downloaded records are kept.
+                        checkCapabilities();
+                        return;
+                    }
+                    onFirstSyncResult(result);
+                });
+            } catch (DatabaseKeyManager.KeyUnavailableException failure) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    showCheckAgain("Offline records could not be opened",
+                            "The encrypted offline database on this phone could "
+                                    + "not be opened. Nothing was erased. "
+                                    + "Please contact the school admin before "
+                                    + "trying again.");
+                });
+            } finally {
+                if (opened != null) opened.close();
+            }
+        });
+    }
+
+    /** Offline readiness re-check; needs no connection. */
+    private void testReadiness() {
+        if (busy) return;
+        busy = true;
+        executor.execute(() -> {
+            DatabaseKeyManager.OpenedDatabase opened = null;
+            try {
+                ProvisioningState state = new ProvisioningState(this);
+                if (state.accountId == null
+                        || !DatabaseKeyManager.hasKeyRecord(this)) {
+                    runOnUiThread(() -> {
+                        busy = false;
+                        if (!isFinishing() && !isDestroyed()) {
+                            showCheckAgain("Offline mode not ready",
+                                    "Offline mode is not set up on this"
+                                            + " device yet.");
+                        }
+                    });
+                    return;
+                }
+                opened = DatabaseKeyManager.openEncryptedDatabase(this);
+                ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
+                        opened.db, new SyncManifestStore(this))
+                        .verify(state.accountId, -1, System.currentTimeMillis());
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (report.isReady()) {
+                        enableFlagsAndSchedule();
+                        showReady(state.accountId, state.role,
+                                "Offline mode is ready on this device.");
+                    } else {
+                        showCheckAgain("Offline mode not ready", report.detail());
+                    }
+                });
+            } catch (DatabaseKeyManager.KeyUnavailableException failure) {
+                runOnUiThread(() -> {
+                    busy = false;
+                    if (!isFinishing() && !isDestroyed()) {
+                        showCheckAgain("Offline records could not be opened",
+                                "The encrypted offline database on this phone"
+                                        + " could not be opened. Nothing was erased.");
+                    }
+                });
+            } finally {
+                if (opened != null) opened.close();
+            }
+        });
+    }
+
+    private void attachProgress(FirstSyncCoordinator coordinator,
+                                final FirstSyncView[] viewRef,
+                                final Map<String, Integer> applied,
+                                final Map<String, Integer> expected) {
+        coordinator.setProgressListener(new FirstSyncCoordinator.ProgressListener() {
+            @Override public void onStage(ProvisioningState.Stage stage,
+                                          String detail) {
+                runOnUiThread(() -> {
+                    if (viewRef[0] != null && !isFinishing() && !isDestroyed()) {
+                        viewRef[0].showStage(stage, detail);
+                    }
+                });
+            }
+            @Override public void onModuleProgress(String entity,
+                                                   int appliedCount,
+                                                   int expectedCount) {
+                synchronized (applied) {
+                    applied.put(entity, appliedCount);
+                    expected.put(entity, expectedCount);
+                }
+                runOnUiThread(() -> {
+                    if (viewRef[0] != null && !isFinishing() && !isDestroyed()) {
+                        synchronized (applied) {
+                            viewRef[0].showModuleProgress(
+                                    new HashMap<String, Integer>(applied),
+                                    new HashMap<String, Integer>(expected));
+                        }
+                    }
+                });
+            }
+        });
     }
 
     @Override
@@ -251,10 +505,10 @@ public final class OfflineSetupActivity extends Activity {
         final FirstSyncView[] viewRef = new FirstSyncView[1];
         FirstSyncView firstSyncView = new FirstSyncView(this, new FirstSyncView.Listener() {
             @Override public void onRetryOrResume() {
-                if (!busy) checkCapabilities();
+                if (!busy) checkAgain();
             }
             @Override public void onTestReadiness() {
-                // Readiness is reported by the first-sync result itself.
+                if (!busy) testReadiness();
             }
         });
         viewRef[0] = firstSyncView;
@@ -320,33 +574,7 @@ public final class OfflineSetupActivity extends Activity {
                         new NativeSyncFlags(true, capabilities.featurePush, baseUrl),
                         new ProvisioningFlags(true),
                         client, wrapper, pinEnroller);
-                coordinator.setProgressListener(new FirstSyncCoordinator.ProgressListener() {
-                    @Override public void onStage(ProvisioningState.Stage stage,
-                                                  String detail) {
-                        runOnUiThread(() -> {
-                            if (viewRef[0] != null && !isFinishing() && !isDestroyed()) {
-                                viewRef[0].showStage(stage, detail);
-                            }
-                        });
-                    }
-                    @Override public void onModuleProgress(String entity,
-                                                           int appliedCount,
-                                                           int expectedCount) {
-                        synchronized (applied) {
-                            applied.put(entity, appliedCount);
-                            expected.put(entity, expectedCount);
-                        }
-                        runOnUiThread(() -> {
-                            if (viewRef[0] != null && !isFinishing() && !isDestroyed()) {
-                                synchronized (applied) {
-                                    viewRef[0].showModuleProgress(
-                                            new HashMap<String, Integer>(applied),
-                                            new HashMap<String, Integer>(expected));
-                                }
-                            }
-                        });
-                    }
-                });
+                attachProgress(coordinator, viewRef, applied, expected);
                 FirstSyncCoordinator.Result result = coordinator.provision(
                         email, password, installationId(), Build.MODEL);
                 runOnUiThread(() -> {
@@ -490,7 +718,7 @@ public final class OfflineSetupActivity extends Activity {
         primaryButton.setText("Check again");
         primaryButton.setContentDescription("Check offline enrolment again");
         primaryButton.setVisibility(View.VISIBLE);
-        primaryButton.setOnClickListener(view -> checkCapabilities());
+        primaryButton.setOnClickListener(view -> checkAgain());
         secondaryButton.setText("Back to portal");
         secondaryButton.setOnClickListener(view -> finish());
     }

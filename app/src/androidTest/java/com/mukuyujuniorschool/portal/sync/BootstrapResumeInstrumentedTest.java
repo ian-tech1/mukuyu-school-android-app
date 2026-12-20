@@ -1,0 +1,746 @@
+package com.mukuyujuniorschool.portal.sync;
+
+import android.content.Context;
+import androidx.room.Room;
+import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.AndroidJUnit4;
+import com.mukuyujuniorschool.portal.marks.MarksRepository;
+import com.mukuyujuniorschool.portal.offlineauth.AndroidAuthClock;
+import com.mukuyujuniorschool.portal.offlineauth.InMemoryOfflineAuthStorage;
+import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager;
+import com.mukuyujuniorschool.portal.offlineauth.OuterWrap;
+import com.mukuyujuniorschool.portal.offlineauth.RoleCategory;
+import com.mukuyujuniorschool.portal.provisioning.FirstSyncCoordinator;
+import com.mukuyujuniorschool.portal.provisioning.ProvisioningFlags;
+import com.mukuyujuniorschool.portal.provisioning.ReadinessVerifier;
+import com.mukuyujuniorschool.portal.structured.MarkEntity;
+import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
+import com.mukuyujuniorschool.portal.structured.SyncStateEntity;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+/**
+ * Bootstrap-resume regression tests for the 2500/7618 stuck download:
+ * completion is validated against manifest counts (never trusted from
+ * the server's complete flag or cursor nullness), partial downloads
+ * resume from the persisted cursor, manifest/state disagreement
+ * self-heals, pull cursors never regress, and transient page failures
+ * retry inside the run. Fake transport only; no real credentials.
+ */
+@RunWith(AndroidJUnit4.class)
+public final class BootstrapResumeInstrumentedTest {
+    private static final String ACCOUNT = "usr_teacher1";
+    private static final String FILE_DB = "bootstrap-resume-test.db";
+    private static final int SCALE_TOTAL = 7618;
+
+    private Context context;
+    private MukuyuNativeDatabase db;
+    private FakeServer server;
+    private SyncManifestStore manifestStore;
+    private final List<Long> sleeps = new ArrayList<Long>();
+
+    static final class FakeServer implements SyncTransport {
+        static final int MODE_NORMAL = 0;
+        /** complete=true on every page, cursor still offered. */
+        static final int MODE_PREMATURE_COMPLETE = 1;
+        /** Final page complete=true but still offers a cursor. */
+        static final int MODE_COMPLETE_WITH_CURSOR = 2;
+        /** Serve only serveLimit rows, then complete with no cursor. */
+        static final int MODE_SHORT_NO_CURSOR = 3;
+
+        int mode = MODE_NORMAL;
+        int serveLimit = -1;
+        /** Bootstrap requests at/after this offset drop (kill proxy). */
+        int failFromOffset = -1;
+        int ioFailures;
+        int http503Failures;
+        int http429Failures;
+        long pullNextSeqOverride = -1;
+        int bootstrapCalls;
+        int pushCalls;
+        final List<String> bootstrapCursors = new ArrayList<String>();
+        final List<String> pushedOperationIds = new ArrayList<String>();
+        List<JSONObject> rows = new ArrayList<JSONObject>();
+        final Map<String, Integer> counts = new LinkedHashMap<String, Integer>();
+
+        void buildScale() throws Exception {
+            rows = new ArrayList<JSONObject>();
+            counts.clear();
+            for (int i = 0; i < 6; i++) {
+                add("grades", "grd_" + i, new JSONObject()
+                        .put("id", "grd_" + i).put("name", "Grade " + i)
+                        .put("level", i).put("reportTitle", "Grade " + i));
+            }
+            for (int i = 0; i < 12; i++) {
+                add("streams", "str_" + i, new JSONObject()
+                        .put("id", "str_" + i).put("gradeId", "grd_" + (i % 6))
+                        .put("name", "Stream " + i).put("classTeacherLabel", "")
+                        .put("sort", i));
+            }
+            for (int i = 0; i < 10; i++) {
+                add("subjects", "sub_" + i, new JSONObject()
+                        .put("id", "sub_" + i).put("name", "Subject " + i)
+                        .put("shortName", "S" + i).put("sort", i));
+            }
+            for (int i = 0; i < 3; i++) {
+                add("exams", "exm_" + i, new JSONObject()
+                        .put("id", "exm_" + i).put("name", "Exam " + i)
+                        .put("code", "E" + i).put("sort", i));
+            }
+            for (int i = 0; i < 2; i++) {
+                add("academic_years", "yr_" + i, new JSONObject()
+                        .put("id", "yr_" + i).put("name", "202" + i).put("sort", i));
+            }
+            for (int i = 0; i < 3; i++) {
+                add("terms", "trm_" + i, new JSONObject()
+                        .put("id", "trm_" + i).put("name", "Term " + i).put("sort", i));
+            }
+            add("mark_controls", "yr_0|trm_0|exm_0", new JSONObject()
+                    .put("yearId", "yr_0").put("termId", "trm_0")
+                    .put("examId", "exm_0").put("entryAllowed", true)
+                    .put("editAllowed", true));
+            add("assignments", "asg_0", new JSONObject()
+                    .put("id", "asg_0").put("userId", ACCOUNT)
+                    .put("kind", "subject").put("gradeId", "grd_0")
+                    .put("streamId", "str_0").put("subjectId", "sub_0"));
+            for (int i = 0; i < 600; i++) {
+                add("learners", "lrn_" + i, new JSONObject()
+                        .put("id", "lrn_" + i).put("roll", i)
+                        .put("fullName", "Learner " + i).put("gender", "F")
+                        .put("gradeId", "grd_" + (i % 6))
+                        .put("streamId", "str_" + (i % 12))
+                        .put("status", "active")
+                        .put("admissionNumber", "ADM" + i)
+                        .put("cohortYear", "2026"));
+            }
+            int marks = SCALE_TOTAL - rows.size();
+            for (int i = 0; i < marks; i++) {
+                String learner = "lrn_" + (i % 600);
+                String subject = "sub_" + ((i / 600) % 10);
+                String exam = "exm_" + ((i / 6000) % 3);
+                add("marks", learner + "|" + subject + "|" + exam + "|yr_0|trm_0",
+                        new JSONObject()
+                                .put("learnerId", learner).put("subjectId", subject)
+                                .put("examId", exam).put("score", 40 + (i % 60))
+                                .put("yearId", "yr_0").put("termId", "trm_0")
+                                .put("gradeId", "grd_0").put("streamId", "str_0")
+                                .put("status", "entered"));
+            }
+            assertEquals(SCALE_TOTAL, rows.size());
+        }
+
+        void buildSmall(List<JSONObject> smallRows) {
+            rows = smallRows;
+            counts.clear();
+            for (JSONObject row : rows) {
+                String entity = row.optString("entity");
+                Integer soFar = counts.get(entity);
+                counts.put(entity, (soFar == null ? 0 : soFar) + 1);
+            }
+        }
+
+        private void add(String entity, String key, JSONObject data) throws Exception {
+            rows.add(row(entity, key, data));
+            Integer soFar = counts.get(entity);
+            counts.put(entity, (soFar == null ? 0 : soFar) + 1);
+        }
+
+        static JSONObject row(String entity, String key, JSONObject data) throws Exception {
+            JSONObject row = new JSONObject();
+            row.put("entity", entity);
+            row.put("key", key);
+            row.put("version", 1);
+            SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(entity);
+            row.put("hash", def == null ? "unknownhash"
+                    : CanonicalJson.rowHash(def.fields, data));
+            row.put("data", data);
+            return row;
+        }
+
+        @Override
+        public Response execute(String method, String path, String token, String body)
+                throws IOException {
+            try {
+                if (path.endsWith("/capabilities")) {
+                    return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
+                            + "\"registryVersion\":1,\"minAppVersionCode\":0,"
+                            + "\"enrolment\":{\"teacher\":true},"
+                            + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
+                            + "\"pull\":true,\"push\":true},"
+                            + "\"requestId\":\"req_c\","
+                            + "\"serverTime\":\"2026-12-19T00:00:00.000Z\"}");
+                }
+                if (path.endsWith("/auth/login")) {
+                    return json("{\"deviceId\":\"dev_1\",\"deviceToken\":\"faketoken123\","
+                            + "\"tokenExpiresAt\":\"2027-01-18T00:00:00.000Z\","
+                            + "\"actor\":{\"id\":\"" + ACCOUNT + "\","
+                            + "\"email\":\"teacher@example.invalid\","
+                            + "\"fullName\":\"Test Teacher\",\"role\":\"teacher\","
+                            + "\"learnerId\":null,\"isDeputy\":false},"
+                            + "\"capabilities\":{},\"dataScopeVersion\":\"scope1\","
+                            + "\"capabilityVersion\":\"cap1\","
+                            + "\"offlineGrant\":{\"grantId\":\"grt_1\","
+                            + "\"validUntil\":\"2099-01-01T00:00:00.000Z\"},"
+                            + "\"sync\":{\"epoch\":1,\"highWaterSeq\":10},"
+                            + "\"requestId\":\"req_l\","
+                            + "\"serverTime\":\"2026-12-19T00:00:00.000Z\"}");
+                }
+                if (path.endsWith("/sync/bootstrap")) {
+                    bootstrapCalls++;
+                    JSONObject request = new JSONObject(body);
+                    String cursor = request.has("cursor")
+                            ? request.getString("cursor") : null;
+                    bootstrapCursors.add(cursor);
+                    int offset = cursor == null ? 0
+                            : Integer.parseInt(cursor.substring("off:".length()));
+                    if (http429Failures > 0) {
+                        http429Failures--;
+                        Map<String, String> headers = new HashMap<String, String>();
+                        headers.put("Retry-After", "2");
+                        return new Response(429,
+                                "{\"error\":{\"code\":\"RATE_LIMITED\","
+                                        + "\"message\":\"Slow down.\",\"retryable\":true},"
+                                        + "\"requestId\":\"req_429\","
+                                        + "\"serverTime\":\"2026-12-19T00:00:00.000Z\"}",
+                                headers);
+                    }
+                    if (http503Failures > 0) {
+                        http503Failures--;
+                        return new Response(503,
+                                "{\"error\":{\"code\":\"INTERNAL\","
+                                        + "\"message\":\"Unavailable.\",\"retryable\":true},"
+                                        + "\"requestId\":\"req_503\","
+                                        + "\"serverTime\":\"2026-12-19T00:00:00.000Z\"}",
+                                new HashMap<String, String>());
+                    }
+                    if (ioFailures > 0) {
+                        ioFailures--;
+                        throw new IOException("simulated blip");
+                    }
+                    if (failFromOffset >= 0 && offset >= failFromOffset) {
+                        throw new IOException("simulated drop");
+                    }
+                    return json(bootstrapPage(offset));
+                }
+                if (path.endsWith("/sync/pull")) {
+                    JSONObject request = new JSONObject(body);
+                    long since = request.optLong("sinceSeq", 0);
+                    long nextSeq = pullNextSeqOverride >= 0
+                            ? pullNextSeqOverride : Math.max(since, 12);
+                    JSONObject page = new JSONObject();
+                    page.put("epoch", 1);
+                    page.put("changes", new JSONArray());
+                    page.put("nextSeq", nextSeq);
+                    page.put("highWaterSeq", Math.max(nextSeq, 12));
+                    page.put("hasMore", false);
+                    page.put("directives", new JSONArray());
+                    page.put("dataScopeVersion", "scope1");
+                    page.put("capabilityVersion", "cap1");
+                    page.put("pageHash", CanonicalJson.sha256Hex(
+                            CanonicalJson.canonicalize(new JSONArray())));
+                    page.put("requestId", "req_pull");
+                    page.put("serverTime", "2026-12-19T00:00:00.000Z");
+                    return json(page.toString());
+                }
+                if (path.endsWith("/sync/checkpoint")) {
+                    return json("{\"epoch\":1,\"ackedSeq\":12,\"highWaterSeq\":12,"
+                            + "\"requestId\":\"req_k\","
+                            + "\"serverTime\":\"2026-12-19T00:00:00.000Z\"}");
+                }
+                if (path.endsWith("/sync/push")) {
+                    pushCalls++;
+                    JSONObject request = new JSONObject(body);
+                    JSONArray ops = request.getJSONArray("operations");
+                    JSONArray results = new JSONArray();
+                    for (int i = 0; i < ops.length(); i++) {
+                        JSONObject op = ops.getJSONObject(i);
+                        pushedOperationIds.add(op.getString("operationId"));
+                        JSONObject result = new JSONObject();
+                        result.put("operationId", op.getString("operationId"));
+                        result.put("entity", op.getString("entity"));
+                        result.put("key", op.getString("key"));
+                        result.put("status", "applied");
+                        result.put("version", 5);
+                        result.put("hash", "appliedhash");
+                        result.put("seq", 13);
+                        results.put(result);
+                    }
+                    JSONObject out = new JSONObject();
+                    out.put("results", results);
+                    out.put("requestId", "req_p");
+                    out.put("serverTime", "2026-12-19T00:00:00.000Z");
+                    return json(out.toString());
+                }
+                return new Response(404, "{}", new HashMap<String, String>());
+            } catch (IOException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
+        }
+
+        private Response json(String body) {
+            return new Response(200, body, new HashMap<String, String>());
+        }
+
+        private String bootstrapPage(int offset) throws Exception {
+            int limit = mode == MODE_SHORT_NO_CURSOR && serveLimit >= 0
+                    ? Math.min(serveLimit, rows.size()) : rows.size();
+            int end = Math.min(offset + 500, limit);
+            JSONArray pageRows = new JSONArray();
+            JSONArray hashRows = new JSONArray();
+            for (int i = offset; i < end; i++) {
+                JSONObject row = rows.get(i);
+                pageRows.put(row);
+                JSONObject entry = new JSONObject();
+                entry.put("entity", row.getString("entity"));
+                entry.put("key", row.getString("key"));
+                entry.put("version", row.getLong("version"));
+                entry.put("hash", row.getString("hash"));
+                hashRows.put(entry);
+            }
+            boolean lastServed = end >= limit;
+            boolean complete;
+            String nextCursor;
+            switch (mode) {
+                case MODE_PREMATURE_COMPLETE:
+                    complete = true;
+                    nextCursor = lastServed ? null : "off:" + end;
+                    break;
+                case MODE_COMPLETE_WITH_CURSOR:
+                    complete = lastServed;
+                    nextCursor = "off:" + end;
+                    break;
+                case MODE_SHORT_NO_CURSOR:
+                    complete = lastServed;
+                    nextCursor = lastServed ? null : "off:" + end;
+                    break;
+                default:
+                    complete = lastServed;
+                    nextCursor = lastServed ? null : "off:" + end;
+                    break;
+            }
+            JSONObject countsJson = new JSONObject();
+            for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+                countsJson.put(entry.getKey(), entry.getValue().intValue());
+            }
+            JSONObject manifest = new JSONObject();
+            manifest.put("epoch", 1);
+            manifest.put("snapshotSeq", 10);
+            manifest.put("dataScopeVersion", "scope1");
+            manifest.put("counts", countsJson);
+            JSONObject page = new JSONObject();
+            page.put("epoch", 1);
+            page.put("snapshotSeq", 10);
+            page.put("dataScopeVersion", "scope1");
+            page.put("registryVersion", 1);
+            page.put("rows", pageRows);
+            page.put("nextCursor", nextCursor == null ? JSONObject.NULL : nextCursor);
+            page.put("complete", complete);
+            page.put("counts", countsJson);
+            page.put("manifestHash",
+                    CanonicalJson.sha256Hex(CanonicalJson.canonicalize(manifest)));
+            page.put("pageHash",
+                    CanonicalJson.sha256Hex(CanonicalJson.canonicalize(hashRows)));
+            page.put("requestId", "req_b");
+            page.put("serverTime", "2026-12-19T00:00:00.000Z");
+            return page.toString();
+        }
+    }
+
+    @Before
+    public void setUp() throws Exception {
+        context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        context.deleteDatabase(FILE_DB);
+        db = Room.inMemoryDatabaseBuilder(context, MukuyuNativeDatabase.class)
+                .allowMainThreadQueries()
+                .build();
+        server = new FakeServer();
+        server.buildScale();
+        manifestStore = new SyncManifestStore(context);
+        manifestStore.clear(ACCOUNT);
+        context.getSharedPreferences("mukuyu_provisioning_state", Context.MODE_PRIVATE)
+                .edit().clear().commit();
+        sleeps.clear();
+    }
+
+    @After
+    public void tearDown() {
+        if (db != null) db.close();
+        if (manifestStore != null) manifestStore.clear(ACCOUNT);
+        context.deleteDatabase(FILE_DB);
+    }
+
+    private SyncEngine engine(boolean pushEnabled) {
+        SyncEngine engine = new SyncEngine(db, ACCOUNT, "",
+                new NativeSyncFlags(true, pushEnabled,
+                        NativeSyncFlags.DEFAULT_BASE_URL),
+                new NativeSyncClient(server), manifestStore);
+        engine.setSleeper(new SyncEngine.Sleeper() {
+            @Override public void sleep(long millis) {
+                sleeps.add(millis);
+            }
+        });
+        return engine;
+    }
+
+    @Test
+    public void scaleBootstrap7618Across16PagesCompletes() {
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertEquals(16, server.bootstrapCalls);
+        SyncStateEntity state = db.syncDao().syncState(ACCOUNT);
+        assertTrue(state.bootstrapComplete);
+        assertNull(state.bootstrapCursor);
+        SyncManifestStore.Manifest manifest = manifestStore.load(ACCOUNT);
+        assertNotNull(manifest);
+        assertTrue(manifest.pagesComplete);
+        assertNotNull(manifest.completedAt);
+        assertEquals(SCALE_TOTAL, manifest.totalExpected());
+        assertEquals(SCALE_TOTAL, manifest.totalApplied());
+        assertEquals(600, db.learnerDao().learnerCount(ACCOUNT));
+    }
+
+    @Test
+    public void prematureCompleteAt2500KeepsPaging() {
+        server.mode = FakeServer.MODE_PREMATURE_COMPLETE;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        // complete=true from page 1 (500/7618, 2500/7618, ...) must not
+        // stop the download while counts are short and a cursor exists.
+        assertEquals(16, server.bootstrapCalls);
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertEquals(SCALE_TOTAL, manifestStore.load(ACCOUNT).totalApplied());
+    }
+
+    @Test
+    public void completeWithNonNullCursorFullCountClearsCursor() {
+        server.mode = FakeServer.MODE_COMPLETE_WITH_CURSOR;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertEquals(16, server.bootstrapCalls);
+        SyncStateEntity state = db.syncDao().syncState(ACCOUNT);
+        assertTrue(state.bootstrapComplete);
+        assertNull("cursor must be durably cleared on genuine completion",
+                state.bootstrapCursor);
+    }
+
+    @Test
+    public void shortWithNoCursorIsIntegrityErrorNamingCountsThenRecovers() {
+        server.mode = FakeServer.MODE_SHORT_NO_CURSOR;
+        server.serveLimit = 2500;
+        SyncEngine.SyncOutcome failed = engine(false).syncNow("token");
+        assertEquals("INTEGRITY_FAILED", failed.errorCode);
+        assertTrue(failed.errorMessage, failed.errorMessage.contains("2500"));
+        assertTrue(failed.errorMessage, failed.errorMessage.contains("7618"));
+        assertFalse(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        // Stored rows are kept; the next attempt re-downloads cleanly.
+        assertTrue(db.learnerDao().learnerCount(ACCOUNT) > 0);
+        server.mode = FakeServer.MODE_NORMAL;
+        server.serveLimit = -1;
+        SyncEngine.SyncOutcome recovered = engine(false).syncNow("token");
+        assertNull(recovered.errorMessage, recovered.errorCode);
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertEquals(600, db.learnerDao().learnerCount(ACCOUNT));
+    }
+
+    @Test
+    public void resumeAfterKillContinuesFromPersistedCursor() {
+        db.close();
+        db = Room.databaseBuilder(context, MukuyuNativeDatabase.class, FILE_DB)
+                .allowMainThreadQueries()
+                .build();
+        server.failFromOffset = 2500;
+        SyncEngine.SyncOutcome first = engine(false).syncNow("token");
+        assertEquals("NETWORK", first.errorCode);
+        SyncStateEntity state = db.syncDao().syncState(ACCOUNT);
+        assertFalse(state.bootstrapComplete);
+        assertEquals("off:2500", state.bootstrapCursor);
+        assertEquals(2500, manifestStore.load(ACCOUNT).totalApplied());
+
+        // Kill proxy: close and reopen the same database file, new
+        // engine instance. Resume must not restart from zero.
+        db.close();
+        db = Room.databaseBuilder(context, MukuyuNativeDatabase.class, FILE_DB)
+                .allowMainThreadQueries()
+                .build();
+        server.failFromOffset = -1;
+        server.bootstrapCursors.clear();
+        SyncEngine.SyncOutcome second = engine(false).syncNow("token");
+        assertNull(second.errorMessage, second.errorCode);
+        assertEquals("off:2500", server.bootstrapCursors.get(0));
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertEquals(SCALE_TOTAL, manifestStore.load(ACCOUNT).totalApplied());
+    }
+
+    @Test
+    public void manifestSelfHealRebuildsWhenLocalCountsAgree() throws Exception {
+        server.buildSmall(smallRows());
+        assertNull(engine(false).syncNow("token").errorCode);
+        // Simulate the lost async manifest write: state says complete,
+        // manifest stamp/flag gone.
+        SyncManifestStore.Manifest manifest = manifestStore.load(ACCOUNT);
+        manifest.completedAt = null;
+        manifest.pagesComplete = false;
+        manifest.appliedCounts.clear();
+        manifestStore.save(ACCOUNT, manifest);
+        int callsBefore = server.bootstrapCalls;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertEquals("heal must not re-download", callsBefore, server.bootstrapCalls);
+        manifest = manifestStore.load(ACCOUNT);
+        assertTrue(manifest.pagesComplete);
+        assertNotNull(manifest.completedAt);
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+    }
+
+    @Test
+    public void manifestSelfHealRebootstrapsWhenLocalCountsDisagree() throws Exception {
+        server.buildSmall(smallRows());
+        assertNull(engine(false).syncNow("token").errorCode);
+        SyncManifestStore.Manifest manifest = manifestStore.load(ACCOUNT);
+        manifest.completedAt = null;
+        manifest.pagesComplete = false;
+        manifestStore.save(ACCOUNT, manifest);
+        // Local data no longer matches the manifest promise.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "UPDATE learners SET is_tombstone = 1 WHERE account_id = ?",
+                new Object[]{ACCOUNT});
+        int callsBefore = server.bootstrapCalls;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertTrue("disagreement must re-bootstrap",
+                server.bootstrapCalls > callsBefore);
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertEquals(1, db.learnerDao().learnerCount(ACCOUNT));
+    }
+
+    @Test
+    public void pullNextSeqRegressionNeverRewindsCursor() throws Exception {
+        server.buildSmall(smallRows());
+        assertNull(engine(false).syncNow("token").errorCode);
+        long cursorBefore = db.syncDao().syncState(ACCOUNT).cursorSeq;
+        assertEquals(12, cursorBefore);
+        server.pullNextSeqOverride = 3;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertEquals(cursorBefore, db.syncDao().syncState(ACCOUNT).cursorSeq);
+    }
+
+    @Test
+    public void transientPageFailuresRetryWithBackoffAndRetryAfter() throws Exception {
+        server.buildSmall(smallRows());
+        server.ioFailures = 2;
+        server.http503Failures = 1;
+        server.http429Failures = 1;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertEquals(4, sleeps.size());
+        boolean retryAfterRespected = false;
+        for (Long sleep : sleeps) {
+            if (sleep >= 2000) retryAfterRespected = true;
+        }
+        assertTrue("Retry-After: 2 must be respected", retryAfterRespected);
+    }
+
+    @Test
+    public void unknownAndUnmappedRowsCountTowardProgress() throws Exception {
+        List<JSONObject> rows = new ArrayList<JSONObject>();
+        rows.add(FakeServer.row("grades", "grd_1", new JSONObject()
+                .put("id", "grd_1").put("name", "Grade 1").put("level", 1)
+                .put("reportTitle", "Grade 1")));
+        rows.add(FakeServer.row("admission_number_settings", "1", new JSONObject()
+                .put("id", 1).put("prefix", "ADM").put("includeYear", true)
+                .put("numberDigits", 4)));
+        rows.add(FakeServer.row("future_entity", "x1", new JSONObject()
+                .put("id", "x1")));
+        server.buildSmall(rows);
+        final int[] lastProgress = new int[2];
+        SyncEngine engine = engine(false);
+        engine.setProgressListener(new SyncEngine.ProgressListener() {
+            @Override public void onProgress(String stage, int applied, int expected) {
+                if ("bootstrap".equals(stage)) {
+                    lastProgress[0] = applied;
+                    lastProgress[1] = expected;
+                }
+            }
+        });
+        SyncEngine.SyncOutcome outcome = engine.syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertEquals(3, lastProgress[0]);
+        assertEquals(3, lastProgress[1]);
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+    }
+
+    @Test
+    public void pageRowsSortedByDependencyRankForForeignKeys() throws Exception {
+        // Child rows first in the page: applying in server order would
+        // fail foreign keys; rank sorting must store parents first.
+        List<JSONObject> rows = smallRows();
+        Collections.reverse(rows);
+        server.buildSmall(rows);
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertEquals(1, db.learnerDao().learnerCount(ACCOUNT));
+    }
+
+    @Test
+    public void constraintFailureIsIntegrityErrorNamingEntityAndKey() throws Exception {
+        List<JSONObject> rows = new ArrayList<JSONObject>();
+        rows.add(FakeServer.row("learners", "lrn_orphan", new JSONObject()
+                .put("id", "lrn_orphan").put("roll", 1)
+                .put("fullName", "Orphan").put("gender", "F")
+                .put("gradeId", "grd_missing").put("streamId", "str_missing")
+                .put("status", "active").put("admissionNumber", "ADM9")
+                .put("cohortYear", "2026")));
+        server.buildSmall(rows);
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertEquals("INTEGRITY_FAILED", outcome.errorCode);
+        assertTrue(outcome.errorMessage, outcome.errorMessage.contains("learners"));
+        assertTrue(outcome.errorMessage, outcome.errorMessage.contains("lrn_orphan"));
+        assertFalse(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+    }
+
+    @Test
+    public void scaleProvisionReadyOfflineWriteRestartSyncExactlyOnce() throws Exception {
+        db.close();
+        db = Room.databaseBuilder(context, MukuyuNativeDatabase.class, FILE_DB)
+                .allowMainThreadQueries()
+                .build();
+        final boolean[] pinEnrolled = new boolean[1];
+        FirstSyncCoordinator coordinator = new FirstSyncCoordinator(
+                context, db,
+                new NativeSyncFlags(true, true, NativeSyncFlags.DEFAULT_BASE_URL),
+                new ProvisioningFlags(true),
+                new NativeSyncClient(server),
+                new FirstSyncCoordinator.TokenWrapper() {
+                    @Override public String wrap(String token) { return "wrapped:" + token; }
+                    @Override public String unwrap(String cipher) {
+                        return cipher.replace("wrapped:", "");
+                    }
+                },
+                new FirstSyncCoordinator.PinEnroller() {
+                    @Override public boolean isEnrolled(String accountId) {
+                        return pinEnrolled[0];
+                    }
+                    @Override public void enrol(String accountId, String role,
+                                                String grantValidUntil) {
+                        pinEnrolled[0] = true;
+                    }
+                });
+        FirstSyncCoordinator.Result result = coordinator.provision(
+                "teacher@example.invalid", "fake-password",
+                "install-bootstrap-resume", "Test");
+        assertTrue("expected READY, got " + result.failureCode + ": "
+                + result.failureMessage, result.ready);
+        assertEquals("OFFLINE MODE READY", result.report.banner());
+        assertEquals(SCALE_TOTAL, result.report.expectedRows);
+        ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
+                db, manifestStore).verify(ACCOUNT, -1, System.currentTimeMillis());
+        assertTrue(report.detail(), report.isReady());
+
+        // Offline PIN unlock (fake test PIN only).
+        OfflineAuthManager auth = new OfflineAuthManager(
+                new InMemoryOfflineAuthStorage(),
+                new OuterWrap() {
+                    @Override public byte[] wrap(byte[] plaintext) {
+                        return plaintext.clone();
+                    }
+                    @Override public byte[] unwrap(byte[] wrapped) {
+                        return wrapped.clone();
+                    }
+                },
+                new AndroidAuthClock());
+        char[] pin = {'1', '2', '3', '4', '5', '6'};
+        auth.enrol(pin, ACCOUNT, RoleCategory.STAFF,
+                System.currentTimeMillis(), 100_000);
+        assertEquals(OfflineAuthManager.UnlockStatus.WRONG_PIN,
+                auth.unlock(new char[]{'9', '9', '9', '9', '9', '9'}).status);
+        assertEquals(OfflineAuthManager.UnlockStatus.SUCCESS, auth.unlock(pin).status);
+
+        // Offline write, then restart proxy (close/reopen same file).
+        MarksRepository.Selection selection = new MarksRepository.Selection();
+        selection.gradeId = "grd_0";
+        selection.streamId = "str_0";
+        selection.subjectId = "sub_0";
+        selection.examId = "exm_0";
+        selection.yearId = "yr_0";
+        selection.termId = "trm_0";
+        new MarksRepository(db, ACCOUNT, "").saveSheet(selection,
+                Collections.singletonList(
+                        new MarksRepository.Entry("lrn_0", "91")),
+                System.currentTimeMillis());
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        db.close();
+        db = Room.databaseBuilder(context, MukuyuNativeDatabase.class, FILE_DB)
+                .allowMainThreadQueries()
+                .build();
+        MarkEntity mark = db.marksDao().mark(
+                ACCOUNT, "lrn_0", "sub_0", "exm_0", "yr_0", "trm_0");
+        assertNotNull(mark);
+        assertEquals(91.0, mark.score, 0.001);
+        assertEquals("pending", mark.syncState);
+        assertEquals(600, db.learnerDao().learnerCount(ACCOUNT));
+
+        // Reconnect: pushed exactly once, second sync sends nothing.
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("faketoken123");
+        assertNull(outcome.errorMessage, outcome.errorCode);
+        assertNotNull(outcome.push);
+        assertEquals(1, outcome.push.applied);
+        assertEquals(1, server.pushedOperationIds.size());
+        int pushCalls = server.pushCalls;
+        engine(true).syncNow("faketoken123");
+        assertEquals(pushCalls, server.pushCalls);
+        assertEquals(1, server.pushedOperationIds.size());
+    }
+
+    private List<JSONObject> smallRows() throws Exception {
+        List<JSONObject> rows = new ArrayList<JSONObject>();
+        rows.add(FakeServer.row("grades", "grd_1", new JSONObject()
+                .put("id", "grd_1").put("name", "Grade 1").put("level", 1)
+                .put("reportTitle", "Grade 1")));
+        rows.add(FakeServer.row("streams", "str_1", new JSONObject()
+                .put("id", "str_1").put("gradeId", "grd_1").put("name", "East")
+                .put("classTeacherLabel", "").put("sort", 1)));
+        rows.add(FakeServer.row("subjects", "sub_1", new JSONObject()
+                .put("id", "sub_1").put("name", "Mathematics")
+                .put("shortName", "MATH").put("sort", 1)));
+        rows.add(FakeServer.row("exams", "exm_1", new JSONObject()
+                .put("id", "exm_1").put("name", "Midterm").put("code", "MID")
+                .put("sort", 1)));
+        rows.add(FakeServer.row("academic_years", "yr_1", new JSONObject()
+                .put("id", "yr_1").put("name", "2026").put("sort", 1)));
+        rows.add(FakeServer.row("terms", "trm_1", new JSONObject()
+                .put("id", "trm_1").put("name", "Term 1").put("sort", 1)));
+        rows.add(FakeServer.row("learners", "lrn_1", new JSONObject()
+                .put("id", "lrn_1").put("roll", 1).put("fullName", "Test Learner")
+                .put("gender", "F").put("gradeId", "grd_1").put("streamId", "str_1")
+                .put("status", "active").put("admissionNumber", "ADM1")
+                .put("cohortYear", "2026")));
+        rows.add(FakeServer.row("marks", "lrn_1|sub_1|exm_1|yr_1|trm_1",
+                new JSONObject()
+                        .put("learnerId", "lrn_1").put("subjectId", "sub_1")
+                        .put("examId", "exm_1").put("score", 80)
+                        .put("yearId", "yr_1").put("termId", "trm_1")
+                        .put("gradeId", "grd_1").put("streamId", "str_1")
+                        .put("status", "entered")));
+        return rows;
+    }
+}

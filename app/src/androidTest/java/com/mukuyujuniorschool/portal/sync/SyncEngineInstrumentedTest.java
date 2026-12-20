@@ -43,7 +43,8 @@ public final class SyncEngineInstrumentedTest {
     /** Minimal contract-faithful fake: capabilities/bootstrap/pull/push/checkpoint. */
     static final class FakeServer implements SyncTransport {
         boolean pushFeature;
-        boolean failBootstrapPage2Once;
+        /** Fail page 2 this many times before serving it. */
+        int failBootstrapPage2Times;
         /** Page 1, second row: row hash wrong (page hash still valid). */
         boolean corruptBootstrapSecondRow;
         /** Pull page: one good change, then a bad-hash change. */
@@ -78,8 +79,8 @@ public final class SyncEngineInstrumentedTest {
                     bootstrapCalls++;
                     JSONObject request = new JSONObject(body);
                     boolean secondPage = request.has("cursor");
-                    if (secondPage && failBootstrapPage2Once) {
-                        failBootstrapPage2Once = false;
+                    if (secondPage && failBootstrapPage2Times > 0) {
+                        failBootstrapPage2Times--;
                         throw new IOException("simulated drop");
                     }
                     return json(bootstrapPage(secondPage));
@@ -330,7 +331,11 @@ public final class SyncEngineInstrumentedTest {
 
     @Test
     public void bootstrapResumesAfterInterruptionAndCompletesOnlyAfterDelta() {
-        server.failBootstrapPage2Once = true;
+        // Exactly one run's worth of attempts (initial try +
+        // MAX_PAGE_RETRIES in-run retries), so the first run fails
+        // and the next run must resume from the persisted cursor.
+        // More than this would also exhaust the resumed run.
+        server.failBootstrapPage2Times = 1 + SyncEngine.MAX_PAGE_RETRIES;
         SyncEngine.SyncOutcome first = engine(false).syncNow("token");
         assertEquals("NETWORK", first.errorCode);
         SyncStateEntity state = db.syncDao().syncState(ACCOUNT);

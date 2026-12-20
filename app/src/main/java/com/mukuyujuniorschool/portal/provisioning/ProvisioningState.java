@@ -89,6 +89,9 @@ public final class ProvisioningState {
                 .putString("failureCode", failureCode)
                 .putString("failureMessage", failureMessage)
                 .putString("updatedAt", updatedAt)
-                .apply();
+                // Synchronous: an async apply() lost on process death
+                // left the setup screen believing enrolment had never
+                // started, so Check again could not resume it.
+                .commit();
     }
 }

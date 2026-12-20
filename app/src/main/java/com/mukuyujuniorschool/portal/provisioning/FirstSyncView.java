@@ -38,6 +38,7 @@ public final class FirstSyncView extends LinearLayout {
     private final TextView modules;
     private final ProgressBar progress;
     private final Button actionButton;
+    private final Button testButton;
 
     public FirstSyncView(Context context, final Listener listener) {
         super(context);
@@ -87,7 +88,7 @@ public final class FirstSyncView extends LinearLayout {
         });
         addView(actionButton);
 
-        Button testButton = new Button(context);
+        testButton = new Button(context);
         testButton.setText("Test offline readiness");
         testButton.setMinHeight(dp(48));
         testButton.setBackgroundColor(CARD);
@@ -107,8 +108,23 @@ public final class FirstSyncView extends LinearLayout {
         banner.setText(stage == ProvisioningState.Stage.READY
                 ? "OFFLINE MODE READY" : "Setting up offline mode");
         detail.setText(detailText);
-        actionButton.setText(stage == ProvisioningState.Stage.FAILED
-                ? "Resume setup" : "Continue");
+        boolean downloading = stage == ProvisioningState.Stage.CAPABILITIES
+                || stage == ProvisioningState.Stage.LOGIN
+                || stage == ProvisioningState.Stage.PIN_SETUP
+                || stage == ProvisioningState.Stage.BOOTSTRAP
+                || stage == ProvisioningState.Stage.DELTA
+                || stage == ProvisioningState.Stage.VERIFY;
+        // While a download is running the buttons must not invite a
+        // tap that does nothing (or worse, restarts the flow): label
+        // and disable them until the stage settles.
+        actionButton.setText(downloading ? "Downloading… keep the app open"
+                : stage == ProvisioningState.Stage.FAILED
+                        ? "Resume setup" : "Continue");
+        actionButton.setEnabled(!downloading);
+        testButton.setText(downloading
+                ? "Test offline readiness (after download)"
+                : "Test offline readiness");
+        testButton.setEnabled(!downloading);
         setContentDescription(banner.getText() + ". " + detailText);
     }
 
@@ -123,7 +139,7 @@ public final class FirstSyncView extends LinearLayout {
             int doneCount = done == null ? 0 : done;
             appliedTotal += doneCount;
             expectedTotal += entry.getValue();
-            text.append(entry.getKey()).append(' ')
+            text.append(labelFor(entry.getKey())).append(' ')
                     .append(doneCount).append('/').append(entry.getValue())
                     .append('\n');
         }
@@ -151,10 +167,22 @@ public final class FirstSyncView extends LinearLayout {
             text.append("\nNot ready: ").append(report.state.name());
         }
         detail.setText(text.toString());
+        if (!report.isReady()) {
+            detail.append("\n" + report.detail());
+        }
         progress.setVisibility(report.isReady() ? GONE : VISIBLE);
+        actionButton.setEnabled(true);
+        testButton.setEnabled(true);
+        testButton.setText("Test offline readiness");
         actionButton.setText(report.isReady() ? "Done" : "Resume setup");
         setContentDescription(banner.getText() + ". " + text);
         announceForAccessibility(banner.getText().toString());
+    }
+
+    private static String labelFor(String key) {
+        if ("bootstrap".equals(key)) return "Records downloaded";
+        if ("pull".equals(key)) return "Updates applied";
+        return key;
     }
 
     private int dp(int value) {
