@@ -69,6 +69,34 @@ public final class ShellRoutingTest {
     }
 
     @Test
+    public void offlineColdStartCoreTabsAreNativeForStaffAndFamily() {
+        // Cold start (READY + PIN) lands in this shell offline; the
+        // core portal tabs must render natively with no network,
+        // in portal drawer order, for staff and family alike.
+        TabRouter router = TabRouter.defaults();
+        for (String role : new String[]{"super_admin", "teacher"}) {
+            java.util.List<String> visible = new java.util.ArrayList<String>();
+            for (ShellTabs.Tab tab : ShellTabs.visibleFor(role)) {
+                visible.add(tab.routeKey);
+            }
+            for (String core : new String[]{"home", "learners", "marks",
+                    "timetable", "services", "notifications", "analysis",
+                    "reports", "settings"}) {
+                assertTrue(role + " sees " + core, visible.contains(core));
+                assertEquals(role + " " + core, TabRouter.Resolution.NATIVE,
+                        router.resolve(core, false));
+            }
+        }
+        for (String core : new String[]{"results", "timetable",
+                "services", "notifications", "settings"}) {
+            assertTrue("parent sees " + core,
+                    ShellTabs.byRouteKey(core).visibleFor("parent"));
+            assertEquals(core, TabRouter.Resolution.NATIVE,
+                    router.resolve(core, false));
+        }
+    }
+
+    @Test
     public void brandContrastMeetsWcagForTextPairs() {
         assertTrue(BrandTokens.contrastRatio(BrandTokens.INK, BrandTokens.CARD) >= 4.5);
         assertTrue(BrandTokens.contrastRatio(BrandTokens.ON_NAVY, BrandTokens.NAVY) >= 4.5);

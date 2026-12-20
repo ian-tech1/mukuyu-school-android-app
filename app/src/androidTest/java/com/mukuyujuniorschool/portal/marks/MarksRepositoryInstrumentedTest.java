@@ -114,6 +114,54 @@ public final class MarksRepositoryInstrumentedTest {
     }
 
     @Test
+    public void savedMarkAndOutboxSurviveDatabaseReopen() {
+        // Process-death/restart persistence: file-backed database,
+        // save offline, close, reopen — mark and its pending outbox
+        // operation must both still be there (exactly-once sync
+        // depends on neither being lost without the other).
+        Context context = InstrumentationRegistry.getInstrumentation()
+                .getTargetContext();
+        String name = "marks-persistence-test.db";
+        context.deleteDatabase(name);
+        MukuyuNativeDatabase fileDb = Room.databaseBuilder(
+                        context, MukuyuNativeDatabase.class, name)
+                .allowMainThreadQueries().build();
+        try {
+            // Reuse the in-memory seed shape via a fresh repository
+            // over the file DB after copying the seeded rows is
+            // overkill; instead seed fileDb the same way setUp did.
+            MukuyuNativeDatabase previous = db;
+            db = fileDb;
+            repository = new MarksRepository(db, ACCOUNT, "school1");
+            seed(true);
+            repository.saveSheet(selection, Arrays.asList(
+                    new MarksRepository.Entry("l1", "74"),
+                    new MarksRepository.Entry("l2", "")),
+                    System.currentTimeMillis());
+            db = previous;
+            repository = new MarksRepository(db, ACCOUNT, "school1");
+        } finally {
+            fileDb.close();
+        }
+        MukuyuNativeDatabase reopened = Room.databaseBuilder(
+                        context, MukuyuNativeDatabase.class, name)
+                .allowMainThreadQueries().build();
+        try {
+            MarkEntity mark = reopened.marksDao().mark(
+                    ACCOUNT, "l1", "s1", "e1", "y1", "t1");
+            assertEquals(74.0, mark.score, 0.001);
+            assertEquals("pending", mark.syncState);
+            assertNull(reopened.marksDao().mark(
+                    ACCOUNT, "l2", "s1", "e1", "y1", "t1"));
+            assertEquals(1, reopened.syncDao()
+                    .outboxCountByState(ACCOUNT, "pending"));
+        } finally {
+            reopened.close();
+            context.deleteDatabase(name);
+        }
+    }
+
+    @Test
     public void invalidCellSavesNothing() {
         try {
             repository.saveSheet(selection, Arrays.asList(
