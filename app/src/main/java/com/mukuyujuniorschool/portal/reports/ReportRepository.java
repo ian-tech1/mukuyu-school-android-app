@@ -16,6 +16,7 @@ import com.mukuyujuniorschool.portal.structured.MarkEntity;
 import com.mukuyujuniorschool.portal.structured.AssignmentEntity;
 import com.mukuyujuniorschool.portal.structured.StaffDirectoryEntity;
 import com.mukuyujuniorschool.portal.structured.TermEntity;
+import com.mukuyujuniorschool.portal.sync.SyncTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -491,7 +492,9 @@ public final class ReportRepository {
                         mark.subjectId, mark.yearId, mark.termId,
                         learnerGrade.get(mark.learnerId), mark.score));
             }
-            String now = java.time.Instant.now().toString();
+            // SyncTime, not java.time.Instant (API 26+): minSdk is 23
+            // and a NoClassDefFoundError would escape the catch below.
+            String now = SyncTime.nowIso();
             for (String learnerId : learnerIds) {
                 PathwayCalculator.Estimate estimate =
                         PathwayCalculator.estimate(learnerId, marks,
