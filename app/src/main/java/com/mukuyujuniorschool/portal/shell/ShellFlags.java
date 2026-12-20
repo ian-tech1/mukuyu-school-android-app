@@ -23,19 +23,28 @@ public final class ShellFlags {
     public static final String KEY_TAB_ROUTES_CAPTURED_AT = "native_shell_tab_routes_at";
     public static final String KEY_TABLE_ZOOM = "native_shell_table_zoom";
     public static final String KEY_SELECTION_PREFIX = "native_shell_selection_";
+    public static final String KEY_ANIMATED_BACKGROUND =
+            "native_shell_animated_background";
 
     private final boolean shellEnabled;
     private final boolean compactDensity;
     private final float tableZoom;
+    private final boolean animatedBackground;
 
     public ShellFlags(boolean shellEnabled, boolean compactDensity) {
         this(shellEnabled, compactDensity, 1.0f);
     }
 
     public ShellFlags(boolean shellEnabled, boolean compactDensity, float tableZoom) {
+        this(shellEnabled, compactDensity, tableZoom, true);
+    }
+
+    public ShellFlags(boolean shellEnabled, boolean compactDensity,
+            float tableZoom, boolean animatedBackground) {
         this.shellEnabled = shellEnabled;
         this.compactDensity = compactDensity;
         this.tableZoom = clampZoom(tableZoom);
+        this.animatedBackground = animatedBackground;
     }
 
     public static ShellFlags disabled() { return new ShellFlags(false, false); }
@@ -45,7 +54,9 @@ public final class ShellFlags {
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         return new ShellFlags(prefs.getBoolean(KEY_SHELL_ENABLED, false),
                 prefs.getBoolean(KEY_DENSITY_COMPACT, false),
-                prefs.getFloat(KEY_TABLE_ZOOM, 1.0f));
+                prefs.getFloat(KEY_TABLE_ZOOM, 1.0f),
+                // Portal default display mode is animated.
+                prefs.getBoolean(KEY_ANIMATED_BACKGROUND, true));
     }
 
     public boolean shellEnabled() { return shellEnabled; }
@@ -55,6 +66,9 @@ public final class ShellFlags {
 
     /** Dense-table zoom, clamped to the design range 0.8x-1.6x. */
     public float tableZoom() { return tableZoom; }
+
+    /** Portal animated backdrop + card tint cycle (default on). */
+    public boolean animatedBackground() { return animatedBackground; }
 
     public static float clampZoom(float zoom) {
         if (Float.isNaN(zoom)) return 1.0f;
@@ -75,6 +89,11 @@ public final class ShellFlags {
     public static void saveCompactDensity(Context context, boolean compact) {
         context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_DENSITY_COMPACT, compact).apply();
+    }
+
+    public static void saveAnimatedBackground(Context context, boolean on) {
+        context.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_ANIMATED_BACKGROUND, on).apply();
     }
 
     public static void saveTableZoom(Context context, float zoom) {

@@ -51,6 +51,9 @@ public interface StructureDao {
     MarkControlEntity markControl(String accountId, String yearId, String termId, String examId);
     @Query("SELECT * FROM admission_number_settings WHERE account_id = :accountId AND is_tombstone = 0 LIMIT 1")
     AdmissionNumberSettingsEntity admissionNumberSettings(String accountId);
+    @Query("SELECT * FROM streams WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "ORDER BY grade_id, sort_order, name")
+    List<StreamEntity> streams(String accountId);
     @Query("SELECT COUNT(*) FROM grades WHERE account_id = :accountId AND is_tombstone = 0")
     int gradeCount(String accountId);
 }

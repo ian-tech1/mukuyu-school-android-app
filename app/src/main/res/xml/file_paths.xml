@@ -4,4 +4,6 @@
     <!-- Generated report-card PDFs (ReportFileActions.reportFile):
          cache/reports/, shared only via FileProvider grants. -->
     <cache-path name="report_cache" path="reports/" />
+    <!-- Camera captures for portal file-upload inputs. -->
+    <cache-path name="capture_cache" path="captures/" />
 </paths>

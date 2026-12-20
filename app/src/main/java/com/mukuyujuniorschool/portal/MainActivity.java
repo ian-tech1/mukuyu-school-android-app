@@ -43,6 +43,9 @@ import android.provider.Settings;
 import android.provider.MediaStore;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.JsPromptResult;
+import android.webkit.JsResult;
+import androidx.core.content.FileProvider;
 import android.net.http.SslError;
 import android.widget.Button;
 import android.widget.EditText;
@@ -77,7 +80,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
-    private static final String PORTAL_URL = "https://mukuyujs.vercel.app/";
+    private static final String PORTAL_URL = PortalOriginPolicy.PRIMARY_PORTAL_URL;
+    private static final String DISPLAY_PREFS = "mukuyu_display_mode";
+    private static final String KEY_DESKTOP_MODE = "desktop_mode";
     private static final int REQUEST_OFFLINE_DEVICE_UNLOCK = 4107;
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
@@ -138,7 +143,13 @@ public class MainActivity extends Activity {
     private boolean portalMainFrameRetried;
     private boolean nativeOfflineRouteOpened;
     private Button offlinePanelButton;
-    private long lastPdfDownloadId = -1L;
+    private long lastDownloadId = -1L;
+    private String lastDownloadName;
+    private String lastDownloadMime;
+    private Uri pendingCameraUri;
+    private File pendingCameraFile;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
     private ConnectivityManager.NetworkCallback networkCallback;
     private BroadcastReceiver downloadReceiver;
     private String pendingDownloadUrl;
@@ -175,11 +186,20 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // MainActivity is exported for https deep links to both portal
+        // hosts. An external ACTION_VIEW intent may only carry its data
+        // URL: strip every extra so another app cannot inject the
+        // internal force_desktop_portal / workspace-JSON extras.
+        if (isExternalViewIntent(getIntent())) {
+            Intent sanitized = new Intent(Intent.ACTION_VIEW, getIntent().getData());
+            setIntent(sanitized);
+        }
+        String deepLinkUrl = portalDeepLinkUrl(getIntent());
         // READY enrolment + no validated network: open the native
         // offline app (PIN unlock in OfflineSetupActivity), never a
         // WebView that can only fail without data bundles. This is
         // the cold-start/force-stop/reboot path.
-        if (isEnrolledReady() && !isNetworkAvailable()
+        if (isEnrolledReady() && !isNetworkAvailable() && deepLinkUrl == null
                 && !(getIntent() != null && getIntent()
                         .getBooleanExtra("force_desktop_portal", false))) {
             startActivity(new Intent(this,
@@ -229,9 +249,13 @@ public class MainActivity extends Activity {
         setupDownloadReceiver();
 
         findViewById(R.id.fullscreen_button).setOnClickListener(v -> setFullscreen(!fullscreen));
+        findViewById(R.id.fullscreen_button).setOnLongClickListener(v -> {
+            toggleDisplayMode();
+            return true;
+        });
         findViewById(R.id.back_button).setOnClickListener(v -> goBack());
         findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
-        findViewById(R.id.reload_button).setOnClickListener(v -> retryPortal());
+        findViewById(R.id.reload_button).setOnClickListener(v -> refreshPortal());
         findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
         findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
@@ -254,7 +278,9 @@ public class MainActivity extends Activity {
             com.mukuyujuniorschool.portal.sync.SyncScheduler.schedulePeriodic(this);
         }
 
-        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        String urlToLoad = deepLinkUrl != null && isNetworkAvailable()
+                ? deepLinkUrl
+                : OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
         if (urlToLoad == null) {
             if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) {
                 openOfflineFallback();
@@ -262,6 +288,8 @@ public class MainActivity extends Activity {
                 showOfflineError(PortalFallbackPolicy.unreachableMessage(
                         isNetworkAvailable(), isEnrolledReady()));
             }
+        } else if (deepLinkUrl != null && isNetworkAvailable()) {
+            portalWebView.loadUrl(urlToLoad);
         } else if (savedInstanceState != null) {
             if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(urlToLoad);
         } else {
@@ -302,6 +330,8 @@ public class MainActivity extends Activity {
     /** Native parity is selected explicitly online and automatically for a cached offline workspace. */
     private boolean shouldOpenNativePortal() {
         Intent intent = getIntent();
+        // A tapped portal link opens that page online, not the native shell.
+        if (portalDeepLinkUrl(intent) != null && isNetworkAvailable()) return false;
         if (intent != null && intent.getBooleanExtra("force_desktop_portal", false)) return false;
         if (intent != null && intent.getBooleanExtra("use_native_portal", false)) return true;
         // A fully validated, account-bound workspace is the offline application
@@ -322,7 +352,39 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (isExternalViewIntent(intent)) {
+            intent = new Intent(Intent.ACTION_VIEW, intent.getData());
+        }
         setIntent(intent);
+        String deepLinkUrl = portalDeepLinkUrl(intent);
+        if (deepLinkUrl == null) return;
+        if (portalWebView == null) {
+            // This instance routed to a native/offline surface; relaunch
+            // so the tapped portal page still opens.
+            Intent relaunch = new Intent(this, MainActivity.class);
+            relaunch.setAction(Intent.ACTION_VIEW);
+            relaunch.setData(Uri.parse(deepLinkUrl));
+            startActivity(relaunch);
+            finish();
+            return;
+        }
+        closeLoginPopup();
+        offlinePanel.setVisibility(View.GONE);
+        portalWebView.setVisibility(View.VISIBLE);
+        portalWebView.loadUrl(deepLinkUrl);
+    }
+
+    private static boolean isExternalViewIntent(Intent intent) {
+        return intent != null && Intent.ACTION_VIEW.equals(intent.getAction())
+                && intent.getData() != null;
+    }
+
+    /** Trusted https deep link to either portal host, else null. */
+    private static String portalDeepLinkUrl(Intent intent) {
+        if (!isExternalViewIntent(intent)) return null;
+        String url = intent.getData().toString();
+        if (PortalOriginPolicy.isTrustedPortalUrl(url)) return url;
+        return PortalOriginPolicy.upgradePortalHttpUrl(url);
     }
 
     private int getColorCompat(int colorId) {
@@ -375,22 +437,31 @@ public class MainActivity extends Activity {
         settings.setSupportMultipleWindows(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        // Always render the real desktop portal. Native zoom remains available so
-        // the wide desktop canvas can be read without switching to a mobile UI.
+        // Default: render the real desktop portal exactly as on a
+        // computer, with pinch zoom for the wide canvas. Long-pressing
+        // the full-screen button switches to the phone (mobile) layout
+        // the same site serves a phone browser; the choice persists.
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setSupportZoom(true);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
-        settings.setUserAgentString(DESKTOP_USER_AGENT);
         settings.setTextZoom(100);
+        applyUserAgent(settings);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
+        }
         view.setBackgroundColor(0xFFFFFFFF);
         view.setWebViewClient(new PortalWebViewClient());
         view.setWebChromeClient(createChromeClient(mainWindow));
         if (mainWindow) {
             view.addJavascriptInterface(new BlobDownloadBridge(), "MukuyuDownloads");
-            view.setDownloadListener(createDownloadListener());
+            view.setOnLongClickListener(v -> showLinkContextMenu(view));
         }
+        // Popups (target=_blank / window.open report previews) need the
+        // same download handling as the main window; without a listener
+        // their PDF/CSV downloads silently did nothing.
+        view.setDownloadListener(createDownloadListener(view));
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -412,28 +483,27 @@ public class MainActivity extends Activity {
 
             @Override
             public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (!mainWindow) return false;
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
                 filePathCallback = callback;
-                Intent intent;
                 try {
-                    intent = params.createIntent();
-                    intent.addCategory(Intent.CATEGORY_OPENABLE);
-                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
-                    startActivityForResult(intent, REQUEST_PICK_FILES);
+                    startActivityForResult(buildFileChooserIntent(params), REQUEST_PICK_FILES);
                 } catch (Exception exception) {
                     ValueCallback<Uri[]> failedCallback = filePathCallback;
                     filePathCallback = null;
+                    clearPendingCameraCapture(true);
                     if (failedCallback != null) failedCallback.onReceiveValue(null);
                     Toast.makeText(MainActivity.this, "No file picker is available on this device.", Toast.LENGTH_LONG).show();
-                    return true;
                 }
                 return true;
             }
 
             @Override
             public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                if (!mainWindow || popupWebView != null || !isUserGesture) return false;
+                // Allow window.open() after an async fetch too (report
+                // previews do this; requiring a gesture made them fail
+                // silently). The popup client still restricts hosts.
+                if (!mainWindow) return false;
+                if (popupWebView != null) closeLoginPopup();
                 WebView popup = createLoginPopup();
                 WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
                 transport.setWebView(popup);
@@ -444,6 +514,60 @@ public class MainActivity extends Activity {
             @Override
             public void onCloseWindow(WebView window) {
                 closeLoginPopup();
+            }
+
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                    .setMessage(message == null ? "" : message)
+                    .setPositiveButton(android.R.string.ok, (dialog, which) -> result.confirm())
+                    .setOnCancelListener(dialog -> result.cancel())
+                    .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                    .setMessage(message == null ? "" : message)
+                    .setPositiveButton(android.R.string.ok, (dialog, which) -> result.confirm())
+                    .setNegativeButton(android.R.string.cancel, (dialog, which) -> result.cancel())
+                    .setOnCancelListener(dialog -> result.cancel())
+                    .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+                EditText input = new EditText(MainActivity.this);
+                input.setText(defaultValue == null ? "" : defaultValue);
+                new AlertDialog.Builder(MainActivity.this)
+                    .setMessage(message == null ? "" : message)
+                    .setView(input)
+                    .setPositiveButton(android.R.string.ok,
+                        (dialog, which) -> result.confirm(input.getText().toString()))
+                    .setNegativeButton(android.R.string.cancel, (dialog, which) -> result.cancel())
+                    .setOnCancelListener(dialog -> result.cancel())
+                    .show();
+                return true;
+            }
+
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customView != null) {
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                customView = view;
+                customViewCallback = callback;
+                webContainer.addView(view, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                setFullscreen(true);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                hideCustomView();
             }
         };
     }
@@ -506,18 +630,40 @@ public class MainActivity extends Activity {
 
         private boolean routeNavigation(WebView view, Uri uri) {
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            if (isTrustedUrl(uri.toString())
-                    || (view == popupWebView && PortalOriginPolicy.isTrustedPopupAuthUrl(uri.toString()))) return false;
-            if ("mailto".equals(scheme) || "tel".equals(scheme) || "sms".equals(scheme)) {
+            String url = uri.toString();
+            if (isTrustedUrl(url)
+                    || (view == popupWebView && PortalOriginPolicy.isTrustedPopupAuthUrl(url))) return false;
+            if ("blob".equals(scheme) || "data".equals(scheme)) {
+                // window.open(blobUrl) / a plain blob or data link (no
+                // download attribute) used to be swallowed, leaving a
+                // blank popup. Save it like a generated download.
+                handleGeneratedUrlNavigation(view, url);
+                return true;
+            }
+            if ("mailto".equals(scheme) || "tel".equals(scheme) || "sms".equals(scheme)
+                    || "geo".equals(scheme) || "whatsapp".equals(scheme)
+                    || "market".equals(scheme)) {
                 openExternal(uri);
                 return true;
             }
+            if ("intent".equals(scheme)) {
+                openIntentUri(url);
+                return true;
+            }
             if ("http".equals(scheme)) {
-                Toast.makeText(MainActivity.this, "An insecure HTTP link was blocked. Only HTTPS links are allowed.", Toast.LENGTH_LONG).show();
+                String upgraded = PortalOriginPolicy.upgradePortalHttpUrl(url);
+                if (upgraded != null) {
+                    view.loadUrl(upgraded);
+                } else {
+                    Toast.makeText(MainActivity.this, "An insecure HTTP link was blocked. Only HTTPS links are allowed.", Toast.LENGTH_LONG).show();
+                }
                 return true;
             }
             if ("https".equals(scheme)) {
                 openExternal(uri);
+                // An external page opened from a popup leaves a blank
+                // popup shell behind; close it.
+                if (view == popupWebView) closeLoginPopup();
                 return true;
             }
             return true;
@@ -657,6 +803,132 @@ public class MainActivity extends Activity {
         updateHandler.postDelayed(activeBlobTransferTimeout, 60_000L);
     }
 
+    private void handleGeneratedUrlNavigation(WebView source, String url) {
+        boolean fromPopup = source == popupWebView;
+        String sourceUrl = source == null ? null : source.getUrl();
+        if (url.startsWith("blob:")) {
+            String origin = url.substring("blob:".length());
+            if (!isTrustedUrl(origin)) {
+                showUnsupportedDownload();
+                return;
+            }
+            if (fromPopup) closeLoginPopup();
+            // The blob registry is origin-scoped; the main page hook
+            // fetches and streams it through the download bridge.
+            queueBlobDownload(url, guessGeneratedFilename(url, null, null), null);
+        } else if (url.startsWith("data:")) {
+            if (!isTrustedUrl(sourceUrl) && !isTrustedUrl(portalWebView == null ? null : portalWebView.getUrl())) {
+                showUnsupportedDownload();
+                return;
+            }
+            if (fromPopup) closeLoginPopup();
+            saveDataUrlDownload(url, guessDataUrlFilename(url, null), null);
+        }
+    }
+
+    /** intent:// links (e.g. WhatsApp share) with component stripped. */
+    private void openIntentUri(String url) {
+        try {
+            Intent intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME);
+            intent.setComponent(null);
+            intent.setSelector(null);
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            startActivity(intent);
+        } catch (Exception exception) {
+            String fallback = null;
+            try {
+                fallback = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+                    .getStringExtra("browser_fallback_url");
+            } catch (Exception ignored) { }
+            if (fallback != null && fallback.startsWith("https://")) {
+                openExternal(Uri.parse(fallback));
+            } else {
+                Toast.makeText(this, "No app can open that link.", Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private boolean isDesktopMode() {
+        return getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+            .getBoolean(KEY_DESKTOP_MODE, true);
+    }
+
+    private void applyUserAgent(WebSettings settings) {
+        if (isDesktopMode()) {
+            settings.setUserAgentString(DESKTOP_USER_AGENT);
+        } else {
+            String fallback = WebSettings.getDefaultUserAgent(this);
+            settings.setUserAgentString(fallback + " MukuyuAndroidNative/1");
+        }
+    }
+
+    private void toggleDisplayMode() {
+        boolean desktop = !isDesktopMode();
+        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+            .edit().putBoolean(KEY_DESKTOP_MODE, desktop).apply();
+        if (portalWebView != null) {
+            applyUserAgent(portalWebView.getSettings());
+            portalWebView.reload();
+        }
+        Toast.makeText(this, desktop
+            ? "Desktop view — exactly like a computer browser. Long-press full screen for phone view."
+            : "Phone view — like the site in a phone browser. Long-press full screen for desktop view.",
+            Toast.LENGTH_LONG).show();
+    }
+
+    private void hideCustomView() {
+        if (customView == null) return;
+        webContainer.removeView(customView);
+        customView = null;
+        if (customViewCallback != null) customViewCallback.onCustomViewHidden();
+        customViewCallback = null;
+        if (fullscreen) setFullscreen(false);
+    }
+
+    /** Long-press a link/image: open, download, or copy instead of nothing. */
+    private boolean showLinkContextMenu(WebView view) {
+        WebView.HitTestResult result = view.getHitTestResult();
+        if (result == null) return false;
+        int type = result.getType();
+        final String extra = result.getExtra();
+        boolean isImage = type == WebView.HitTestResult.IMAGE_TYPE
+            || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
+        boolean isLink = type == WebView.HitTestResult.SRC_ANCHOR_TYPE
+            || type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE;
+        if (extra == null || (!isImage && !isLink)) return false;
+        final String[] actions = isImage
+            ? new String[]{"Download image", "Open image", "Copy link"}
+            : new String[]{"Open link", "Download link", "Copy link"};
+        new AlertDialog.Builder(this)
+            .setTitle(extra.length() > 120 ? extra.substring(0, 120) + "…" : extra)
+            .setItems(actions, (dialog, which) -> {
+                if (which == 2) {
+                    android.content.ClipboardManager clipboard =
+                        (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    if (clipboard != null) {
+                        clipboard.setPrimaryClip(
+                            android.content.ClipData.newPlainText("Mukuyu link", extra));
+                        Toast.makeText(this, "Link copied.", Toast.LENGTH_SHORT).show();
+                    }
+                } else if (which == 0 && isImage || which == 1 && !isImage) {
+                    DownloadUrlPolicy.Kind kind = DownloadUrlPolicy.classify(extra);
+                    if (kind == DownloadUrlPolicy.Kind.HTTPS) {
+                        enqueueDownload(extra, view.getSettings().getUserAgentString(), null, null);
+                    } else if (kind == DownloadUrlPolicy.Kind.BLOB || kind == DownloadUrlPolicy.Kind.DATA) {
+                        handleGeneratedUrlNavigation(view, extra);
+                    } else {
+                        Toast.makeText(this, "That link cannot be downloaded.", Toast.LENGTH_LONG).show();
+                    }
+                } else if (isTrustedUrl(extra)) {
+                    view.loadUrl(extra);
+                } else if (extra.startsWith("https://")) {
+                    openExternal(Uri.parse(extra));
+                }
+            })
+            .show();
+        return true;
+    }
+
     private void openExternal(Uri uri) {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
@@ -666,23 +938,26 @@ public class MainActivity extends Activity {
         }
     }
 
-    private DownloadListener createDownloadListener() {
+    private DownloadListener createDownloadListener(WebView sourceView) {
         return (url, userAgent, contentDisposition, mimeType, contentLength) -> {
             DownloadUrlPolicy.Kind kind = DownloadUrlPolicy.classify(url);
             if (kind == DownloadUrlPolicy.Kind.HTTPS) {
                 enqueueDownload(url, userAgent, contentDisposition, mimeType);
             } else if (kind == DownloadUrlPolicy.Kind.BLOB) {
                 String source = url.substring("blob:".length());
-                if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl()) || !isTrustedUrl(source)) {
+                if (!isTrustedUrl(source)) {
                     showUnsupportedDownload();
                     return;
                 }
+                if (sourceView == popupWebView) closeLoginPopup();
                 queueBlobDownload(url, guessGeneratedFilename(url, contentDisposition, mimeType), mimeType);
             } else if (kind == DownloadUrlPolicy.Kind.DATA) {
-                if (portalWebView == null || !isTrustedUrl(portalWebView.getUrl())) {
+                String pageUrl = sourceView == null ? null : sourceView.getUrl();
+                if (!isTrustedUrl(pageUrl)) {
                     showUnsupportedDownload();
                     return;
                 }
+                if (sourceView == popupWebView) closeLoginPopup();
                 saveDataUrlDownload(url, guessDataUrlFilename(url, mimeType), mimeType);
             } else {
                 showUnsupportedDownload();
@@ -723,11 +998,19 @@ public class MainActivity extends Activity {
     }
 
     private String guessGeneratedFilename(String url, String contentDisposition, String mimeType) {
-        String guessed = URLUtil.guessFileName(url, contentDisposition, mimeType);
-        if (guessed == null || guessed.trim().isEmpty() || guessed.equalsIgnoreCase("download")) guessed = "Mukuyu-download";
-        String safe = sanitizeFilename(guessed);
-        if (!safe.contains(".")) {
-            String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(normalizeMimeType(mimeType));
+        String guessed = null;
+        try {
+            guessed = URLUtil.guessFileName(url, contentDisposition, mimeType);
+        } catch (Exception ignored) { }
+        if (guessed == null || guessed.trim().isEmpty()
+                || guessed.equalsIgnoreCase("download")
+                || guessed.equalsIgnoreCase("downloadfile.bin")) {
+            guessed = "Mukuyu-download";
+        }
+        String safe = DownloadFilePolicy.ensureExtension(guessed, mimeType);
+        if (DownloadFilePolicy.extensionOf(safe) == null) {
+            String extension = MimeTypeMap.getSingleton()
+                .getExtensionFromMimeType(normalizeMimeType(mimeType));
             if (extension != null && !extension.trim().isEmpty()) safe += "." + extension;
         }
         return safe;
@@ -739,17 +1022,20 @@ public class MainActivity extends Activity {
             int comma = url == null ? -1 : url.indexOf(',');
             if (comma >= 5 && comma <= 5 + 1024) candidateMime = url.substring(5, comma).split(";", 2)[0];
         }
-        String extension = MimeTypeMap.getSingleton().getExtensionFromMimeType(normalizeMimeType(candidateMime));
+        String extension = DownloadFilePolicy.extensionForMime(candidateMime);
+        if (extension == null) {
+            extension = MimeTypeMap.getSingleton()
+                .getExtensionFromMimeType(normalizeMimeType(candidateMime));
+        }
         return sanitizeFilename("Mukuyu-download" + (extension == null || extension.trim().isEmpty() ? "" : "." + extension));
     }
 
     private String normalizeMimeType(String raw) {
-        if (raw == null) return "application/octet-stream";
-        String value = raw.trim();
-        int parameter = value.indexOf(';');
-        if (parameter >= 0) value = value.substring(0, parameter).trim();
-        return value.matches("[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+")
-            ? value : "application/octet-stream";
+        return DownloadFilePolicy.normalizeMimeType(raw);
+    }
+
+    private String normalizeMimeType(String raw, String fileName) {
+        return DownloadFilePolicy.normalizeMimeType(raw, fileName);
     }
 
     private void saveDataUrlDownload(String url, String fileName, String reportedMimeType) {
@@ -871,8 +1157,8 @@ public class MainActivity extends Activity {
             }
             if (completingDataUrl) dataDownloadPreparing = false;
             pendingBlobFile = file;
-            pendingBlobMime = normalizeMimeType(mimeType);
-            pendingBlobName = sanitizeFilename(fileName);
+            pendingBlobName = DownloadFilePolicy.ensureExtension(fileName, mimeType);
+            pendingBlobMime = normalizeMimeType(mimeType, pendingBlobName);
             if (file.equals(activeBlobFile)) clearActiveBlobTransferLocked(false);
         }
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -934,8 +1220,8 @@ public class MainActivity extends Activity {
 
     private void enqueueDownloadWithPermission(String url, String userAgent, String contentDisposition, String mimeType) {
         try {
-            String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
-            fileName = sanitizeFilename(fileName);
+            String fileName = guessGeneratedFilename(url, contentDisposition, mimeType);
+            String effectiveMime = normalizeMimeType(mimeType, fileName);
             fileName = uniqueDownloadFilename(fileName);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle(fileName);
@@ -944,15 +1230,18 @@ public class MainActivity extends Activity {
             request.setAllowedOverMetered(true);
             request.setAllowedOverRoaming(false);
             request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Mukuyu Junior School/" + fileName);
-            if (mimeType != null && !mimeType.trim().isEmpty()) request.setMimeType(mimeType);
+            request.setMimeType(effectiveMime);
             String cookie = CookieManager.getInstance().getCookie(url);
             if (cookie != null && !cookie.isEmpty()) request.addRequestHeader("Cookie", cookie);
             if (userAgent != null && !userAgent.isEmpty()) request.addRequestHeader("User-Agent", userAgent);
-            request.addRequestHeader("Referer", PORTAL_URL);
+            String referer = PortalOriginPolicy.refererOriginFor(
+                portalWebView == null ? null : portalWebView.getUrl());
+            if (referer != null) request.addRequestHeader("Referer", referer);
             DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
             long id = manager.enqueue(request);
-            boolean isPdf = (mimeType != null && mimeType.toLowerCase(Locale.ROOT).contains("pdf")) || fileName.toLowerCase(Locale.ROOT).endsWith(".pdf");
-            lastPdfDownloadId = isPdf ? id : -1L;
+            lastDownloadId = id;
+            lastDownloadName = fileName;
+            lastDownloadMime = effectiveMime;
             Toast.makeText(this, "Download started. It will appear in Downloads / Mukuyu Junior School.", Toast.LENGTH_LONG).show();
         } catch (Exception exception) {
             Toast.makeText(this, "The download could not be started. Please retry.", Toast.LENGTH_LONG).show();
@@ -960,13 +1249,8 @@ public class MainActivity extends Activity {
     }
 
     private String uniqueDownloadFilename(String fileName) {
-        String base = fileName == null || fileName.trim().isEmpty() ? "Mukuyu-download" : fileName;
         String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
-        int dot = base.lastIndexOf('.');
-        if (dot > 0 && dot < base.length() - 1) {
-            return base.substring(0, dot) + "-" + stamp + base.substring(dot);
-        }
-        return base + "-" + stamp;
+        return DownloadFilePolicy.uniqueFilename(fileName, stamp);
     }
 
     private void openDownloads() {
@@ -978,13 +1262,14 @@ public class MainActivity extends Activity {
             @Override
             public void onReceive(Context context, Intent intent) {
                 long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L);
-                if (id == lastPdfDownloadId) {
-                    lastPdfDownloadId = -1L;
+                if (id == lastDownloadId) {
+                    lastDownloadId = -1L;
                     if (!isDownloadSuccessful(id)) {
-                        Toast.makeText(MainActivity.this, "The PDF download failed. Check your connection or available storage, then try again.", Toast.LENGTH_LONG).show();
+                        Toast.makeText(MainActivity.this, "The download failed. Check your connection or available storage, then try again.", Toast.LENGTH_LONG).show();
                         return;
                     }
-                    openDownloadedDocument(id, true);
+                    openDownloadedDocument(id,
+                        DownloadFilePolicy.isPdf(lastDownloadName, lastDownloadMime));
                 }
             }
         };
@@ -1000,12 +1285,12 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "The document was downloaded but could not be opened.", Toast.LENGTH_LONG).show();
             return;
         }
-        String mime = manager.getMimeTypeForDownloadedFile(id);
-        if (openAsPdf || (mime != null && mime.toLowerCase(Locale.ROOT).contains("pdf"))) {
+        String mime = normalizeMimeType(manager.getMimeTypeForDownloadedFile(id), lastDownloadName);
+        if (openAsPdf || DownloadFilePolicy.isPdf(lastDownloadName, mime)) {
             openPdfViewer(uri);
         } else {
             Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, mime == null ? "application/octet-stream" : mime);
+            intent.setDataAndType(uri, mime);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             try {
                 startActivity(Intent.createChooser(intent, "Open document with"));
@@ -1091,7 +1376,14 @@ public class MainActivity extends Activity {
 
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
-        String script = "(function(){var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='width=1024, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes';window.dispatchEvent(new Event('resize'));})();";
+        // Desktop mode pins the 1024px desktop canvas (pinch to read);
+        // phone mode leaves the site's own responsive viewport alone
+        // apart from allowing zoom the page may have disabled.
+        String content = isDesktopMode()
+            ? "width=1024, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes"
+            : "width=device-width, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes";
+        String script = "(function(){var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='"
+            + content + "';window.dispatchEvent(new Event('resize'));})();";
         view.evaluateJavascript(script, null);
     }
 
@@ -1436,9 +1728,69 @@ public class MainActivity extends Activity {
     }
 
     private String sanitizeFilename(String name) {
-        String cleaned = name == null ? "Mukuyu-download" : name.replaceAll("[^A-Za-z0-9._ -]", "_").trim();
-        if (cleaned.isEmpty() || cleaned.equals(".") || cleaned.equals("..")) cleaned = "Mukuyu-download";
-        return cleaned.length() > 150 ? cleaned.substring(0, 150) : cleaned;
+        return DownloadFilePolicy.sanitizeFilename(name);
+    }
+
+    /**
+     * Upload chooser built from the accept list ourselves: extension
+     * entries (accept=".csv,.pdf") become real MIME types, multiple
+     * selection is preserved, and capture/image inputs also offer the
+     * camera (previously capture was ignored and uploads from a popup
+     * window returned false and did nothing).
+     */
+    private Intent buildFileChooserIntent(WebChromeClient.FileChooserParams params) {
+        String[] acceptTypes = params == null ? null : params.getAcceptTypes();
+        java.util.List<String> mimes = DownloadFilePolicy.acceptTypesToMimeTypes(acceptTypes);
+        Intent content = new Intent(Intent.ACTION_GET_CONTENT);
+        content.addCategory(Intent.CATEGORY_OPENABLE);
+        if (mimes.size() == 1) {
+            content.setType(mimes.get(0));
+        } else {
+            content.setType("*/*");
+            if (!mimes.isEmpty()) {
+                content.putExtra(Intent.EXTRA_MIME_TYPES, mimes.toArray(new String[0]));
+            }
+        }
+        content.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
+            params != null && params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
+        content.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        boolean wantsCapture = params != null && params.isCaptureEnabled();
+        boolean allowsImages = DownloadFilePolicy.acceptAllowsImages(acceptTypes);
+        Intent camera = null;
+        if (wantsCapture || allowsImages) {
+            camera = buildCameraCaptureIntent();
+        }
+        if (wantsCapture && camera != null) return camera;
+        Intent chooser = Intent.createChooser(content, "Choose a file");
+        if (camera != null) {
+            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[]{camera});
+        }
+        return chooser;
+    }
+
+    private Intent buildCameraCaptureIntent() {
+        try {
+            File dir = new File(getCacheDir(), "captures");
+            if (!dir.exists() && !dir.mkdirs()) return null;
+            pendingCameraFile = File.createTempFile("mukuyu-photo-", ".jpg", dir);
+            pendingCameraUri = FileProvider.getUriForFile(this,
+                getPackageName() + ".fileprovider", pendingCameraFile);
+            Intent camera = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            camera.putExtra(MediaStore.EXTRA_OUTPUT, pendingCameraUri);
+            camera.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            return camera;
+        } catch (Exception exception) {
+            clearPendingCameraCapture(true);
+            return null;
+        }
+    }
+
+    private void clearPendingCameraCapture(boolean deleteFile) {
+        if (deleteFile && pendingCameraFile != null) pendingCameraFile.delete();
+        pendingCameraFile = null;
+        pendingCameraUri = null;
     }
 
     @Override
@@ -1456,9 +1808,23 @@ public class MainActivity extends Activity {
         }
         if (requestCode == REQUEST_PICK_FILES) {
             if (filePathCallback != null) {
-                Uri[] results = resultCode == RESULT_OK && data != null ? WebChromeClient.FileChooserParams.parseResult(resultCode, data) : null;
+                Uri[] results = resultCode == RESULT_OK && data != null
+                    ? WebChromeClient.FileChooserParams.parseResult(resultCode, data) : null;
+                if ((results == null || results.length == 0)
+                        && resultCode == RESULT_OK && pendingCameraUri != null
+                        && pendingCameraFile != null && pendingCameraFile.length() > 0) {
+                    // Camera apps return no data Uri; the photo is at
+                    // the FileProvider Uri we handed them.
+                    results = new Uri[]{pendingCameraUri};
+                    pendingCameraFile = null;
+                    pendingCameraUri = null;
+                } else {
+                    clearPendingCameraCapture(true);
+                }
                 filePathCallback.onReceiveValue(results);
                 filePathCallback = null;
+            } else {
+                clearPendingCameraCapture(true);
             }
             return;
         }
@@ -1499,7 +1865,20 @@ public class MainActivity extends Activity {
                         return;
                     }
                     Toast.makeText(MainActivity.this, "File saved.", Toast.LENGTH_SHORT).show();
-                    if (savedMime != null && savedMime.toLowerCase(Locale.ROOT).contains("pdf")) openPdfViewer(target);
+                    if (DownloadFilePolicy.isPdf(null, savedMime)) {
+                        openPdfViewer(target);
+                    } else {
+                        Intent open = new Intent(Intent.ACTION_VIEW);
+                        open.setDataAndType(target, normalizeMimeType(savedMime));
+                        open.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        try {
+                            startActivity(Intent.createChooser(open, "Open file with"));
+                        } catch (Exception exception) {
+                            Toast.makeText(MainActivity.this,
+                                "Saved. Install an app that can open this file type to view it.",
+                                Toast.LENGTH_LONG).show();
+                        }
+                    }
                 });
             });
         }
@@ -1561,7 +1940,9 @@ public class MainActivity extends Activity {
         closeLoginPopup();
         portalMainFrameRetried = false;
         nativeOfflineRouteOpened = false;
-        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        String homeUrl = PortalOriginPolicy.portalHomeUrlFor(
+            portalWebView == null ? null : portalWebView.getUrl());
+        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, homeUrl);
         if (urlToLoad == null) {
             if (isEnrolledReady() || OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openNativeOfflineOrSetup();
             else showOfflineError(PortalFallbackPolicy.unreachableMessage(
@@ -1571,6 +1952,19 @@ public class MainActivity extends Activity {
         offlinePanel.setVisibility(View.GONE);
         portalWebView.setVisibility(View.VISIBLE);
         portalWebView.loadUrl(urlToLoad);
+    }
+
+    /** Refresh reloads the page being viewed (not the home page). */
+    private void refreshPortal() {
+        WebView current = popupWebView != null ? popupWebView : portalWebView;
+        String currentUrl = current == null ? null : current.getUrl();
+        if (current != null && (isTrustedUrl(currentUrl)
+                || PortalOriginPolicy.isTrustedPopupAuthUrl(currentUrl))
+                && offlinePanel.getVisibility() != View.VISIBLE) {
+            current.reload();
+            return;
+        }
+        retryPortal();
     }
 
     private void retryPortal() {
@@ -2036,6 +2430,10 @@ public class MainActivity extends Activity {
     }
 
     private void goBack() {
+        if (customView != null) {
+            hideCustomView();
+            return;
+        }
         if (fullscreen) {
             setFullscreen(false);
             return;
@@ -2043,11 +2441,16 @@ public class MainActivity extends Activity {
         WebView current = popupWebView != null ? popupWebView : portalWebView;
         if (current != null && current.canGoBack()) current.goBack();
         else if (popupWebView != null) closeLoginPopup();
-        else loadPortalHome();
+        else if (current != null && !PortalOriginPolicy.portalHomeUrlFor(current.getUrl())
+                .equals(current.getUrl())) loadPortalHome();
     }
 
     @Override
     public void onBackPressed() {
+        if (customView != null) {
+            hideCustomView();
+            return;
+        }
         if (fullscreen) {
             setFullscreen(false);
             return;
@@ -2107,8 +2510,16 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        // Persist the portal session cookie immediately so a process
+        // kill does not log the user out.
+        CookieManager.getInstance().flush();
+        super.onPause();
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle outState) {
-        portalWebView.saveState(outState);
+        if (portalWebView != null) portalWebView.saveState(outState);
         super.onSaveInstanceState(outState);
     }
 

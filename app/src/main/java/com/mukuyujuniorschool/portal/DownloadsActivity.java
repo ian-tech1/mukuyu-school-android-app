@@ -141,19 +141,30 @@ public final class DownloadsActivity extends Activity {
             int mimeIndex = cursor.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE);
             if (uriIndex < 0) throw new IllegalStateException("Download URL not found");
             String source = cursor.getString(uriIndex);
+            if (DownloadUrlPolicy.classify(source) != DownloadUrlPolicy.Kind.HTTPS) {
+                throw new IllegalStateException("Only secure HTTPS downloads can be retried");
+            }
             String title = titleIndex >= 0 ? cursor.getString(titleIndex) : "Mukuyu-download";
-            String mime = mimeIndex >= 0 ? cursor.getString(mimeIndex) : "application/octet-stream";
-            String fileName = URLUtil.guessFileName(source, null, mime);
+            String rawMime = mimeIndex >= 0 ? cursor.getString(mimeIndex) : null;
+            String guessed = URLUtil.guessFileName(source, null, rawMime);
+            String fileName = DownloadFilePolicy.ensureExtension(
+                title == null || title.trim().isEmpty() ? guessed : title, rawMime);
+            String mime = DownloadFilePolicy.normalizeMimeType(rawMime, fileName);
+            String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
+                .format(new java.util.Date());
+            fileName = DownloadFilePolicy.uniqueFilename(fileName, stamp);
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(source));
-            request.setTitle(title == null || title.trim().isEmpty() ? fileName : title);
+            request.setTitle(fileName);
             request.setDescription("Retrying Mukuyu Junior School download");
             request.setMimeType(mime);
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(false);
             request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Mukuyu Junior School/" + fileName);
             String cookie = CookieManager.getInstance().getCookie(source);
             if (cookie != null && !cookie.isEmpty()) request.addRequestHeader("Cookie", cookie);
-            request.addRequestHeader("Referer", "https://mukuyujs.vercel.app/");
+            String referer = PortalOriginPolicy.refererOriginFor(source);
+            if (referer != null) request.addRequestHeader("Referer", referer);
             manager.enqueue(request);
         } finally {
             if (cursor != null) cursor.close();
@@ -175,8 +186,16 @@ public final class DownloadsActivity extends Activity {
     private void openDownload(long id) {
         Uri uri = manager.getUriForDownloadedFile(id);
         if (uri == null) { Toast.makeText(this, "The file is no longer available.", Toast.LENGTH_LONG).show(); return; }
-        String mime = manager.getMimeTypeForDownloadedFile(id);
-        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime == null ? "application/octet-stream" : mime);
+        String mime = DownloadFilePolicy.normalizeMimeType(
+            manager.getMimeTypeForDownloadedFile(id), uri.getLastPathSegment());
+        if (DownloadFilePolicy.isPdf(uri.getLastPathSegment(), mime)) {
+            Intent pdf = new Intent(this, PdfViewerActivity.class)
+                .setDataAndType(uri, "application/pdf")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(pdf);
+            return;
+        }
+        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivity(Intent.createChooser(intent, "Open with")); }
         catch (Exception exception) { Toast.makeText(this, "Install an app that can open this file type.", Toast.LENGTH_LONG).show(); }
@@ -185,8 +204,9 @@ public final class DownloadsActivity extends Activity {
     private void shareDownload(long id) {
         Uri uri = manager.getUriForDownloadedFile(id);
         if (uri == null) { Toast.makeText(this, "The file is no longer available.", Toast.LENGTH_LONG).show(); return; }
-        String mime = manager.getMimeTypeForDownloadedFile(id);
-        Intent intent = new Intent(Intent.ACTION_SEND).setType(mime == null ? "application/octet-stream" : mime);
+        String mime = DownloadFilePolicy.normalizeMimeType(
+            manager.getMimeTypeForDownloadedFile(id), uri.getLastPathSegment());
+        Intent intent = new Intent(Intent.ACTION_SEND).setType(mime);
         intent.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivity(Intent.createChooser(intent, "Share file")); }
         catch (Exception exception) { Toast.makeText(this, "No sharing app is available.", Toast.LENGTH_LONG).show(); }

@@ -42,21 +42,26 @@ public final class ShellTabs {
 
     private static List<Tab> build() {
         List<Tab> tabs = new ArrayList<Tab>();
+        // Portal drawer order (portal-spec.md section 2): Overview,
+        // Learners, Enter marks, Timetable, School Services, Parents
+        // Feedback, Notifications, Newsletters, Analysis, Report
+        // cards, Mark lists, Students progress, Staff, Mail log,
+        // Settings. My results leads for family accounts.
         tabs.add(new Tab("home", "Overview", true, STAFF));
+        tabs.add(new Tab("results", "My results", true, FAMILY));
         tabs.add(new Tab("learners", "Learners", true, STAFF));
         tabs.add(new Tab("marks", "Enter marks", true, STAFF));
         tabs.add(new Tab("timetable", "Timetable", true));
-        tabs.add(new Tab("results", "My results", true, FAMILY));
+        tabs.add(new Tab("services", "School Services", false));
+        tabs.add(new Tab("parent-feedback", "Parents Feedback", false, STAFF));
+        tabs.add(new Tab("notifications", "Notifications", false));
+        tabs.add(new Tab("newsletters", "Newsletters", false));
         tabs.add(new Tab("analysis", "Analysis", false, STAFF));
         tabs.add(new Tab("reports", "Report cards", false, STAFF));
         tabs.add(new Tab("marklists", "Mark lists", false, STAFF));
         tabs.add(new Tab("students-progress", "Students progress", false, STAFF));
         tabs.add(new Tab("staff", "Staff", false, "super_admin", "admin"));
         tabs.add(new Tab("mail", "Mail log", false, "super_admin"));
-        tabs.add(new Tab("notifications", "Notifications", false));
-        tabs.add(new Tab("newsletters", "Newsletters", false));
-        tabs.add(new Tab("services", "School Services", false));
-        tabs.add(new Tab("parent-feedback", "Parents Feedback", false, STAFF));
         tabs.add(new Tab("settings", "Settings", false));
         return Collections.unmodifiableList(tabs);
     }

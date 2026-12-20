@@ -28,4 +28,7 @@ public interface AttendanceDao {
     @Query("SELECT COUNT(*) FROM daily_attendance WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND attendance_date = :date AND status = :status")
     int countByDateStatus(String accountId, String date, String status);
+    @Query("SELECT COUNT(*) FROM daily_attendance WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "AND attendance_date = :date")
+    int countByDate(String accountId, String date);
 }

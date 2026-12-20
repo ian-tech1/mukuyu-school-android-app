@@ -1,7 +1,6 @@
 package com.mukuyujuniorschool.portal.shell;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.view.Gravity;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -21,18 +20,19 @@ public final class SyncStatusView extends LinearLayout {
         super(context);
         setOrientation(VERTICAL);
         setGravity(Gravity.CENTER_VERTICAL);
-        setBackgroundColor(BrandTokens.PAPER);
+        setBackgroundColor(BrandTokens.withAlpha(BrandTokens.PAPER, 235));
         int padding = dp(12);
         setPadding(padding, dp(4), padding, dp(6));
         setMinimumHeight(dp(40));
         setFocusable(true);
         headline = new TextView(context);
         headline.setTextSize(13);
-        headline.setTypeface(Typeface.DEFAULT_BOLD);
+        headline.setTypeface(PortalUi.sans(context, 600));
         headline.setTextColor(BrandTokens.INK);
         detail = new TextView(context);
-        detail.setTextSize(11);
-        detail.setTextColor(BrandTokens.MUTED);
+        detail.setTextSize(12);
+        detail.setTypeface(PortalUi.sans(context, 400));
+        detail.setTextColor(BrandTokens.MUTED_IN_CARD);
         addView(headline);
         addView(detail);
         show(SyncStatusFormatter.State.NOT_SET_UP, 0, 0, 0, null);

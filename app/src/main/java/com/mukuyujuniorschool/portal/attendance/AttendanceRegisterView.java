@@ -31,12 +31,9 @@ public final class AttendanceRegisterView extends ScrollView {
 
     public AttendanceRegisterView(Context context) {
         super(context);
-        setBackgroundColor(BrandTokens.PAPER);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(BrandTokens.PAPER);
-        int pad = dp(4);
-        column.setPadding(pad, dp(12), pad, dp(20));
+        column.setPadding(0, dp(16), 0, 0);
         heading = PortalUi.cardTitle(context, "");
         column.addView(heading);
         summary = PortalUi.muted(context, "");
@@ -79,20 +76,30 @@ public final class AttendanceRegisterView extends ScrollView {
         statuses.clear();
         for (final AttendanceRepository.RegisterRow row : rows) {
             statuses.put(row.learnerId, row.status);
-            LinearLayout line = PortalUi.card(getContext());
+            // Portal register table row: border-b line/70, p-8.
+            LinearLayout line = new LinearLayout(getContext());
             line.setOrientation(LinearLayout.HORIZONTAL);
             line.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            TextView name = PortalUi.body(getContext(), "");
-            name.setText(row.fullName + (row.admissionNumber == null
-                    ? "" : " (" + row.admissionNumber + ")")
-                    + ("pending".equals(row.syncState) ? "  \u00b7 waiting to send" : ""));
-            name.setLayoutParams(new LinearLayout.LayoutParams(
+            line.setPadding(dp(8), dp(8), dp(8), dp(8));
+            LinearLayout names = new LinearLayout(getContext());
+            names.setOrientation(LinearLayout.VERTICAL);
+            names.addView(PortalUi.bodySemibold(getContext(), row.fullName));
+            String meta = (row.admissionNumber == null ? ""
+                    : row.admissionNumber)
+                    + ("pending".equals(row.syncState)
+                            ? "  \u00b7 waiting to send" : "");
+            if (!meta.trim().isEmpty()) {
+                TextView metaView = PortalUi.muted(getContext(), meta.trim());
+                metaView.setTextSize(12);
+                names.addView(metaView);
+            }
+            names.setLayoutParams(new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            line.addView(name);
+            line.addView(names);
             Button status = PortalUi.secondaryButton(getContext(), "");
             status.setMinWidth(dp(120));
             LinearLayout.LayoutParams statusParams =
-                    new LinearLayout.LayoutParams(dp(128),
+                    new LinearLayout.LayoutParams(dp(132),
                             LinearLayout.LayoutParams.WRAP_CONTENT);
             statusParams.topMargin = 0;
             statusParams.leftMargin = dp(12);
@@ -111,6 +118,8 @@ public final class AttendanceRegisterView extends ScrollView {
             });
             line.addView(status);
             rowsColumn.addView(line);
+            rowsColumn.addView(PortalUi.divider(getContext(),
+                    BrandTokens.withAlpha(BrandTokens.LINE, 179)));
         }
         if (rows.isEmpty()) {
             summary.setText("No learners in this class on this device yet.");
@@ -130,7 +139,15 @@ public final class AttendanceRegisterView extends ScrollView {
                 View child = row.getChildAt(j);
                 if (child instanceof Button && child.getTag() instanceof String) {
                     String status = statuses.get(child.getTag());
-                    ((Button) child).setText(status == null ? "Not marked" : capitalise(status));
+                    Button button = (Button) child;
+                    button.setText(status == null
+                            ? "Choose status\u2026" : capitalise(status));
+                    int tint = statusTint(status);
+                    button.setTextColor(tint);
+                    button.setBackground(PortalUi.rounded(
+                            BrandTokens.withAlpha(tint, 26),
+                            BrandTokens.withAlpha(tint, 77),
+                            PortalUi.RADIUS_MD, getContext()));
                 }
             }
         }
@@ -148,6 +165,22 @@ public final class AttendanceRegisterView extends ScrollView {
         this.summary.setText(summary.fractionLine() + " \u00b7 "
                 + summary.breakdownLine()
                 + (unmarked > 0 ? " \u00b7 " + unmarked + " not marked" : ""));
+    }
+
+    public static int statusTint(String status) {
+        if (AttendanceCalculator.PRESENT.equals(status)) {
+            return BrandTokens.GOOD;
+        }
+        if (AttendanceCalculator.ABSENT.equals(status)) {
+            return BrandTokens.BAD;
+        }
+        if (AttendanceCalculator.LATE.equals(status)) {
+            return BrandTokens.WARN_IN_CARD;
+        }
+        if (AttendanceCalculator.EXCUSED.equals(status)) {
+            return BrandTokens.INFO;
+        }
+        return BrandTokens.NAVY;
     }
 
     private static String capitalise(String text) {

@@ -61,21 +61,15 @@ public final class ReportCardView extends ScrollView {
 
     public ReportCardView(Context context) {
         super(context);
-        setBackgroundColor(BrandTokens.PAPER);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(BrandTokens.PAPER);
-        int pad = dp(20);
-        column.setPadding(pad, dp(18), pad, dp(28));
-
-        column.addView(PortalUi.eyebrow(context, "REPORTS"));
+        column.setPadding(dp(16), dp(24), dp(16), dp(24));
         TextView heading = PortalUi.serifHeading(context, "Report cards", 30);
-        PortalUi.topMargin(heading, 4);
         column.addView(heading);
-
         TextView sub = PortalUi.muted(context,
                 "Print the year and term you choose. Each card carries "
-                        + "the school logo.");
+                        + "the school logo and a QR code that opens that "
+                        + "learner's report.");
         PortalUi.topMargin(sub, 6);
         column.addView(sub);
         message = PortalUi.muted(context, "");
@@ -84,7 +78,8 @@ public final class ReportCardView extends ScrollView {
 
         yearSpinner = addSpinner(column, "Academic year");
         termSpinner = addSpinner(column, "Term");
-        TextView examLabel = PortalUi.muted(context, "Exams to include");
+        TextView examLabel = PortalUi.filterLabel(context,
+                "Exams to include");
         PortalUi.topMargin(examLabel, 12);
         column.addView(examLabel);
         examColumn = new LinearLayout(context);
@@ -94,7 +89,10 @@ public final class ReportCardView extends ScrollView {
         streamSpinner = addSpinner(column, "Stream");
         learnerSpinner = addSpinner(column, "Learner (individual report)");
 
-        Button individual = primaryButton(column, "Generate learner report card");
+        // Portal download colours: blue single PDF, rose whole set.
+        Button individual = PortalUi.downloadButton(context,
+                "Generate learner report card", BrandTokens.DOWNLOAD_BLUE);
+        column.addView(individual);
         individual.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 ReportPeriod period = selectedPeriod();
@@ -109,7 +107,10 @@ public final class ReportCardView extends ScrollView {
                 }
             }
         });
-        Button wholeClass = button(column, "Generate whole-class report cards");
+        Button wholeClass = PortalUi.downloadButton(context,
+                "Generate whole-class report cards",
+                BrandTokens.DOWNLOAD_ROSE);
+        column.addView(wholeClass);
         wholeClass.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 ReportPeriod period = selectedPeriod();
@@ -200,6 +201,9 @@ public final class ReportCardView extends ScrollView {
         if (options != null) exams.addAll(options);
         for (Option exam : exams) {
             CheckBox box = new CheckBox(getContext());
+            box.setTextSize(14);
+            box.setTextColor(BrandTokens.INK);
+            box.setTypeface(PortalUi.sans(getContext(), 400));
             box.setText(exam.label);
             box.setMinHeight(dp(48));
             box.setContentDescription("Include " + exam.label + " in the report");
@@ -207,8 +211,8 @@ public final class ReportCardView extends ScrollView {
             examBoxes.add(box);
         }
         if (exams.isEmpty()) {
-            TextView empty = new TextView(getContext());
-            empty.setText("No exams are saved on this device yet. Sync first.");
+            TextView empty = PortalUi.muted(getContext(),
+                    "No exams are saved on this device yet. Sync first.");
             examColumn.addView(empty);
         }
     }
@@ -234,14 +238,12 @@ public final class ReportCardView extends ScrollView {
     }
 
     private Spinner addSpinner(LinearLayout column, String label) {
-        TextView text = PortalUi.muted(getContext(), label);
+        TextView text = PortalUi.filterLabel(getContext(), label);
         PortalUi.topMargin(text, 12);
         column.addView(text);
         Spinner spinner = new Spinner(getContext());
-        spinner.setMinimumHeight(dp(50));
-        spinner.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, 12, getContext()));
-        spinner.setPadding(dp(12), 0, dp(12), 0);
+        PortalUi.styleSpinner(spinner);
+        PortalUi.topMargin(spinner, 4);
         spinner.setContentDescription(label);
         column.addView(spinner);
         return spinner;
@@ -274,11 +276,7 @@ public final class ReportCardView extends ScrollView {
             target.addAll(options);
             display.addAll(options);
         }
-        ArrayAdapter<Option> adapter = new ArrayAdapter<Option>(
-                getContext(), android.R.layout.simple_spinner_item, display);
-        adapter.setDropDownViewResource(
-                android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
+        spinner.setAdapter(PortalUi.spinnerAdapter(getContext(), display));
         spinner.setSelection(0);
     }
 

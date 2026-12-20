@@ -31,4 +31,14 @@ public final class DownloadUrlPolicyTest {
     public void rejectsCredentialsInHttpsDownloadUrls() {
         assertEquals(DownloadUrlPolicy.Kind.UNSUPPORTED, DownloadUrlPolicy.classify("https://user:password@files.example.org/report.pdf"));
     }
+
+    @Test
+    public void acceptsSecondDomainBlobAndDataDownloads() {
+        assertEquals(DownloadUrlPolicy.Kind.BLOB,
+            DownloadUrlPolicy.classify("blob:https://mukuyujs.schoolportal.eu.cc/4c1e"));
+        assertEquals(DownloadUrlPolicy.Kind.DATA,
+            DownloadUrlPolicy.classify("data:text/csv;charset=utf-8,Name%2CMark"));
+        assertEquals(DownloadUrlPolicy.Kind.HTTPS,
+            DownloadUrlPolicy.classify("https://mukuyujs.schoolportal.eu.cc/export.csv"));
+    }
 }

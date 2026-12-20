@@ -49,6 +49,18 @@ public interface MarksDao {
         + "AND year_id = :yearId AND term_id = :termId LIMIT 1")
     MarkEntity mark(String accountId, String learnerId, String subjectId, String examId,
                     String yearId, String termId);
+    /** Every mark for one period/exam, for Analysis and Mark lists. */
+    @Query("SELECT * FROM marks WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "AND year_id = :yearId AND term_id = :termId AND exam_id = :examId "
+        + "ORDER BY learner_id, subject_id LIMIT :limit OFFSET :offset")
+    List<MarkEntity> marksForPeriodExam(String accountId, String yearId, String termId,
+                                        String examId, int limit, int offset);
+    /** Every mark for one learner across terms, for Students progress. */
+    @Query("SELECT * FROM marks WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "AND learner_id = :learnerId ORDER BY year_id, term_id, exam_id, subject_id "
+        + "LIMIT :limit OFFSET :offset")
+    List<MarkEntity> marksForLearner(String accountId, String learnerId,
+                                     int limit, int offset);
     @Query("SELECT COUNT(*) FROM marks WHERE account_id = :accountId AND is_tombstone = 0 AND sync_state = :state")
     int markCountBySyncState(String accountId, String state);
     @Query("SELECT * FROM learner_term_notes WHERE account_id = :accountId AND is_tombstone = 0 "
