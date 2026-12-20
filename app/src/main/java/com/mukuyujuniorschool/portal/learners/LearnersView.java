@@ -13,6 +13,8 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 
 /**
  * Native learners screen: search, learner detail, register/edit form
@@ -72,21 +74,28 @@ public final class LearnersView extends ScrollView {
 
     public LearnersView(Context context) {
         super(context);
+        setBackgroundColor(BrandTokens.PAPER);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        column.setPadding(pad, pad, pad, pad);
+        column.setBackgroundColor(BrandTokens.PAPER);
+        int pad = dp(20);
+        column.setPadding(pad, dp(18), pad, dp(28));
 
-        TextView heading = new TextView(context);
-        heading.setText("Learners");
-        heading.setTextSize(20);
+        column.addView(PortalUi.eyebrow(context, "LEARNERS"));
+        TextView heading = PortalUi.serifHeading(context, "Learners", 30);
+        PortalUi.topMargin(heading, 4);
         column.addView(heading);
-        message = new TextView(context);
+        TextView sub = PortalUi.muted(context,
+                "Listed by roll number. Records saved on this device.");
+        PortalUi.topMargin(sub, 6);
+        column.addView(sub);
+        message = PortalUi.muted(context, "");
+        PortalUi.topMargin(message, 6);
         column.addView(message);
 
-        searchField = field(column, "Search name or admission number",
+        searchField = field(column, "Search name",
                 InputType.TYPE_CLASS_TEXT);
-        Button search = button(column, "Search");
+        Button search = primaryButton(column, "Search");
         search.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 if (listener != null) {
@@ -98,15 +107,14 @@ public final class LearnersView extends ScrollView {
         resultsColumn.setOrientation(LinearLayout.VERTICAL);
         column.addView(resultsColumn);
 
-        detailText = new TextView(context);
+        detailText = PortalUi.body(context, "");
+        PortalUi.topMargin(detailText, 12);
         column.addView(detailText);
 
-        formColumn = new LinearLayout(context);
-        formColumn.setOrientation(LinearLayout.VERTICAL);
+        formColumn = PortalUi.card(context);
         column.addView(formColumn);
-        TextView formHeading = new TextView(context);
-        formHeading.setText("Register / edit learner");
-        formHeading.setTextSize(16);
+        TextView formHeading = PortalUi.cardTitle(context,
+                "Register / edit learner");
         formColumn.addView(formHeading);
         nameField = field(formColumn, "Full name", InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
@@ -153,7 +161,7 @@ public final class LearnersView extends ScrollView {
         confirmDuplicateBox.setVisibility(View.GONE);
         formColumn.addView(confirmDuplicateBox);
 
-        saveButton = button(formColumn, "Save learner on this device");
+        saveButton = primaryButton(formColumn, "Save learner on this device");
         saveButton.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) { submit(); }
         });
@@ -195,22 +203,33 @@ public final class LearnersView extends ScrollView {
     public void showResults(List<LearnerRepository.Summary> results) {
         resultsColumn.removeAllViews();
         if (results == null || results.isEmpty()) {
-            TextView empty = new TextView(getContext());
-            empty.setText("No learners found on this device.");
+            TextView empty = PortalUi.muted(getContext(),
+                    "No learners found on this device.");
+            PortalUi.topMargin(empty, 12);
             resultsColumn.addView(empty);
             return;
         }
         for (final LearnerRepository.Summary summary : results) {
-            Button row = new Button(getContext());
-            row.setMinHeight(dp(48));
-            row.setText(summary.fullName
-                    + (summary.provisionalAdmission
-                            ? "  ·  admission assigned on sync"
-                            : "  ·  " + summary.admissionNumber)
-                    + (summary.gradeName == null ? "" : "  ·  " + summary.gradeName)
-                    + (summary.streamName == null ? "" : " " + summary.streamName)
-                    + (summary.pendingSync ? "  ·  waiting to send" : ""));
+            LinearLayout row = PortalUi.card(getContext());
             row.setContentDescription("Open " + summary.fullName);
+            LinearLayout top = PortalUi.row(getContext());
+            top.addView(PortalUi.serifHeading(getContext(),
+                    summary.fullName, 19), PortalUi.weighted());
+            String classLabel = (summary.gradeName == null ? ""
+                    : summary.gradeName)
+                    + (summary.streamName == null ? ""
+                            : " " + summary.streamName);
+            if (!classLabel.trim().isEmpty()) {
+                top.addView(PortalUi.chip(getContext(), classLabel.trim()));
+            }
+            row.addView(top);
+            TextView meta = PortalUi.muted(getContext(),
+                    (summary.provisionalAdmission
+                            ? "Admission assigned on sync"
+                            : summary.admissionNumber)
+                    + (summary.pendingSync ? "  \u00b7  waiting to send" : ""));
+            PortalUi.topMargin(meta, 4);
+            row.addView(meta);
             row.setOnClickListener(new OnClickListener() {
                 @Override public void onClick(View v) {
                     if (listener != null) listener.onOpenLearner(summary.id);
@@ -350,18 +369,21 @@ public final class LearnersView extends ScrollView {
         EditText field = new EditText(getContext());
         field.setHint(hint);
         field.setInputType(inputType);
-        field.setMinHeight(dp(48));
         field.setContentDescription(hint);
+        PortalUi.styleInput(field);
         column.addView(field);
         return field;
     }
 
     private Spinner spinner(LinearLayout column, String label, String[] values) {
-        TextView text = new TextView(getContext());
-        text.setText(label);
+        TextView text = PortalUi.muted(getContext(), label);
+        PortalUi.topMargin(text, 12);
         column.addView(text);
         Spinner spinner = new Spinner(getContext());
-        spinner.setMinimumHeight(dp(48));
+        spinner.setMinimumHeight(dp(50));
+        spinner.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, 12, getContext()));
+        spinner.setPadding(dp(12), 0, dp(12), 0);
         spinner.setContentDescription(label);
         ArrayAdapter<String> adapter = new ArrayAdapter<String>(
                 getContext(), android.R.layout.simple_spinner_item, values);
@@ -373,9 +395,13 @@ public final class LearnersView extends ScrollView {
     }
 
     private Button button(LinearLayout column, String text) {
-        Button button = new Button(getContext());
-        button.setText(text);
-        button.setMinHeight(dp(48));
+        Button button = PortalUi.secondaryButton(getContext(), text);
+        column.addView(button);
+        return button;
+    }
+
+    private Button primaryButton(LinearLayout column, String text) {
+        Button button = PortalUi.primaryButton(getContext(), text);
         column.addView(button);
         return button;
     }

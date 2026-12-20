@@ -9,6 +9,8 @@ import android.widget.TextView;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 
 /**
  * Phase 2 native attendance register: tap a learner's status button to
@@ -29,18 +31,19 @@ public final class AttendanceRegisterView extends ScrollView {
 
     public AttendanceRegisterView(Context context) {
         super(context);
+        setBackgroundColor(BrandTokens.PAPER);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        column.setPadding(pad, pad, pad, pad);
-        heading = new TextView(context);
-        heading.setTextSize(20);
+        column.setBackgroundColor(BrandTokens.PAPER);
+        int pad = dp(4);
+        column.setPadding(pad, dp(12), pad, dp(20));
+        heading = PortalUi.cardTitle(context, "");
         column.addView(heading);
-        summary = new TextView(context);
+        summary = PortalUi.muted(context, "");
+        PortalUi.topMargin(summary, 6);
         column.addView(summary);
-        Button allPresent = new Button(context);
-        allPresent.setText("Mark all present");
-        allPresent.setMinHeight(dp(48));
+        Button allPresent = PortalUi.secondaryButton(context,
+                "Mark all present");
         allPresent.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 for (String learnerId : statuses.keySet()) {
@@ -54,9 +57,8 @@ public final class AttendanceRegisterView extends ScrollView {
         rowsColumn = new LinearLayout(context);
         rowsColumn.setOrientation(LinearLayout.VERTICAL);
         column.addView(rowsColumn);
-        Button save = new Button(context);
-        save.setText("Save register on this device");
-        save.setMinHeight(dp(48));
+        Button save = PortalUi.primaryButton(context,
+                "Save class register");
         save.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 if (listener != null) {
@@ -77,18 +79,24 @@ public final class AttendanceRegisterView extends ScrollView {
         statuses.clear();
         for (final AttendanceRepository.RegisterRow row : rows) {
             statuses.put(row.learnerId, row.status);
-            LinearLayout line = new LinearLayout(getContext());
+            LinearLayout line = PortalUi.card(getContext());
             line.setOrientation(LinearLayout.HORIZONTAL);
-            TextView name = new TextView(getContext());
+            line.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView name = PortalUi.body(getContext(), "");
             name.setText(row.fullName + (row.admissionNumber == null
                     ? "" : " (" + row.admissionNumber + ")")
                     + ("pending".equals(row.syncState) ? "  \u00b7 waiting to send" : ""));
             name.setLayoutParams(new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             line.addView(name);
-            Button status = new Button(getContext());
-            status.setMinHeight(dp(48));
+            Button status = PortalUi.secondaryButton(getContext(), "");
             status.setMinWidth(dp(120));
+            LinearLayout.LayoutParams statusParams =
+                    new LinearLayout.LayoutParams(dp(128),
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            statusParams.topMargin = 0;
+            statusParams.leftMargin = dp(12);
+            status.setLayoutParams(statusParams);
             status.setTag(row.learnerId);
             status.setContentDescription("Attendance for " + row.fullName
                     + ". Tap to change.");

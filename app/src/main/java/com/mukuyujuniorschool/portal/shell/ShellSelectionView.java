@@ -59,8 +59,16 @@ public final class ShellSelectionView extends LinearLayout {
         this.selection = selection;
         this.listener = listener;
         setOrientation(VERTICAL);
-        int pad = dp(16);
-        setPadding(pad, pad, pad, 0);
+        setBackground(PortalUi.rounded(BrandTokens.CARD, BrandTokens.LINE,
+                18, context));
+        setElevation(dp(2));
+        int pad = dp(18);
+        setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        cardParams.topMargin = dp(14);
+        setLayoutParams(cardParams);
         status = new TextView(context);
         status.setTextColor(BrandTokens.MUTED);
         status.setTextSize(13);
@@ -87,11 +95,15 @@ public final class ShellSelectionView extends LinearLayout {
     private Spinner addSpinner(String label) {
         TextView caption = new TextView(getContext());
         caption.setText(label);
-        caption.setTextColor(BrandTokens.INK);
+        caption.setTextColor(BrandTokens.MUTED);
         caption.setTextSize(13);
+        PortalUi.topMargin(caption, 12);
         addView(caption);
         Spinner spinner = new Spinner(getContext());
-        spinner.setMinimumHeight(dp(48));
+        spinner.setMinimumHeight(dp(50));
+        spinner.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, 12, getContext()));
+        spinner.setPadding(dp(12), 0, dp(12), 0);
         spinner.setContentDescription(label);
         addView(spinner);
         return spinner;
@@ -100,11 +112,11 @@ public final class ShellSelectionView extends LinearLayout {
     private void addDatePicker() {
         TextView caption = new TextView(getContext());
         caption.setText("Date");
-        caption.setTextColor(BrandTokens.INK);
+        caption.setTextColor(BrandTokens.MUTED);
         caption.setTextSize(13);
+        PortalUi.topMargin(caption, 12);
         addView(caption);
-        dateButton = new Button(getContext());
-        dateButton.setMinHeight(dp(48));
+        dateButton = PortalUi.secondaryButton(getContext(), "");
         dateButton.setContentDescription("Choose attendance date");
         refreshDateButton();
         dateButton.setOnClickListener(new OnClickListener() {
@@ -138,12 +150,18 @@ public final class ShellSelectionView extends LinearLayout {
         final EditText query = new EditText(getContext());
         query.setHint("Search name or admission number");
         query.setContentDescription("Search learner by name or admission number");
-        query.setMinHeight(dp(48));
-        query.setLayoutParams(new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
+        PortalUi.styleInput(query);
+        LayoutParams queryParams = new LayoutParams(0,
+                LayoutParams.WRAP_CONTENT, 1f);
+        queryParams.topMargin = 0;
+        query.setLayoutParams(queryParams);
         searchRow.addView(query);
-        Button search = new Button(getContext());
-        search.setText("Search");
-        search.setMinHeight(dp(48));
+        Button search = PortalUi.primaryButton(getContext(), "Search");
+        LayoutParams searchParams = new LayoutParams(dp(104),
+                LayoutParams.WRAP_CONTENT);
+        searchParams.topMargin = 0;
+        searchParams.leftMargin = dp(10);
+        search.setLayoutParams(searchParams);
         search.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View view) {
                 String text = query.getText().toString().trim();

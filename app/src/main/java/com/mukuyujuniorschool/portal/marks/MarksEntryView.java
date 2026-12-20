@@ -12,6 +12,8 @@ import com.mukuyujuniorschool.portal.structured.ClassSheetRow;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 
 /**
  * Phase 2 native marks sheet: one row per learner (name, admission
@@ -35,21 +37,22 @@ public final class MarksEntryView extends ScrollView {
 
     public MarksEntryView(Context context) {
         super(context);
+        setBackgroundColor(BrandTokens.PAPER);
         column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        column.setPadding(pad, pad, pad, pad);
-        heading = new TextView(context);
-        heading.setTextSize(20);
+        column.setBackgroundColor(BrandTokens.PAPER);
+        int pad = dp(4);
+        column.setPadding(pad, dp(12), pad, dp(20));
+        heading = PortalUi.cardTitle(context, "");
         column.addView(heading);
-        message = new TextView(context);
+        message = PortalUi.muted(context, "");
+        PortalUi.topMargin(message, 6);
         column.addView(message);
         rowsColumn = new LinearLayout(context);
         rowsColumn.setOrientation(LinearLayout.VERTICAL);
         column.addView(rowsColumn);
-        Button save = new Button(context);
-        save.setText("Save marks on this device");
-        save.setMinHeight(dp(48));
+        Button save = PortalUi.primaryButton(context,
+                "Save this subject");
         save.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 if (listener != null) listener.onSave(entries());
@@ -68,9 +71,10 @@ public final class MarksEntryView extends ScrollView {
         learnerIds.clear();
         fields.clear();
         for (ClassSheetRow row : rows) {
-            LinearLayout line = new LinearLayout(getContext());
+            LinearLayout line = PortalUi.card(getContext());
             line.setOrientation(LinearLayout.HORIZONTAL);
-            TextView name = new TextView(getContext());
+            line.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            TextView name = PortalUi.body(getContext(), "");
             String grade = MarksCalculator.gradeFor(row.score, bands);
             name.setText(row.fullName
                     + (row.admissionNumber == null ? "" : " (" + row.admissionNumber + ")")
@@ -82,8 +86,15 @@ public final class MarksEntryView extends ScrollView {
             EditText field = new EditText(getContext());
             field.setInputType(InputType.TYPE_CLASS_NUMBER
                     | InputType.TYPE_NUMBER_FLAG_DECIMAL);
-            field.setMinHeight(dp(48));
+            PortalUi.styleInput(field);
             field.setMinWidth(dp(96));
+            field.setGravity(android.view.Gravity.CENTER);
+            LinearLayout.LayoutParams fieldParams =
+                    new LinearLayout.LayoutParams(dp(104),
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            fieldParams.topMargin = 0;
+            fieldParams.leftMargin = dp(12);
+            field.setLayoutParams(fieldParams);
             field.setHint("0-100");
             field.setContentDescription("Mark for " + row.fullName
                     + ". Leave blank if missing.");

@@ -11,6 +11,8 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 
 /**
  * Native report-card screen: explicit period selection (year, term and
@@ -59,23 +61,31 @@ public final class ReportCardView extends ScrollView {
 
     public ReportCardView(Context context) {
         super(context);
+        setBackgroundColor(BrandTokens.PAPER);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        column.setPadding(pad, pad, pad, pad);
+        column.setBackgroundColor(BrandTokens.PAPER);
+        int pad = dp(20);
+        column.setPadding(pad, dp(18), pad, dp(28));
 
-        TextView heading = new TextView(context);
-        heading.setText("Report cards");
-        heading.setTextSize(20);
+        column.addView(PortalUi.eyebrow(context, "REPORTS"));
+        TextView heading = PortalUi.serifHeading(context, "Report cards", 30);
+        PortalUi.topMargin(heading, 4);
         column.addView(heading);
 
-        message = new TextView(context);
+        TextView sub = PortalUi.muted(context,
+                "Print the year and term you choose. Each card carries "
+                        + "the school logo.");
+        PortalUi.topMargin(sub, 6);
+        column.addView(sub);
+        message = PortalUi.muted(context, "");
+        PortalUi.topMargin(message, 6);
         column.addView(message);
 
         yearSpinner = addSpinner(column, "Academic year");
         termSpinner = addSpinner(column, "Term");
-        TextView examLabel = new TextView(context);
-        examLabel.setText("Exams to include");
+        TextView examLabel = PortalUi.muted(context, "Exams to include");
+        PortalUi.topMargin(examLabel, 12);
         column.addView(examLabel);
         examColumn = new LinearLayout(context);
         examColumn.setOrientation(LinearLayout.VERTICAL);
@@ -84,7 +94,7 @@ public final class ReportCardView extends ScrollView {
         streamSpinner = addSpinner(column, "Stream");
         learnerSpinner = addSpinner(column, "Learner (individual report)");
 
-        Button individual = button(column, "Generate learner report card");
+        Button individual = primaryButton(column, "Generate learner report card");
         individual.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 ReportPeriod period = selectedPeriod();
@@ -224,20 +234,27 @@ public final class ReportCardView extends ScrollView {
     }
 
     private Spinner addSpinner(LinearLayout column, String label) {
-        TextView text = new TextView(getContext());
-        text.setText(label);
+        TextView text = PortalUi.muted(getContext(), label);
+        PortalUi.topMargin(text, 12);
         column.addView(text);
         Spinner spinner = new Spinner(getContext());
-        spinner.setMinimumHeight(dp(48));
+        spinner.setMinimumHeight(dp(50));
+        spinner.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, 12, getContext()));
+        spinner.setPadding(dp(12), 0, dp(12), 0);
         spinner.setContentDescription(label);
         column.addView(spinner);
         return spinner;
     }
 
     private Button button(LinearLayout column, String text) {
-        Button button = new Button(getContext());
-        button.setText(text);
-        button.setMinHeight(dp(48));
+        Button button = PortalUi.secondaryButton(getContext(), text);
+        column.addView(button);
+        return button;
+    }
+
+    private Button primaryButton(LinearLayout column, String text) {
+        Button button = PortalUi.primaryButton(getContext(), text);
         column.addView(button);
         return button;
     }

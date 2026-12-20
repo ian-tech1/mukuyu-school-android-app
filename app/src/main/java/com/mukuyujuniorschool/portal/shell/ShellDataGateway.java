@@ -68,6 +68,11 @@ public interface ShellDataGateway {
     final class DashboardData {
         public int learnerCount;
         public int gradeCount;
+        /** Portal Overview parity fields, all from the local replica. */
+        public String fullName;
+        public String schoolName;
+        public String viewingLabel;
+        public int unreadNotifications;
         public SyncStatus status;
         public ReadinessVerifier.ReadyReport readiness;
     }
