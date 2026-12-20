@@ -22,4 +22,12 @@ public final class DocumentEntity extends SyncMeta {
     @ColumnInfo(name = "size_bytes") public long sizeBytes;
     @Nullable @ColumnInfo(name = "sha256") public String sha256;
     @Nullable @ColumnInfo(name = "generated_at") public String generatedAt;
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "filename") public String filename;
+    @Nullable @ColumnInfo(name = "mime_type") public String mimeType;
+    @Nullable @ColumnInfo(name = "content_hash") public String contentHash;
+    @Nullable @ColumnInfo(name = "visibility") public String visibility;
+    @Nullable @ColumnInfo(name = "uploaded_by") public String uploadedBy;
+    @Nullable @ColumnInfo(name = "created_at") public String createdAt;
+    @Nullable @ColumnInfo(name = "cached_at") public String cachedAt;
 }

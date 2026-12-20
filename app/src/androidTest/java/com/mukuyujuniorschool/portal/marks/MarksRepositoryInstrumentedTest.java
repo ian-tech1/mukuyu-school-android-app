@@ -95,6 +95,18 @@ public final class MarksRepositoryInstrumentedTest {
         MarkControlEntity control = new MarkControlEntity();
         control.yearId = "y1"; control.termId = "t1"; control.examId = "e1";
         control.entryOpen = entryOpen; control.editOpen = entryOpen;
+        // Detailed permission flags as a registry v2 row carries them,
+        // consistent with entryOpen/editOpen above.
+        control.adminsCanEnter = entryOpen;
+        control.subjectTeachersCanEnter = entryOpen;
+        control.classTeachersCanEnter = entryOpen;
+        control.classTeachersAllSubjects = false;
+        control.adminsCanViewMarks = true;
+        control.subjectTeachersCanViewMarks = true;
+        control.classTeachersCanViewMarks = true;
+        control.adminsCanEditLocked = false;
+        control.subjectTeachersCanEditLocked = false;
+        control.classTeachersCanEditLocked = false;
         meta(control);
         db.structureDao().upsertMarkControls(Collections.singletonList(control));
     }
@@ -110,6 +122,28 @@ public final class MarksRepositoryInstrumentedTest {
         assertEquals(74.0, mark.score, 0.001);
         assertEquals("pending", mark.syncState);
         assertNull(db.marksDao().mark(ACCOUNT, "l2", "s1", "e1", "y1", "t1"));
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+    }
+
+    @Test
+    public void missingMarkControlRowUsesOnlineDefaultAndSavesOnce() {
+        // Device fixture 2026-12-20: READY device, exam with no
+        // mark-entry settings row (online default is open). Save
+        // must succeed offline and queue exactly one operation;
+        // re-saving the same sheet queues no duplicate.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM mark_controls WHERE account_id = ?",
+                new Object[]{ACCOUNT});
+        MarksRepository.SaveResult result = repository.saveSheet(selection,
+                Arrays.asList(new MarksRepository.Entry("l1", "74")),
+                System.currentTimeMillis());
+        assertEquals(1, result.saved);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        MarksRepository.SaveResult again = repository.saveSheet(selection,
+                Arrays.asList(new MarksRepository.Entry("l1", "74")),
+                System.currentTimeMillis());
+        assertEquals(0, again.saved);
+        assertEquals(1, again.unchanged);
         assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
     }
 

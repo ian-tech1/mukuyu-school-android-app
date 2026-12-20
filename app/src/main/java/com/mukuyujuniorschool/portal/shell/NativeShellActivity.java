@@ -273,6 +273,21 @@ public final class NativeShellActivity extends Activity {
         }
         if (ShellRoutes.FIRST_SYNC.equals(routeKey)) return firstSyncContent();
         if (ShellRoutes.MORE.equals(routeKey)) return moreContent();
+        if (ShellRoutes.HOMEWORK.equals(routeKey)) {
+            return new ParityScreens(this).homework();
+        }
+        if (ShellRoutes.EVENTS.equals(routeKey)) {
+            return new ParityScreens(this).events();
+        }
+        if (ShellRoutes.TEXTBOOKS.equals(routeKey)) {
+            return new ParityScreens(this).textbooks();
+        }
+        if (ShellRoutes.MEETINGS.equals(routeKey)) {
+            return new ParityScreens(this).meetings();
+        }
+        if (ShellRoutes.DOCUMENTS.equals(routeKey)) {
+            return new ParityScreens(this).documents();
+        }
         if (ShellRoutes.ATTENDANCE.equals(routeKey)) {
             if (!isStaff()) return messageContent("Attendance",
                     "Attendance registers are for staff accounts.", true);
@@ -324,6 +339,8 @@ public final class NativeShellActivity extends Activity {
                 return new ParityScreens(this).notifications();
             case "newsletters":
                 return new ParityScreens(this).newsletters();
+            case "parent-feedback":
+                return new ParityScreens(this).parentFeedback();
             case "learners":
                 return learnersContent(readOnly);
             case "reports":
@@ -337,6 +354,51 @@ public final class NativeShellActivity extends Activity {
                                         ? "Open it in the school portal."
                                         : "It needs an internet connection for now."),
                         online);
+        }
+    }
+
+    /** Document upload picker (ParityScreens documents screen). */
+    interface DocumentPickCallback {
+        void onPicked(android.net.Uri uri);
+    }
+
+    static final int REQUEST_DOCUMENT_PICK = 4712;
+    DocumentPickCallback documentPickCallback;
+
+    void pickDocument(DocumentPickCallback callback) {
+        documentPickCallback = callback;
+        android.content.Intent intent = new android.content.Intent(
+                android.content.Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[]{
+                "application/pdf", "application/msword",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.ms-excel",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-powerpoint",
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                "image/png", "image/jpeg", "image/gif", "image/webp",
+                "text/plain", "text/csv"});
+        try {
+            startActivityForResult(intent, REQUEST_DOCUMENT_PICK);
+        } catch (Exception failure) {
+            documentPickCallback = null;
+            showMessage("No file picker is available on this device.");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode,
+                                    android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_DOCUMENT_PICK) {
+            DocumentPickCallback callback = documentPickCallback;
+            documentPickCallback = null;
+            if (callback != null && resultCode == RESULT_OK && data != null
+                    && data.getData() != null) {
+                callback.onPicked(data.getData());
+            }
         }
     }
 

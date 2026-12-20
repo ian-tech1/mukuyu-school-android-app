@@ -19,4 +19,6 @@ public final class StreamEntity extends SyncMeta {
     @NonNull @ColumnInfo(name = "grade_id") public String gradeId = "";
     @NonNull @ColumnInfo(name = "name") public String name = "";
     @ColumnInfo(name = "sort_order") public int sortOrder;
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "class_teacher_label") public String classTeacherLabel;
 }

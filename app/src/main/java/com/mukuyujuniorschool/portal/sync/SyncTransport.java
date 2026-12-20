@@ -42,4 +42,39 @@ public interface SyncTransport {
      */
     Response execute(String method, String path, String bearerToken, String jsonBody)
             throws IOException;
+
+    /** Cookie-session enrolment: the WebView portal session cookie is
+     * sent instead of a second password entry. Implementations must
+     * never log the cookie. */
+    interface CookieCapable {
+        Response executeWithCookie(String method, String path, String cookieHeader,
+                                   String jsonBody) throws IOException;
+    }
+
+    /** Binary response (document content). */
+    interface BinaryCapable {
+        final class BinaryResponse {
+            public final int status;
+            public final byte[] body;
+            public final java.util.Map<String, String> headers;
+            public BinaryResponse(int status, byte[] body,
+                                  java.util.Map<String, String> headers) {
+                this.status = status;
+                this.body = body == null ? new byte[0] : body;
+                this.headers = headers;
+            }
+            public String header(String name) {
+                if (headers == null) return null;
+                for (java.util.Map.Entry<String, String> entry : headers.entrySet()) {
+                    if (entry.getKey() != null
+                            && entry.getKey().equalsIgnoreCase(name)) {
+                        return entry.getValue();
+                    }
+                }
+                return null;
+            }
+        }
+        BinaryResponse executeBinary(String method, String path, String bearerToken,
+                                     int maxBytes) throws IOException;
+    }
 }

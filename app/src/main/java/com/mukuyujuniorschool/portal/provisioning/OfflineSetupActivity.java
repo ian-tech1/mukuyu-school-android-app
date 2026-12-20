@@ -8,6 +8,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
+import android.webkit.CookieManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -509,7 +510,15 @@ public final class OfflineSetupActivity extends Activity {
                 capabilities, StructuredDbEncryptionGate.canEnrolRealAccountsNow());
         switch (decision) {
             case READY_TO_ENROL:
-                showSignIn(capabilities);
+                // Already signed in online (WebView session cookie):
+                // PIN-only setup, no second password. Without a
+                // session cookie the sign-in form is the honest path.
+                String cookie = sessionCookie();
+                if (cookie != null) {
+                    showPinOnlySetup(capabilities, cookie);
+                } else {
+                    showSignIn(capabilities);
+                }
                 break;
             case ENCRYPTION_GATE_BLOCKED:
             case SERVER_GATE_CLOSED:
@@ -525,7 +534,41 @@ public final class OfflineSetupActivity extends Activity {
     // Sign-in + PIN + first sync (only when both gates allow)
     // ------------------------------------------------------------------
 
+    private String sessionCookie() {
+        try {
+            String baseUrl = NativeSyncFlags.fromContext(this).baseUrl();
+            String cookie = CookieManager.getInstance().getCookie(baseUrl);
+            return cookie == null || cookie.trim().isEmpty() ? null : cookie;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** PIN-only first setup from the online session. */
+    private void showPinOnlySetup(
+            final NativeSyncClient.Capabilities capabilities,
+            final String cookie) {
+        showStatusScreen();
+        setStatus("Set up offline mode",
+                "You are signed in online, so offline mode sets up "
+                        + "automatically — no password again and no "
+                        + "pairing. Choose an offline PIN and your "
+                        + "records download to this phone.", false);
+        primaryButton.setText("Choose offline PIN");
+        primaryButton.setContentDescription("Choose an offline PIN and start download");
+        primaryButton.setVisibility(View.VISIBLE);
+        primaryButton.setOnClickListener(view -> promptForPin(
+                pin -> runFirstSync(capabilities, null, null, pin, cookie)));
+        secondaryButton.setText("Back to portal");
+        secondaryButton.setOnClickListener(view -> finish());
+    }
+
     private void showSignIn(final NativeSyncClient.Capabilities capabilities) {
+        showSignIn(capabilities, null);
+    }
+
+    private void showSignIn(final NativeSyncClient.Capabilities capabilities,
+                            String noticeOverride) {
         final ShellLoginView[] loginRef = new ShellLoginView[1];
         ShellLoginView loginView = new ShellLoginView(this, (email, password) -> {
             if (email == null || email.isEmpty() || password == null || password.isEmpty()) {
@@ -534,12 +577,13 @@ public final class OfflineSetupActivity extends Activity {
                 }
                 return;
             }
-            promptForPin(pin -> runFirstSync(capabilities, email, password, pin));
+            promptForPin(pin -> runFirstSync(capabilities, email, password, pin, null));
         });
         loginRef[0] = loginView;
         boolean autoInit = getIntent() != null
                 && getIntent().getBooleanExtra(EXTRA_AUTO_INIT, false);
-        loginView.showNotice(autoInit
+        loginView.showNotice(noticeOverride != null ? noticeOverride
+                : autoInit
                 ? "You are signed in online, so offline mode is being set "
                         + "up automatically — no pairing or extra setup. "
                         + "Confirm your password once and choose an offline "
@@ -612,7 +656,7 @@ public final class OfflineSetupActivity extends Activity {
 
     private void runFirstSync(final NativeSyncClient.Capabilities capabilities,
                               final String email, final String password,
-                              final char[] pin) {
+                              final char[] pin, final String sessionCookie) {
         if (busy) {
             Arrays.fill(pin, '\0');
             return;
@@ -691,11 +735,31 @@ public final class OfflineSetupActivity extends Activity {
                         new ProvisioningFlags(true),
                         client, wrapper, pinEnroller);
                 attachProgress(coordinator, viewRef, applied, expected);
-                FirstSyncCoordinator.Result result = coordinator.provision(
-                        email, password, installationId(), Build.MODEL);
+                String detectedAccountId = getIntent() == null ? null
+                        : getIntent().getStringExtra(EXTRA_DETECTED_ACCOUNT_ID);
+                FirstSyncCoordinator.Result result = sessionCookie != null
+                        ? coordinator.provisionFromSession(sessionCookie,
+                                installationId(), Build.MODEL, detectedAccountId)
+                        : coordinator.provision(
+                                email, password, installationId(), Build.MODEL);
                 runOnUiThread(() -> {
                     busy = false;
                     if (isFinishing() || isDestroyed()) return;
+                    if (sessionCookie != null && result != null
+                            && result.sessionEnrolmentUnavailable) {
+                        // Older server without enroll-session: honest
+                        // one-time password confirmation. Nothing was
+                        // stored or erased; READY/PIN/data untouched.
+                        showSignIn(capabilities,
+                                "Automatic setup from your online sign-in "
+                                        + "is not available on the school "
+                                        + "system yet. Confirm your password "
+                                        + "once and choose an offline PIN; "
+                                        + "your records then download to "
+                                        + "this phone. You will not be "
+                                        + "asked again on this phone.");
+                        return;
+                    }
                     onFirstSyncResult(result);
                 });
             } catch (DatabaseKeyManager.KeyUnavailableException failure) {

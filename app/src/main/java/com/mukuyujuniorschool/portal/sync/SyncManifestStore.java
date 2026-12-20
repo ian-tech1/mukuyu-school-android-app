@@ -35,6 +35,8 @@ public final class SyncManifestStore {
         public long snapshotSeq;
         public String dataScopeVersion;
         public String manifestHash;
+        /** Registry version the counts were captured under (0 = pre-v2 manifest). */
+        public int registryVersion;
         public final Map<String, Integer> counts = new LinkedHashMap<String, Integer>();
         public final Map<String, Integer> appliedCounts = new LinkedHashMap<String, Integer>();
         public String capturedAt;
@@ -110,6 +112,7 @@ public final class SyncManifestStore {
             json.put("snapshotSeq", manifest.snapshotSeq);
             json.put("dataScopeVersion", manifest.dataScopeVersion);
             json.put("manifestHash", manifest.manifestHash);
+            json.put("registryVersion", manifest.registryVersion);
             json.put("counts", countsJson(manifest.counts));
             json.put("appliedCounts", countsJson(manifest.appliedCounts));
             json.put("capturedAt", manifest.capturedAt);
@@ -131,6 +134,7 @@ public final class SyncManifestStore {
             manifest.snapshotSeq = json.optLong("snapshotSeq", 0);
             manifest.dataScopeVersion = NativeSyncClient.optString(json, "dataScopeVersion");
             manifest.manifestHash = NativeSyncClient.optString(json, "manifestHash");
+            manifest.registryVersion = json.optInt("registryVersion", 0);
             readCounts(json.optJSONObject("counts"), manifest.counts);
             readCounts(json.optJSONObject("appliedCounts"), manifest.appliedCounts);
             manifest.capturedAt = NativeSyncClient.optString(json, "capturedAt");

@@ -23,4 +23,7 @@ public final class LearnerEntity extends SyncMeta {
     @NonNull @ColumnInfo(name = "grade_id") public String gradeId = "";
     @NonNull @ColumnInfo(name = "stream_id") public String streamId = "";
     @NonNull @ColumnInfo(name = "status") public String status = "";
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "roll") public String roll;
+    @Nullable @ColumnInfo(name = "cohort_year") public String cohortYear;
 }

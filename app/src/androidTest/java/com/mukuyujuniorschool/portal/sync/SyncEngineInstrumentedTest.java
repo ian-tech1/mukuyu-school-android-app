@@ -61,7 +61,7 @@ public final class SyncEngineInstrumentedTest {
             try {
                 if (path.endsWith("/capabilities")) {
                     return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
-                            + "\"registryVersion\":1,\"minAppVersionCode\":0,"
+                            + "\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + ",\"minAppVersionCode\":0,"
                             + "\"enrolment\":{\"teacher\":true},"
                             + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
                             + "\"pull\":true,\"push\":" + pushFeature + "},"
@@ -216,7 +216,7 @@ public final class SyncEngineInstrumentedTest {
             page.put("epoch", 1);
             page.put("snapshotSeq", 10);
             page.put("dataScopeVersion", "scope1");
-            page.put("registryVersion", 1);
+            page.put("registryVersion", SyncEntityRegistry.REGISTRY_VERSION);
             page.put("rows", rows);
             page.put("nextCursor", secondPage ? JSONObject.NULL : "cursor-page-2");
             page.put("complete", secondPage);

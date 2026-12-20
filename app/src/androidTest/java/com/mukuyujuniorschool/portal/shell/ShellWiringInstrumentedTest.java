@@ -95,7 +95,7 @@ public final class ShellWiringInstrumentedTest {
             row.admissionNumber = "MKS-1";
             row.score = 74.0;
             sheet.rows = Collections.singletonList(row);
-            sheet.bands = Collections.emptyList();
+            sheet.bands = MarksCalculator.SEEDED_BANDS;
             callback.onResult(sheet);
         }
 
@@ -274,7 +274,14 @@ public final class ShellWiringInstrumentedTest {
         for (String route : Arrays.asList(
                 ShellRoutes.ATTENDANCE, "services", "learners", "reports",
                 ShellRoutes.SYNC_CENTRE, ShellRoutes.CONFLICTS,
-                ShellRoutes.FIRST_SYNC, "settings")) {
+                ShellRoutes.FIRST_SYNC, ShellRoutes.MORE,
+                // Registry v2 internal routes: each must select and
+                // render its native screen (fake gateway has no
+                // database, so the screen shows its honest
+                // no-records status instead of crashing).
+                ShellRoutes.HOMEWORK, ShellRoutes.EVENTS,
+                ShellRoutes.TEXTBOOKS, ShellRoutes.MEETINGS,
+                ShellRoutes.DOCUMENTS, "settings")) {
             instrumentation.runOnMainSync(() -> activity.selectRoute(route, true));
             instrumentation.waitForIdleSync();
             assertEquals(route, activity.selectedRouteKey());

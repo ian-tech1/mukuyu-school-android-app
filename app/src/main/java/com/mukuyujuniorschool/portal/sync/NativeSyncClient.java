@@ -80,6 +80,8 @@ public final class NativeSyncClient {
          * Absent from older servers: defaults to false.
          */
         public boolean enrolmentTestAccountsOnly;
+        public final java.util.List<String> registryEntities =
+                new java.util.ArrayList<String>();
         public boolean featureNativeAuth;
         public boolean featureBootstrap;
         public boolean featurePull;
@@ -196,6 +198,13 @@ public final class NativeSyncClient {
             out.protocolMinSupported = protocol.optInt("minSupported", 0);
         }
         out.registryVersion = body.optInt("registryVersion", 0);
+        JSONArray registryEntities = body.optJSONArray("registryEntities");
+        if (registryEntities != null) {
+            for (int i = 0; i < registryEntities.length(); i++) {
+                String name = registryEntities.optString(i, null);
+                if (name != null) out.registryEntities.add(name);
+            }
+        }
         out.minAppVersionCode = body.optInt("minAppVersionCode", 0);
         out.enrolmentTestAccountsOnly =
                 body.optBoolean("enrolmentTestAccountsOnly", false);
@@ -247,6 +256,130 @@ public final class NativeSyncClient {
         return parseLogin(body);
     }
 
+    /**
+     * First enrolment from the already-authenticated WebView portal
+     * session: the session cookie is presented once to
+     * {@code auth/enroll-session} and the server issues the same
+     * device enrolment {@link #login} returns, so the user only
+     * chooses an offline PIN — no second password entry. A 404/501
+     * (older server without the endpoint) surfaces as ApiException
+     * with {@link #isEnrollSessionUnavailable} true so callers can
+     * fall back honestly to one password confirmation.
+     */
+    public LoginResult enrollSession(String cookieHeader, String installationId,
+                                     String deviceName, int appVersionCode,
+                                     int osApiLevel)
+            throws IOException, ApiException {
+        if (cookieHeader == null || cookieHeader.trim().isEmpty()) {
+            throw new ApiException("SESSION_REQUIRED",
+                    "Sign in online first, then offline mode sets up automatically.",
+                    401, false, 0, null, null, null);
+        }
+        if (!(transport instanceof SyncTransport.CookieCapable)) {
+            throw new ApiException("ENROLL_SESSION_UNAVAILABLE",
+                    "Session enrolment is not available in this build.",
+                    501, false, 0, null, null, null);
+        }
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("protocolVersion", SyncEntityRegistry.PROTOCOL_VERSION);
+            payload.put("registryVersion", SyncEntityRegistry.REGISTRY_VERSION);
+            payload.put("installationId", installationId);
+            payload.put("deviceName", deviceName == null ? "" : deviceName);
+            payload.put("appVersionCode", appVersionCode);
+            payload.put("platform", "android");
+            payload.put("osApiLevel", osApiLevel);
+        } catch (JSONException e) {
+            throw new IOException("Could not build enrolment request.", e);
+        }
+        SyncTransport.Response response = ((SyncTransport.CookieCapable) transport)
+                .executeWithCookie("POST", BASE + "/auth/enroll-session",
+                        cookieHeader, payload.toString());
+        return parseLogin(parseBody(response));
+    }
+
+    /** True when the server has no enroll-session endpoint yet. */
+    public static boolean isEnrollSessionUnavailable(ApiException failure) {
+        return failure != null && (failure.httpStatus == 404
+                || failure.httpStatus == 405 || failure.httpStatus == 501
+                || "ENROLL_SESSION_UNAVAILABLE".equals(failure.code)
+                || "NOT_FOUND".equals(failure.code));
+    }
+
+    /** Document content bytes (metadata syncs; bytes fetched on demand). */
+    public static final class DocumentContent {
+        public byte[] bytes;
+        public String contentType;
+        public String contentDisposition;
+    }
+
+    public DocumentContent downloadDocument(String deviceToken, String documentId,
+                                            int maxBytes)
+            throws IOException, ApiException {
+        if (!(transport instanceof SyncTransport.BinaryCapable)) {
+            throw new IOException("Document download is not available in this build.");
+        }
+        String path = BASE + "/documents/" + encodePathSegment(documentId)
+                + "/content";
+        SyncTransport.BinaryCapable.BinaryResponse response =
+                ((SyncTransport.BinaryCapable) transport).executeBinary(
+                        "GET", path, deviceToken, maxBytes);
+        if (response.status < 200 || response.status >= 300) {
+            throw apiExceptionFromBody(response.status,
+                    new String(response.body, java.nio.charset.StandardCharsets.UTF_8),
+                    response.header("Retry-After"));
+        }
+        DocumentContent out = new DocumentContent();
+        out.bytes = response.body;
+        out.contentType = response.header("Content-Type");
+        out.contentDisposition = response.header("Content-Disposition");
+        return out;
+    }
+
+    /** Queued offline upload; same id + same content is idempotent. */
+    public JSONObject uploadDocument(String deviceToken, String id, String title,
+                                     String filename, String visibility,
+                                     String learnerId, String contentBase64)
+            throws IOException, ApiException {
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("id", id);
+            payload.put("title", title);
+            payload.put("filename", filename);
+            payload.put("visibility", visibility);
+            payload.put("learnerId", learnerId == null ? JSONObject.NULL : learnerId);
+            payload.put("contentBase64", contentBase64);
+        } catch (JSONException e) {
+            throw new IOException("Could not build document upload.", e);
+        }
+        return request("POST", BASE + "/documents/", deviceToken, payload);
+    }
+
+    public JSONObject deleteDocument(String deviceToken, String documentId)
+            throws IOException, ApiException {
+        return request("DELETE",
+                BASE + "/documents/" + encodePathSegment(documentId) + "/",
+                deviceToken, null);
+    }
+
+    static String encodePathSegment(String value) {
+        StringBuilder out = new StringBuilder();
+        for (byte b : (value == null ? "" : value)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8)) {
+            int c = b & 0xff;
+            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '-' || c == '_'
+                    || c == '.' || c == '~') {
+                out.append((char) c);
+            } else {
+                out.append('%');
+                out.append(Character.toUpperCase(Character.forDigit(c >> 4, 16)));
+                out.append(Character.toUpperCase(Character.forDigit(c & 0xf, 16)));
+            }
+        }
+        return out.toString();
+    }
+
     public LoginResult refresh(String deviceToken) throws IOException, ApiException {
         JSONObject body = request("POST", BASE + "/auth/refresh", deviceToken, new JSONObject());
         return parseLogin(body);
@@ -265,6 +398,7 @@ public final class NativeSyncClient {
             throws IOException, ApiException {
         JSONObject payload = new JSONObject();
         try {
+            payload.put("registryVersion", SyncEntityRegistry.REGISTRY_VERSION);
             if (cursor != null) payload.put("cursor", cursor);
             if (pageSize > 0) payload.put("pageSize", pageSize);
             if (dataScopeVersion != null) payload.put("dataScopeVersion", dataScopeVersion);
@@ -313,6 +447,7 @@ public final class NativeSyncClient {
             throws IOException, ApiException {
         JSONObject payload = new JSONObject();
         try {
+            payload.put("registryVersion", SyncEntityRegistry.REGISTRY_VERSION);
             payload.put("sinceSeq", sinceSeq);
             if (epoch != null) payload.put("epoch", epoch.longValue());
             if (dataScopeVersion != null) payload.put("dataScopeVersion", dataScopeVersion);
@@ -467,28 +602,46 @@ public final class NativeSyncClient {
             throws IOException, ApiException {
         SyncTransport.Response response =
                 transport.execute(method, path, token, payload == null ? null : payload.toString());
+        return parseBody(response);
+    }
+
+    private JSONObject parseBody(SyncTransport.Response response)
+            throws ApiException {
+        if (response.status >= 200 && response.status < 300) {
+            try {
+                return response.body.isEmpty() ? new JSONObject()
+                        : new JSONObject(response.body);
+            } catch (JSONException e) {
+                throw new ApiException("INTERNAL",
+                        "The school system returned an unreadable response. Please try again.",
+                        response.status, true, 0, null, null, null);
+            }
+        }
+        throw apiExceptionFromBody(response.status, response.body,
+                response.header("Retry-After"));
+    }
+
+    private static ApiException apiExceptionFromBody(int status, String rawBody,
+                                                     String retryHeader) {
         JSONObject body;
         try {
-            body = response.body.isEmpty() ? new JSONObject() : new JSONObject(response.body);
+            body = rawBody == null || rawBody.isEmpty()
+                    ? new JSONObject() : new JSONObject(rawBody);
         } catch (JSONException e) {
-            throw new ApiException("INTERNAL",
-                    "The school system returned an unreadable response. Please try again.",
-                    response.status, true, 0, null, null, null);
+            body = new JSONObject();
         }
-        if (response.status >= 200 && response.status < 300) return body;
         JSONObject error = body.optJSONObject("error");
         String code = error == null ? "INTERNAL" : optString(error, "code");
-        if (code == null) code = response.status == 404 ? "NOT_FOUND" : "INTERNAL";
+        if (code == null) code = status == 404 ? "NOT_FOUND" : "INTERNAL";
         String message = error == null ? null : optString(error, "message");
         if (message == null) {
-            message = response.status == 404
+            message = status == 404
                     ? "This sync feature is not available on the school system yet."
                     : "Something went wrong. Please try again.";
         }
         boolean retryable = error != null && error.optBoolean("retryable", false);
-        if (response.status >= 500) retryable = true;
+        if (status >= 500) retryable = true;
         long retryAfter = 0;
-        String retryHeader = response.header("Retry-After");
         if (retryHeader != null) {
             try {
                 retryAfter = Long.parseLong(retryHeader.trim());
@@ -496,7 +649,7 @@ public final class NativeSyncClient {
                 retryAfter = 0;
             }
         }
-        throw new ApiException(code, message, response.status, retryable, retryAfter,
+        return new ApiException(code, message, status, retryable, retryAfter,
                 optString(body, "requestId"), optString(body, "serverTime"),
                 error == null ? null : error.optJSONObject("details"));
     }

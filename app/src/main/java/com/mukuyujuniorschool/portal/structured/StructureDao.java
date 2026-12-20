@@ -34,6 +34,8 @@ public interface StructureDao {
     List<StreamEntity> streamsForGrade(String accountId, String gradeId);
     @Query("SELECT * FROM subjects WHERE account_id = :accountId AND is_tombstone = 0 ORDER BY sort_order, name LIMIT :limit OFFSET :offset")
     List<SubjectEntity> subjectsPage(String accountId, int limit, int offset);
+    @Query("SELECT * FROM subjects WHERE account_id = :accountId AND is_tombstone = 0 ORDER BY sort_order, name")
+    List<SubjectEntity> subjects(String accountId);
     @Query("SELECT * FROM exams WHERE account_id = :accountId AND is_tombstone = 0 ORDER BY sort_order, name")
     List<ExamEntity> exams(String accountId);
     @Query("SELECT * FROM academic_years WHERE account_id = :accountId AND is_tombstone = 0 ORDER BY name DESC")

@@ -19,4 +19,6 @@ public final class StaffDirectoryEntity extends SyncMeta {
     @NonNull @ColumnInfo(name = "role") public String role = "";
     @Nullable @ColumnInfo(name = "title") public String title;
     @ColumnInfo(name = "is_active") public boolean isActive;
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "is_deputy") public Boolean isDeputy;
 }

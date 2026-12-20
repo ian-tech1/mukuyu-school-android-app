@@ -71,10 +71,9 @@ public final class BootstrapValidationTest {
 
     @Test
     public void everyServerRegistryEntityIsMappedLocally() {
-        // Server registry v1 has 20 entities; guardian_contacts was
-        // missing here and admission_number_settings unmapped, so a
-        // complete staff download still failed PARTIAL_SCOPE.
-        assertEquals(20, SyncEntityRegistry.all().size());
+        // Server registry v2 has 31 entities (20 v1 + 11 v2); every
+        // one must be mapped locally or bootstrap completeness fails.
+        assertEquals(31, SyncEntityRegistry.all().size());
         for (SyncEntityRegistry.EntityDef def
                 : SyncEntityRegistry.all().values()) {
             assertTrue(def.entity + " must be mapped", def.isMapped());

@@ -12,7 +12,11 @@ import com.mukuyujuniorschool.portal.structured.ParentLinkEntity;
 import com.mukuyujuniorschool.portal.structured.SchoolProfileEntity;
 import com.mukuyujuniorschool.portal.structured.StreamEntity;
 import com.mukuyujuniorschool.portal.structured.SubjectEntity;
+import com.mukuyujuniorschool.portal.structured.MarkEntity;
+import com.mukuyujuniorschool.portal.structured.AssignmentEntity;
+import com.mukuyujuniorschool.portal.structured.StaffDirectoryEntity;
 import com.mukuyujuniorschool.portal.structured.TermEntity;
+import com.mukuyujuniorschool.portal.sync.SyncTime;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -60,6 +64,20 @@ public final class ReportRepository {
         public String poBox;
         public String vision;
         public String mission;
+        public boolean showRemarks = true;
+        public boolean showPositions = true;
+        public String headTeacher;
+        public String dos;
+        public String location;
+        public String catNote;
+        public String reportTitle;
+        public String closingDate;
+        public String openingDate;
+        public String classTeacherLabel;
+        /** learnerId -> KJSEA pathway estimate (absent when no data). */
+        public final java.util.Map<String, PathwayCalculator.Estimate>
+                pathwayByLearner =
+                new java.util.LinkedHashMap<String, PathwayCalculator.Estimate>();
     }
 
     public static final class Bundle {
@@ -211,13 +229,17 @@ public final class ReportRepository {
             // Inbound sync marks every subject active; legacy rows may
             // not. Only filter when the flag is meaningful on this device.
             if (anyActive && !row.isActive) continue;
-            subjects.add(new ReportCalculator.Subject(row.id, row.name));
+            ReportCalculator.Subject subject =
+                    new ReportCalculator.Subject(row.id, row.name);
+            subject.shortName = row.code;
+            subjects.add(subject);
         }
 
         List<ReportCalculator.Band> bands = new ArrayList<ReportCalculator.Band>();
         for (GradingBandEntity row : db.structureDao().gradingBands(accountId)) {
             if (row.minScore != null && row.code != null && !row.code.isEmpty()) {
-                bands.add(new ReportCalculator.Band(row.code, row.minScore, row.descriptor));
+                bands.add(new ReportCalculator.Band(row.code, row.minScore, row.descriptor,
+                        row.points, row.headRemark, row.classRemark));
             }
         }
         if (bands.isEmpty()) bands = ReportCalculator.seededBands();
@@ -314,14 +336,20 @@ public final class ReportRepository {
             remarkCursor.close();
         }
         Cursor noteCursor = db.getOpenHelper().getWritableDatabase().query(
-                "SELECT learner_id, class_teacher_note, head_teacher_note"
+                "SELECT learner_id, class_teacher_note, head_teacher_note,"
+                        + " days_present, days_expected, conduct"
                         + " FROM learner_term_notes WHERE account_id = ?"
                         + " AND is_tombstone = 0 AND year_id = ? AND term_id = ?",
                 new Object[]{accountId, period.yearId, period.termId});
         try {
             while (noteCursor.moveToNext()) {
                 notes.put(noteCursor.getString(0), new String[]{
-                        noteCursor.getString(1), noteCursor.getString(2)});
+                        noteCursor.getString(1), noteCursor.getString(2),
+                        noteCursor.isNull(3) ? null
+                                : String.valueOf(noteCursor.getInt(3)),
+                        noteCursor.isNull(4) ? null
+                                : String.valueOf(noteCursor.getInt(4)),
+                        noteCursor.getString(5)});
             }
         } finally {
             noteCursor.close();
@@ -339,6 +367,10 @@ public final class ReportRepository {
                 bundle.closingDate = dates.endsOn == null ? "" : dates.endsOn;
                 bundle.openingDate = dates.startsOn == null
                         ? "" : dates.startsOn;
+                if (dates.reportTitle != null
+                        && !dates.reportTitle.isEmpty()) {
+                    bundle.reportTitle = dates.reportTitle;
+                }
             }
         }
         // Online period label is "{year} · {term}"; exam names are in
@@ -353,12 +385,127 @@ public final class ReportRepository {
             }
             bundle.branding.motto = profile.motto;
             bundle.branding.address = profile.address;
-            // RowApplier stores poBox in the address column.
-            bundle.branding.poBox = profile.address;
+            bundle.branding.poBox = profile.poBox != null
+                    ? profile.poBox : profile.address;
             bundle.branding.phone = profile.phone;
             bundle.branding.email = profile.email;
+            bundle.branding.vision = profile.vision;
+            bundle.branding.mission = profile.mission;
+            bundle.branding.headTeacher = profile.headTeacher;
+            bundle.branding.dos = profile.dos;
+            bundle.branding.location = profile.location;
+            bundle.branding.catNote = profile.catNote;
+            bundle.branding.reportTitle = profile.reportTitle;
+            bundle.branding.closingDate = profile.closingDate;
+            bundle.branding.openingDate = profile.resumptionDate;
+            bundle.branding.showRemarks = profile.showRemarks == null
+                    || profile.showRemarks;
+            bundle.branding.showPositions = profile.showPositions == null
+                    || profile.showPositions;
+            if ((bundle.reportTitle == null || bundle.reportTitle.isEmpty())
+                    && profile.reportTitle != null) {
+                bundle.reportTitle = profile.reportTitle;
+            }
+            if (bundle.closingDate.isEmpty() && profile.closingDate != null) {
+                bundle.closingDate = profile.closingDate;
+            }
+            if (bundle.openingDate.isEmpty()
+                    && profile.resumptionDate != null) {
+                bundle.openingDate = profile.resumptionDate;
+            }
         }
+        enrichBundle(bundle, gradeId, streamId);
         return bundle;
+    }
+
+    /** KJSEA estimates from synced marks, class-teacher label and
+     *  subject-teacher initials when the data is on device. */
+    private void enrichBundle(Bundle bundle, String gradeId, String streamId) {
+        for (StreamEntity stream
+                : db.structureDao().streamsForGrade(accountId, gradeId)) {
+            if (stream.id.equals(streamId)) {
+                bundle.branding.classTeacherLabel = stream.classTeacherLabel;
+            }
+        }
+        // Subject teacher initials for this grade/stream.
+        try {
+            java.util.Map<String, String> staffInitials =
+                    new java.util.LinkedHashMap<String, String>();
+            for (StaffDirectoryEntity staff
+                    : db.accountDao().staffDirectory(accountId)) {
+                if (staff.title != null && !staff.title.isEmpty()) {
+                    staffInitials.put(staff.id, staff.title);
+                }
+            }
+            java.util.Map<String, ReportCalculator.Subject> byId =
+                    new java.util.LinkedHashMap<String, ReportCalculator.Subject>();
+            for (ReportCalculator.Subject subject : bundle.report.subjects) {
+                byId.put(subject.id, subject);
+            }
+            for (AssignmentEntity assignment
+                    : db.accountDao().assignments(accountId)) {
+                if (assignment.subjectId == null) continue;
+                if (assignment.gradeId != null
+                        && !assignment.gradeId.equals(gradeId)) continue;
+                if (assignment.streamId != null && streamId != null
+                        && !assignment.streamId.equals(streamId)) continue;
+                ReportCalculator.Subject subject = byId.get(assignment.subjectId);
+                String initials = staffInitials.get(assignment.staffId);
+                if (subject != null && initials != null
+                        && (subject.initials == null || subject.initials.isEmpty())) {
+                    subject.initials = initials;
+                }
+            }
+        } catch (Exception ignored) {
+            // Initials are cosmetic; never fail a report for them.
+        }
+        // KJSEA pathway estimates from every synced mark for the
+        // cohort learners (all years/terms on device).
+        try {
+            java.util.List<PathwayCalculator.Subject> subjects =
+                    new java.util.ArrayList<PathwayCalculator.Subject>();
+            for (SubjectEntity subject : db.structureDao().subjects(accountId)) {
+                subjects.add(new PathwayCalculator.Subject(
+                        subject.id, subject.name, subject.code));
+            }
+            java.util.Map<String, Integer> gradeLevels =
+                    new java.util.LinkedHashMap<String, Integer>();
+            for (GradeEntity row : db.structureDao().grades(accountId)) {
+                gradeLevels.put(row.id, row.level);
+            }
+            java.util.Set<String> learnerIds =
+                    new java.util.LinkedHashSet<String>();
+            for (ReportCalculator.LearnerReport learner
+                    : bundle.report.learners) {
+                learnerIds.add(learner.learner.id);
+            }
+            java.util.List<PathwayCalculator.Mark> marks =
+                    new java.util.ArrayList<PathwayCalculator.Mark>();
+            java.util.Map<String, String> learnerGrade =
+                    new java.util.LinkedHashMap<String, String>();
+            for (LearnerEntity learner : db.learnerDao().learners(accountId)) {
+                learnerGrade.put(learner.id, learner.gradeId);
+            }
+            for (MarkEntity mark : db.marksDao().marks(accountId)) {
+                if (!learnerIds.contains(mark.learnerId)) continue;
+                marks.add(new PathwayCalculator.Mark(mark.learnerId,
+                        mark.subjectId, mark.yearId, mark.termId,
+                        learnerGrade.get(mark.learnerId), mark.score));
+            }
+            // SyncTime, not java.time.Instant (API 26+): minSdk is 23
+            // and a NoClassDefFoundError would escape the catch below.
+            String now = SyncTime.nowIso();
+            for (String learnerId : learnerIds) {
+                PathwayCalculator.Estimate estimate =
+                        PathwayCalculator.estimate(learnerId, marks,
+                                subjects, gradeLevels, now);
+                if (estimate != null) {
+                    bundle.branding.pathwayByLearner.put(learnerId, estimate);
+                }
+            }
+        } catch (Exception ignored) {
+            // Pathway box is omitted when data is unavailable.
+        }
     }
 
     private List<ReportCalculator.Mark> marksFor(ReportPeriod period, String gradeId) {

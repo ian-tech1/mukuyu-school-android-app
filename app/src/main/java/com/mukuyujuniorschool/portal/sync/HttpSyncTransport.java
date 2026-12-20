@@ -20,7 +20,8 @@ import java.util.zip.GZIPInputStream;
  * logged. HTTPS only: a non-https base URL is refused except that flag
  * overrides for preview testing still must be https.
  */
-public final class HttpSyncTransport implements SyncTransport {
+public final class HttpSyncTransport implements SyncTransport,
+        SyncTransport.CookieCapable, SyncTransport.BinaryCapable {
     static final int MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
     private static final int CONNECT_TIMEOUT_MS = 15_000;
     private static final int READ_TIMEOUT_MS = 30_000;
@@ -41,6 +42,60 @@ public final class HttpSyncTransport implements SyncTransport {
     @Override
     public Response execute(String method, String path, String bearerToken, String jsonBody)
             throws IOException {
+        return executeInternal(method, path, bearerToken, null, jsonBody);
+    }
+
+    @Override
+    public Response executeWithCookie(String method, String path,
+                                      String cookieHeader, String jsonBody)
+            throws IOException {
+        return executeInternal(method, path, null, cookieHeader, jsonBody);
+    }
+
+    @Override
+    public BinaryResponse executeBinary(String method, String path,
+                                        String bearerToken, int maxBytes)
+            throws IOException {
+        HttpURLConnection connection =
+                (HttpURLConnection) new URL(baseUrl + path).openConnection();
+        try {
+            connection.setRequestMethod(method);
+            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setRequestProperty("Accept", "*/*");
+            connection.setRequestProperty("Accept-Encoding", "gzip");
+            connection.setRequestProperty("X-Mukuyu-Protocol",
+                    Integer.toString(SyncEntityRegistry.PROTOCOL_VERSION));
+            connection.setRequestProperty("X-Mukuyu-App-Version-Code",
+                    Integer.toString(appVersionCode));
+            connection.setRequestProperty("X-Mukuyu-Platform", "android");
+            connection.setRequestProperty("X-Mukuyu-Os-Api-Level",
+                    Integer.toString(Build.VERSION.SDK_INT));
+            if (bearerToken != null && !bearerToken.isEmpty()) {
+                connection.setRequestProperty("Authorization", "Bearer " + bearerToken);
+            }
+            int status = connection.getResponseCode();
+            InputStream stream = status >= 400
+                    ? connection.getErrorStream() : connection.getInputStream();
+            byte[] body = readBoundedBytes(stream,
+                    connection.getContentEncoding(), maxBytes);
+            Map<String, String> headers = new HashMap<String, String>();
+            for (Map.Entry<String, List<String>> entry
+                    : connection.getHeaderFields().entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null
+                        && !entry.getValue().isEmpty()) {
+                    headers.put(entry.getKey(), entry.getValue().get(0));
+                }
+            }
+            return new BinaryResponse(status, body, headers);
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private Response executeInternal(String method, String path, String bearerToken,
+                                     String cookieHeader, String jsonBody)
+            throws IOException {
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(baseUrl + path).openConnection();
         try {
@@ -58,6 +113,9 @@ public final class HttpSyncTransport implements SyncTransport {
                     Integer.toString(Build.VERSION.SDK_INT));
             if (bearerToken != null && !bearerToken.isEmpty()) {
                 connection.setRequestProperty("Authorization", "Bearer " + bearerToken);
+            }
+            if (cookieHeader != null && !cookieHeader.isEmpty()) {
+                connection.setRequestProperty("Cookie", cookieHeader);
             }
             if (jsonBody != null) {
                 byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
@@ -86,6 +144,31 @@ public final class HttpSyncTransport implements SyncTransport {
             return new Response(status, body, headers);
         } finally {
             connection.disconnect();
+        }
+    }
+
+    private static byte[] readBoundedBytes(InputStream stream, String encoding,
+                                           int maxBytes) throws IOException {
+        if (stream == null) return new byte[0];
+        InputStream in = stream;
+        if (encoding != null && encoding.toLowerCase(java.util.Locale.US).contains("gzip")) {
+            in = new GZIPInputStream(stream);
+        }
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                total += read;
+                if (total > maxBytes) {
+                    throw new IOException("Document is too large to download on this phone.");
+                }
+                out.write(buffer, 0, read);
+            }
+            return out.toByteArray();
+        } finally {
+            in.close();
         }
     }
 

@@ -26,7 +26,8 @@ public final class ShellRoutingTest {
                 router.resolve("mail", true));
         assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
                 router.resolve("mail", false));
-        assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
+        // Registry v2: parent feedback is native offline now.
+        assertEquals(TabRouter.Resolution.NATIVE,
                 router.resolve("parent-feedback", false));
     }
 

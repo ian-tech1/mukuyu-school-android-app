@@ -37,9 +37,22 @@ public final class MarksPolicyTest {
     }
 
     @Test
-    public void unknownControlFailsClosedAndFamilyRolesBlocked() {
-        assertFalse(MarksPolicy.canSave("teacher", false, true, true, null, NOW,
-                false, true).allowed);
+    public void missingControlUsesOnlineDefaultOpen() {
+        // No settings row for the exam (the common case online):
+        // entry/edit open, no deadline — authorised saves must not
+        // block offline. Role/assignment still checked.
+        assertTrue(MarksPolicy.canSave("teacher", false, false, false,
+                NOW - 1, NOW, false, true).allowed);
+        assertTrue(MarksPolicy.canSave("teacher", false, false, false,
+                null, NOW, true, true).allowed);
+        assertTrue(MarksPolicy.canSave("super_admin", false, false, false,
+                null, NOW, false, false).allowed);
+        assertFalse(MarksPolicy.canSave("teacher", false, true, true, null,
+                NOW, false, false).allowed);
+    }
+
+    @Test
+    public void familyRolesBlocked() {
         assertFalse(MarksPolicy.canSave("parent", true, true, true, null, NOW,
                 false, true).allowed);
         assertFalse(MarksPolicy.canSave(null, true, true, true, null, NOW,

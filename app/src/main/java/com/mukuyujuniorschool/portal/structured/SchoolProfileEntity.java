@@ -21,4 +21,21 @@ public final class SchoolProfileEntity extends SyncMeta {
     @Nullable @ColumnInfo(name = "phone") public String phone;
     @Nullable @ColumnInfo(name = "email") public String email;
     @Nullable @ColumnInfo(name = "logo_ref") public String logoRef;
+    // Schema v3 additions (registry v2 / report parity).
+    @Nullable @ColumnInfo(name = "po_box") public String poBox;
+    @Nullable @ColumnInfo(name = "mission") public String mission;
+    @Nullable @ColumnInfo(name = "vision") public String vision;
+    @Nullable @ColumnInfo(name = "head_teacher") public String headTeacher;
+    @Nullable @ColumnInfo(name = "dos") public String dos;
+    @Nullable @ColumnInfo(name = "location") public String location;
+    @Nullable @ColumnInfo(name = "academic_year") public String academicYear;
+    @Nullable @ColumnInfo(name = "term_name") public String termName;
+    @Nullable @ColumnInfo(name = "report_title") public String reportTitle;
+    @Nullable @ColumnInfo(name = "closing_date") public String closingDate;
+    @Nullable @ColumnInfo(name = "resumption_date") public String resumptionDate;
+    @Nullable @ColumnInfo(name = "cat_note") public String catNote;
+    @Nullable @ColumnInfo(name = "active_year_id") public String activeYearId;
+    @Nullable @ColumnInfo(name = "active_term_id") public String activeTermId;
+    @Nullable @ColumnInfo(name = "show_remarks") public Boolean showRemarks;
+    @Nullable @ColumnInfo(name = "show_positions") public Boolean showPositions;
 }

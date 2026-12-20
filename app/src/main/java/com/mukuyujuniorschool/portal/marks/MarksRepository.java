@@ -115,10 +115,14 @@ public final class MarksRepository {
                         result.unchanged++;
                         continue;
                     }
+                    // No settings row = online default (open, no
+                    // deadline), matching markControlFor online;
+                    // never block an authorised save for missing
+                    // settings. Known locks still enforce below.
                     MarksPolicy.Decision decision = MarksPolicy.canSave(
                             role, control != null,
-                            control != null && control.entryOpen,
-                            control != null && control.editOpen,
+                            control == null || control.entryOpen,
+                            control == null || control.editOpen,
                             deadlineMs(control), nowMs, existing != null, assigned);
                     if (!decision.allowed) {
                         throw new IllegalStateException(decision.reason);

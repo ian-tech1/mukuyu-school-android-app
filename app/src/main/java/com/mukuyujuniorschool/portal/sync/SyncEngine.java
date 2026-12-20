@@ -137,7 +137,7 @@ public final class SyncEngine {
             if (capabilities.protocolMinSupported > SyncEntityRegistry.PROTOCOL_VERSION) {
                 throw upgradeRequired();
             }
-            state = healInconsistentBootstrapState(state);
+            state = healInconsistentBootstrapState(state, capabilities.registryVersion);
             if (!state.bootstrapComplete) {
                 bootstrap(deviceToken, state, outcome);
             }
@@ -230,6 +230,9 @@ public final class SyncEngine {
                 manifest.snapshotSeq = bootstrapPage.snapshotSeq;
                 manifest.dataScopeVersion = bootstrapPage.dataScopeVersion;
                 manifest.manifestHash = bootstrapPage.manifestHash;
+                manifest.registryVersion = bootstrapPage.registryVersion > 0
+                        ? bootstrapPage.registryVersion
+                        : SyncEntityRegistry.REGISTRY_VERSION;
                 manifest.counts.putAll(bootstrapPage.counts);
                 manifest.capturedAt = SyncTime.nowIso();
                 if (resumed) seedAppliedFromLocal(manifest, applier);
@@ -478,8 +481,23 @@ public final class SyncEngine {
      *       from zero.</li>
      * </ul>
      */
-    private SyncStateEntity healInconsistentBootstrapState(SyncStateEntity state) {
+    private SyncStateEntity healInconsistentBootstrapState(SyncStateEntity state,
+                                                           int serverRegistryVersion) {
         SyncManifestStore.Manifest manifest = manifestStore.load(accountId);
+        // Registry upgrade: a v1-complete (or v1-cursor) device must
+        // re-bootstrap once to baseline the 11 v2 entities, whose
+        // pre-existing rows have no change-log entries. Stored rows,
+        // PIN and pending outbox work are preserved; upserts are
+        // idempotent. Only when the server actually offers v2, so a
+        // v1 server never loops the download.
+        if (serverRegistryVersion >= SyncEntityRegistry.REGISTRY_VERSION
+                && manifest != null
+                && manifest.registryVersion < SyncEntityRegistry.REGISTRY_VERSION
+                && (state.bootstrapComplete || state.bootstrapCursor != null
+                        || manifest.pagesComplete)) {
+            resetBootstrap(state);
+            return state;
+        }
         if (!state.bootstrapComplete) return state;
         if (manifest != null && manifest.completedAt != null) {
             // A durable completion stamp means checkpoint already ran

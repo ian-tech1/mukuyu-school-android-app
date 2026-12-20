@@ -10,6 +10,7 @@ import android.widget.TextView;
 import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import com.mukuyujuniorschool.portal.parity.ParityAnalytics;
 import com.mukuyujuniorschool.portal.parity.ParityRepository;
+import com.mukuyujuniorschool.portal.parity.V2Repository;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.NotificationEntity;
 import java.util.ArrayList;
@@ -118,31 +119,23 @@ final class ParityScreens {
         column.addView(body);
         final TextView status = host.bodyText("");
         column.addView(status);
-        load(status, repository -> repository.assignments(),
-                assignments -> {
-                    LinearLayout card = sectionCard("YOUR CLASSES",
-                            "Teaching assignments",
-                            "Classes and subjects assigned to this account "
-                                    + "in the synced records.");
-                    if (assignments.isEmpty()) {
-                        card.addView(host.bodyText("No class or subject "
-                                + "assignments are on this device yet. They "
-                                + "appear after the next sync."));
-                    } else {
-                        for (ParityRepository.AssignmentRow row : assignments) {
-                            card.addView(listRow(row.label,
-                                    ParityAnalytics.roleLabel(row.kind), null));
-                        }
-                    }
-                    body.addView(card);
-                    body.addView(unavailableCard("LESSON TIMES",
-                            "Timetable entries are not downloaded yet",
-                            "Lesson days, periods and rooms are not part of "
-                                    + "offline sync yet, so they cannot be "
-                                    + "shown without internet. Your assignments "
-                                    + "above are the synced part.",
-                            "timetable"));
-                });
+        loadV2(status, repository -> repository.timetable(), rows -> {
+            LinearLayout card = sectionCard("LESSON TIMES",
+                    rows.isEmpty() ? "No timetable on this device yet"
+                            : rows.size() + " lessons",
+                    "Published lesson days, periods, rooms and teachers "
+                            + "from records on this device. Timetable "
+                            + "editing stays in the school portal.");
+            if (rows.isEmpty()) {
+                card.addView(host.bodyText("No published timetable has "
+                        + "synced to this device yet. Sync online, then "
+                        + "it is available without internet."));
+            }
+            for (V2Repository.Row row : rows) {
+                card.addView(listRow(row.title, row.detail, row.value));
+            }
+            body.addView(card);
+        });
         return host.scroll(column);
     }
 
@@ -529,9 +522,10 @@ final class ParityScreens {
             row.addView(PortalUi.chip(host, unread + " unread"));
             summary.addView(row);
             TextView note = PortalUi.muted(host,
-                    "Notices synced to this device, newest first. Sending "
-                            + "notices and read receipts stay in the school "
-                            + "portal.");
+                    "Notices synced to this device, newest first. "
+                            + "Marking read and sending work offline and "
+                            + "sync when a connection returns. "
+                            + "Class-parent notices are sent online.");
             PortalUi.topMargin(note, 6);
             summary.addView(note);
             body.addView(summary);
@@ -562,7 +556,28 @@ final class ParityScreens {
                     PortalUi.topMargin(text, 8);
                     card.addView(text);
                 }
+                if (!notice.isRead) {
+                    final String noticeId = notice.id;
+                    card.addView(host.actionButton("Mark read", () ->
+                            writeV2(status, repository ->
+                                    repository.markNotificationRead(noticeId),
+                                    "Marked read. It will sync when online.",
+                                    () -> host.selectRoute("notifications", false))));
+                }
                 body.addView(card);
+            }
+            if (host.isStaff()) {
+                body.addView(host.actionButton("Message all staff", () ->
+                        composeDialog(status, "notification", "staff", null,
+                                "All teachers and admins")));
+            }
+            if ("admin".equals(host.role) || "super_admin".equals(host.role)) {
+                body.addView(host.actionButton("Notice to all parents", () ->
+                        composeDialog(status, "notification", "parent", null,
+                                "All parents")));
+                body.addView(host.actionButton("Newsletter to all families", () ->
+                        composeDialog(status, "newsletter", "family", null,
+                                "All parents and students")));
             }
         });
         return host.scroll(column);
@@ -574,15 +589,40 @@ final class ParityScreens {
         column.addView(host.heading("Newsletters"));
         column.addView(host.bodyText("Publish class or school updates for "
                 + "parents and students"));
-        column.addView(unavailableCard("NEWSLETTER INBOX",
-                "Newsletters are not downloaded yet",
-                "Newsletter inbox and sent history are not part of offline "
-                        + "sync yet, so they cannot be read or sent without "
-                        + "internet. Notifications synced to this device "
-                        + "are available offline.",
-                "newsletters"));
-        column.addView(host.actionButton("Open notifications",
-                () -> host.selectRoute("notifications", true)));
+        final LinearLayout body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        column.addView(body);
+        final TextView status = host.bodyText("");
+        column.addView(status);
+        load(status, repository -> repository.notifications(), rows -> {
+            int shown = 0;
+            for (NotificationEntity notice : rows) {
+                if (!"newsletter".equals(notice.kind)) continue;
+                shown++;
+                LinearLayout card = sectionCard("NEWSLETTER",
+                        notice.title == null || notice.title.trim().isEmpty()
+                                ? "Newsletter" : notice.title.trim(),
+                        joinMeta(notice.scopeLabel, notice.createdAt));
+                if (notice.body != null && !notice.body.trim().isEmpty()) {
+                    card.addView(host.bodyText(notice.body.trim()));
+                }
+                body.addView(card);
+            }
+            if (shown == 0) {
+                body.addView(sectionCard("NEWSLETTER INBOX",
+                        "No newsletters on this device yet",
+                        "Family newsletters synced to this device appear "
+                                + "here and read offline. Class newsletters "
+                                + "are sent online for now."));
+            }
+            if ("admin".equals(host.role) || "super_admin".equals(host.role)) {
+                body.addView(host.actionButton("New family newsletter", () ->
+                        composeDialog(status, "newsletter", "family", null,
+                                "All parents and students")));
+            }
+            body.addView(host.actionButton("Open notifications",
+                    () -> host.selectRoute("notifications", true)));
+        });
         return host.scroll(column);
     }
 
@@ -614,12 +654,12 @@ final class ParityScreens {
         final LinearLayout heroTiles = PortalUi.row(host);
         PortalUi.topMargin(heroTiles, 16);
         final TextView attendanceTile = tile(heroTiles, "Attendance today", "\u2014");
-        tile(heroTiles, "Homework", "\u2014");
+        final TextView homeworkTile = tile(heroTiles, "Homework", "\u2014");
         hero.addView(heroTiles);
         LinearLayout heroTiles2 = PortalUi.row(host);
         PortalUi.topMargin(heroTiles2, 8);
-        tile(heroTiles2, "Events", "\u2014");
-        tile(heroTiles2, "Meeting requests", "\u2014");
+        final TextView eventsTile = tile(heroTiles2, "Events", "\u2014");
+        final TextView meetingsTile = tile(heroTiles2, "Meeting requests", "\u2014");
         hero.addView(heroTiles2);
         column.addView(hero);
 
@@ -642,9 +682,23 @@ final class ParityScreens {
                     host.isStaff() ? "Open attendance register" : null,
                     host.isStaff() ? () -> host.selectRoute(
                             ShellRoutes.ATTENDANCE, true) : null));
-            body.addView(unavailableSection("02 \u00b7 ASSIGN AND FOLLOW UP",
+            body.addView(serviceSection("02 \u00b7 ASSIGN AND FOLLOW UP",
                     "Homework tracker",
-                    "Homework is not part of offline sync yet."));
+                    "Homework tasks and learner progress from records "
+                            + "on this device; works offline.",
+                    "Open homework",
+                    () -> host.selectRoute(ShellRoutes.HOMEWORK, true)));
+            body.addView(serviceSection("02B \u00b7 TEXTBOOKS",
+                    "Textbook assignments",
+                    "Books assigned to learners, from records on this device.",
+                    "Open textbooks",
+                    () -> host.selectRoute(ShellRoutes.TEXTBOOKS, true)));
+            body.addView(serviceSection("02C \u00b7 DOCUMENTS",
+                    "Documents",
+                    "School documents downloaded to this device, plus "
+                            + "queued uploads that send when online.",
+                    "Open documents",
+                    () -> host.selectRoute(ShellRoutes.DOCUMENTS, true)));
             body.addView(serviceSection("03 \u00b7 LEARNING HISTORY",
                     "Longitudinal progress transcript",
                     "Learner progress across terms from marks and "
@@ -652,19 +706,24 @@ final class ParityScreens {
                     host.isStaff() ? "Open students progress" : null,
                     host.isStaff() ? () -> host.selectRoute(
                             "students-progress", true) : null));
-            body.addView(unavailableSection(
+            body.addView(serviceSection(
                     "04 \u00b7 TERM DATES ARE UNCHANGED",
                     "School events calendar",
-                    "Events are not part of offline sync yet."));
+                    "School events from records on this device; works offline.",
+                    "Open events",
+                    () -> host.selectRoute(ShellRoutes.EVENTS, true)));
             body.addView(serviceSection("05 \u00b7 RESTRICTED",
                     "Guardian contacts and communication log",
                     data.guardians + " guardian records are on this device. "
                             + "Contact details and the communication log "
                             + "stay in the school portal.",
                     null, null));
-            body.addView(unavailableSection("06 \u00b7 FAMILY ENGAGEMENT",
+            body.addView(serviceSection("06 \u00b7 FAMILY ENGAGEMENT",
                     "Parent\u2013teacher meeting requests",
-                    "Meeting requests are not part of offline sync yet."));
+                    "Meeting requests from records on this device; "
+                            + "requests and responses work offline.",
+                    "Open meeting requests",
+                    () -> host.selectRoute(ShellRoutes.MEETINGS, true)));
             body.addView(unavailableSection("07 \u00b7 STAFF SUPPORT",
                     "Staff absence requests",
                     "Staff absence requests are not part of offline sync yet."));
@@ -684,6 +743,11 @@ final class ParityScreens {
                         "Open School Services in school portal",
                         () -> host.openPortal("services")));
             }
+        });
+        loadV2(status, repository -> repository.counts(), counts -> {
+            homeworkTile.setText(Integer.toString(counts.homework));
+            eventsTile.setText(Integer.toString(counts.events));
+            meetingsTile.setText(Integer.toString(counts.meetings));
         });
         return host.scroll(column);
     }
@@ -735,6 +799,780 @@ final class ParityScreens {
             }
             body.addView(school);
         });
+    }
+
+    // ------------------------------------------------------------------
+    // Registry v2 screens (homework, events, textbooks, meetings,
+    // parent feedback, documents) — all from Room, all offline.
+    // ------------------------------------------------------------------
+
+    private interface V2Work<T> {
+        T run(V2Repository repository) throws Exception;
+    }
+
+    private <T> void loadV2(final TextView status, final V2Work<T> work,
+                            final Render<T> render) {
+        if (host.gateway == null) {
+            status.setText("Offline mode is not set up on this device yet.");
+            return;
+        }
+        final int token = host.loadToken;
+        host.gateway.loadDatabase(
+                new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                    @Override public void onResult(
+                            final MukuyuNativeDatabase database) {
+                        if (database == null) {
+                            status.setText("Offline records are not "
+                                    + "available on this device yet.");
+                            return;
+                        }
+                        final Object[] holder = new Object[1];
+                        host.gateway.runBackground(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    holder[0] = work.run(new V2Repository(
+                                            database, host.accountId,
+                                            host.schoolId));
+                                } catch (Exception failure) {
+                                    holder[0] = failure;
+                                }
+                            }
+                        }, new ShellDataGateway.Callback<Boolean>() {
+                            @Override public void onResult(Boolean done) {
+                                if (token != host.loadToken) return;
+                                if (holder[0] instanceof Exception) {
+                                    String message = ((Exception) holder[0])
+                                            .getMessage();
+                                    status.setText(message == null
+                                            || message.trim().isEmpty()
+                                            ? "Records could not be loaded."
+                                            : message);
+                                    return;
+                                }
+                                status.setText("");
+                                @SuppressWarnings("unchecked")
+                                T data = (T) holder[0];
+                                render.show(data);
+                            }
+                            @Override public void onError(String message) {
+                                if (token == host.loadToken) {
+                                    status.setText(message);
+                                }
+                            }
+                        });
+                    }
+                    @Override public void onError(String message) {
+                        if (token == host.loadToken) status.setText(message);
+                    }
+                });
+    }
+
+    private interface V2Write {
+        void run(V2Repository repository) throws Exception;
+    }
+
+    private void writeV2(final TextView status, final V2Write write,
+                         final String doneMessage, final Runnable refresh) {
+        loadV2(status, repository -> {
+            write.run(repository);
+            return Boolean.TRUE;
+        }, done -> {
+            host.showMessage(doneMessage);
+            if (refresh != null) refresh.run();
+        });
+    }
+
+    private LinearLayout v2Page(String eyebrow, String title, String intro,
+                                LinearLayout body, TextView status) {
+        LinearLayout column = host.pageColumn();
+        column.addView(host.eyebrow(eyebrow));
+        column.addView(host.heading(title));
+        column.addView(host.bodyText(intro));
+        column.addView(body);
+        column.addView(status);
+        return column;
+    }
+
+    private void addRows(LinearLayout body, java.util.List<V2Repository.Row> rows,
+                         String emptyText) {
+        if (rows.isEmpty()) {
+            body.addView(host.bodyText(emptyText));
+        }
+        for (V2Repository.Row row : rows) {
+            String detail = row.detail
+                    + (row.pending ? " · Waiting to sync" : "");
+            body.addView(listRow(row.title, detail, row.value));
+        }
+    }
+
+    View homework() {
+        final LinearLayout body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final TextView status = host.bodyText("");
+        LinearLayout column = v2Page("HOMEWORK", "Homework",
+                "Tasks and learner progress from records on this device. "
+                        + "Changes save offline and sync when online.",
+                body, status);
+        loadV2(status, repository -> repository.homework(), rows -> {
+            LinearLayout card = sectionCard("HOMEWORK TRACKER",
+                    rows.size() + (rows.size() == 1 ? " task" : " tasks"),
+                    "Tap a task for learner progress.");
+            if (rows.isEmpty()) {
+                card.addView(host.bodyText("No homework tasks are on this "
+                        + "device yet. They appear after the next sync."));
+            }
+            for (final V2Repository.Row row : rows) {
+                card.addView(listRow(row.title, row.detail, row.value));
+                card.addView(host.actionButton("Learner progress", () ->
+                        homeworkProgressDialog(status, row)));
+                if (host.isStaff()) {
+                    card.addView(host.actionButton("Delete task", () ->
+                            confirmDialog("Delete homework?",
+                                    "The task and its progress are removed "
+                                            + "when this syncs.",
+                                    () -> writeV2(status, repository ->
+                                                    repository.deleteHomeworkTask(row.id),
+                                            "Homework deleted. It will sync when online.",
+                                            () -> host.selectRoute(ShellRoutes.HOMEWORK, false)))));
+                }
+            }
+            body.addView(card);
+            if (host.isStaff()) {
+                body.addView(host.primaryButton("New homework task", () ->
+                        newHomeworkDialog(status)));
+            }
+        });
+        return host.scroll(column);
+    }
+
+    private void homeworkProgressDialog(final TextView status,
+                                        final V2Repository.Row task) {
+        loadV2(status, repository -> repository.homeworkProgress(task.id), rows -> {
+            LinearLayout column = new LinearLayout(host);
+            column.setOrientation(LinearLayout.VERTICAL);
+            int pad = host.dp(16);
+            column.setPadding(pad, pad, pad, pad);
+            if (rows.isEmpty()) {
+                column.addView(host.bodyText("No learner progress rows yet. "
+                        + "They are created by the school system and "
+                        + "arrive on the next sync."));
+            }
+            for (final V2Repository.Row row : rows) {
+                column.addView(listRow(row.title, row.detail, null));
+                if (!"done".equals(row.detail)) {
+                    column.addView(host.actionButton("Mark done", () ->
+                            writeV2(status, repository ->
+                                            repository.setHomeworkProgress(
+                                                    row.id, row.secondaryId, "done"),
+                                    "Marked done. It will sync when online.",
+                                    () -> host.selectRoute(ShellRoutes.HOMEWORK, false))));
+                }
+            }
+            new android.app.AlertDialog.Builder(host)
+                    .setTitle(task.title)
+                    .setView(scrollWrap(column))
+                    .setPositiveButton("Close", null)
+                    .show();
+        });
+    }
+
+    private void newHomeworkDialog(final TextView status) {
+        ShellSelection selection = host.selection;
+        if (selection.gradeId == null || selection.subjectId == null
+                || selection.yearId == null || selection.termId == null) {
+            host.showMessage("Choose grade, subject, year and term first "
+                    + "(Enter marks selection), then add homework.");
+            return;
+        }
+        final EditText title = dialogField("Title");
+        final EditText instructions = dialogField("Instructions");
+        final EditText due = dialogField("Due date (yyyy-MM-dd)");
+        LinearLayout column = dialogColumn(title, instructions, due);
+        new android.app.AlertDialog.Builder(host)
+                .setTitle("New homework task")
+                .setView(column)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save offline", (dialog, which) -> {
+                    final String titleText = textOf(title);
+                    if (titleText.isEmpty()) {
+                        host.showMessage("Enter a homework title.");
+                        return;
+                    }
+                    final ShellSelection chosen = selection.copy();
+                    writeV2(status, repository -> repository.createHomeworkTask(
+                                    titleText, textOf(instructions),
+                                    chosen.subjectId, chosen.gradeId,
+                                    chosen.streamId, chosen.yearId,
+                                    chosen.termId,
+                                    textOf(due).isEmpty() ? null : textOf(due)),
+                            "Homework saved. Learner progress appears after sync.",
+                            () -> host.selectRoute(ShellRoutes.HOMEWORK, false));
+                })
+                .show();
+    }
+
+    View events() {
+        final LinearLayout body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final TextView status = host.bodyText("");
+        LinearLayout column = v2Page("SCHOOL EVENTS", "School events",
+                "Events calendar from records on this device.",
+                body, status);
+        loadV2(status, repository -> repository.events(), rows -> {
+            LinearLayout card = sectionCard("EVENTS CALENDAR",
+                    rows.size() + (rows.size() == 1 ? " event" : " events"), "");
+            addRows(card, rows, "No school events are on this device yet.");
+            for (final V2Repository.Row row : rows) {
+                if (host.isStaff()) {
+                    card.addView(host.actionButton("Delete: " + row.title, () ->
+                            confirmDialog("Delete event?",
+                                    "The event is removed when this syncs.",
+                                    () -> writeV2(status, repository ->
+                                                    repository.deleteEvent(row.id),
+                                            "Event deleted. It will sync when online.",
+                                            () -> host.selectRoute(ShellRoutes.EVENTS, false)))));
+                }
+            }
+            body.addView(card);
+            if (host.isStaff()) {
+                body.addView(host.primaryButton("New event", () ->
+                        newEventDialog(status)));
+            }
+        });
+        return host.scroll(column);
+    }
+
+    private void newEventDialog(final TextView status) {
+        final EditText title = dialogField("Title");
+        final EditText date = dialogField("Date (yyyy-MM-dd)");
+        final EditText venue = dialogField("Venue");
+        final EditText details = dialogField("Details");
+        new android.app.AlertDialog.Builder(host)
+                .setTitle("New school event")
+                .setView(dialogColumn(title, date, venue, details))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save offline", (dialog, which) -> {
+                    if (textOf(title).isEmpty()) {
+                        host.showMessage("Enter an event title.");
+                        return;
+                    }
+                    writeV2(status, repository -> repository.saveEvent(null,
+                                    textOf(title),
+                                    textOf(date).isEmpty() ? null : textOf(date),
+                                    "school", textOf(venue), textOf(details)),
+                            "Event saved. It will sync when online.",
+                            () -> host.selectRoute(ShellRoutes.EVENTS, false));
+                })
+                .show();
+    }
+
+    View textbooks() {
+        final LinearLayout body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final TextView status = host.bodyText("");
+        LinearLayout column = v2Page("TEXTBOOKS", "Textbooks",
+                "Textbook assignments from records on this device.",
+                body, status);
+        loadV2(status, repository -> repository.textbooks(), rows -> {
+            LinearLayout card = sectionCard("TEXTBOOK ASSIGNMENTS",
+                    rows.size() + (rows.size() == 1 ? " book" : " books"), "");
+            addRows(card, rows, "No textbook assignments are on this device yet.");
+            for (final V2Repository.Row row : rows) {
+                if (host.isStaff()) {
+                    card.addView(host.actionButton("Remove: " + row.title, () ->
+                            confirmDialog("Remove textbook assignment?",
+                                    "To change it, remove and reassign.",
+                                    () -> writeV2(status, repository ->
+                                                    repository.deleteTextbook(row.id),
+                                            "Removed. It will sync when online.",
+                                            () -> host.selectRoute(ShellRoutes.TEXTBOOKS, false)))));
+                }
+            }
+            body.addView(card);
+            if (host.isStaff()) {
+                body.addView(host.primaryButton("Assign textbook", () ->
+                        newTextbookDialog(status)));
+            }
+        });
+        return host.scroll(column);
+    }
+
+    private void newTextbookDialog(final TextView status) {
+        final String learnerId = host.selection.learnerId;
+        if (learnerId == null) {
+            host.showMessage("Choose a learner first (Students progress "
+                    + "selection), then assign a textbook.");
+            return;
+        }
+        final EditText title = dialogField("Book title");
+        final EditText author = dialogField("Author");
+        final EditText due = dialogField("Return by (yyyy-MM-dd)");
+        new android.app.AlertDialog.Builder(host)
+                .setTitle("Assign textbook")
+                .setView(dialogColumn(title, author, due))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save offline", (dialog, which) -> {
+                    if (textOf(title).isEmpty()) {
+                        host.showMessage("Enter the book title.");
+                        return;
+                    }
+                    writeV2(status, repository -> repository.createTextbook(
+                                    learnerId, textOf(title), textOf(author),
+                                    host.selection.subjectId,
+                                    textOf(due).isEmpty() ? null : textOf(due),
+                                    null),
+                            "Textbook assigned. It will sync when online.",
+                            () -> host.selectRoute(ShellRoutes.TEXTBOOKS, false));
+                })
+                .show();
+    }
+
+    View meetings() {
+        final LinearLayout body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final TextView status = host.bodyText("");
+        LinearLayout column = v2Page("MEETINGS", "Meeting requests",
+                "Parent–teacher meeting requests from records on this device.",
+                body, status);
+        loadV2(status, repository -> repository.meetings(), rows -> {
+            LinearLayout card = sectionCard("MEETING REQUESTS",
+                    rows.size() + (rows.size() == 1 ? " request" : " requests"), "");
+            addRows(card, rows, "No meeting requests are on this device yet.");
+            for (final V2Repository.Row row : rows) {
+                if (host.isStaff() && "pending".equals(row.value)) {
+                    card.addView(host.actionButton("Respond: " + row.title, () ->
+                            respondMeetingDialog(status, row)));
+                }
+            }
+            body.addView(card);
+            if ("parent".equals(host.role)) {
+                body.addView(host.primaryButton("Request a meeting", () ->
+                        newMeetingDialog(status)));
+            }
+        });
+        return host.scroll(column);
+    }
+
+    private void newMeetingDialog(final TextView status) {
+        final String learnerId = host.selection.learnerId;
+        if (learnerId == null) {
+            host.showMessage("Choose your learner first, then request a meeting.");
+            return;
+        }
+        final EditText topic = dialogField("Topic");
+        final EditText method = dialogField("Preferred method (in person / phone)");
+        final EditText date = dialogField("Preferred date (yyyy-MM-dd)");
+        new android.app.AlertDialog.Builder(host)
+                .setTitle("Request a meeting")
+                .setView(dialogColumn(topic, method, date))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send offline", (dialog, which) -> {
+                    if (textOf(topic).isEmpty()) {
+                        host.showMessage("Enter what the meeting is about.");
+                        return;
+                    }
+                    writeV2(status, repository -> repository.createMeeting(
+                                    learnerId, textOf(topic),
+                                    textOf(method).isEmpty() ? "in_person"
+                                            : textOf(method),
+                                    textOf(date).isEmpty() ? null : textOf(date)),
+                            "Meeting requested. It will sync when online.",
+                            () -> host.selectRoute(ShellRoutes.MEETINGS, false));
+                })
+                .show();
+    }
+
+    private void respondMeetingDialog(final TextView status,
+                                      final V2Repository.Row row) {
+        final EditText response = dialogField("Staff response");
+        new android.app.AlertDialog.Builder(host)
+                .setTitle("Respond to meeting request")
+                .setView(dialogColumn(response))
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Decline", (dialog, which) ->
+                        writeV2(status, repository -> repository.respondMeeting(
+                                        row.id, "declined", textOf(response)),
+                                "Response saved. It will sync when online.",
+                                () -> host.selectRoute(ShellRoutes.MEETINGS, false)))
+                .setPositiveButton("Accept", (dialog, which) ->
+                        writeV2(status, repository -> repository.respondMeeting(
+                                        row.id, "accepted", textOf(response)),
+                                "Response saved. It will sync when online.",
+                                () -> host.selectRoute(ShellRoutes.MEETINGS, false)))
+                .show();
+    }
+
+    View parentFeedback() {
+        final LinearLayout body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final TextView status = host.bodyText("");
+        LinearLayout column = v2Page("PARENTS FEEDBACK", "Parents Feedback",
+                "QR parent feedback from records on this device. Replies "
+                        + "saved offline are recorded on sync; they do not "
+                        + "email the parent (the online reply does).",
+                body, status);
+        loadV2(status, repository -> repository.feedback(), rows -> {
+            LinearLayout card = sectionCard("QR PARENT FEEDBACK",
+                    rows.size() + (rows.size() == 1 ? " message" : " messages"), "");
+            addRows(card, rows, "No parent feedback is on this device yet.");
+            for (final V2Repository.Row row : rows) {
+                card.addView(host.actionButton("Reply: " + row.title, () ->
+                        replyFeedbackDialog(status, row)));
+            }
+            body.addView(card);
+        });
+        return host.scroll(column);
+    }
+
+    private void replyFeedbackDialog(final TextView status,
+                                     final V2Repository.Row row) {
+        final EditText reply = dialogField("Staff reply");
+        new android.app.AlertDialog.Builder(host)
+                .setTitle("Reply to parent feedback")
+                .setMessage("Saved offline and recorded on sync. This "
+                        + "does not email the parent.")
+                .setView(dialogColumn(reply))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save reply", (dialog, which) -> {
+                    if (textOf(reply).isEmpty()) {
+                        host.showMessage("Enter a reply.");
+                        return;
+                    }
+                    writeV2(status, repository -> repository.replyFeedback(
+                                    row.id, "replied", textOf(reply)),
+                            "Reply saved. It will sync when online.",
+                            () -> host.selectRoute("parent-feedback", false));
+                })
+                .show();
+    }
+
+    View documents() {
+        final LinearLayout body = new LinearLayout(host);
+        body.setOrientation(LinearLayout.VERTICAL);
+        final TextView status = host.bodyText("");
+        LinearLayout column = v2Page("DOCUMENTS", "Documents",
+                "School documents from records on this device. Downloaded "
+                        + "documents open offline; uploads queue and send "
+                        + "when online.",
+                body, status);
+        loadV2(status, repository -> repository.documents(), docs -> {
+            LinearLayout card = sectionCard("DOCUMENTS",
+                    docs.size() + (docs.size() == 1 ? " document" : " documents"),
+                    "PDF, Word, Excel, PowerPoint, images, text and CSV.");
+            if (docs.isEmpty()) {
+                card.addView(host.bodyText("No documents are on this device yet."));
+            }
+            for (final com.mukuyujuniorschool.portal.structured.DocumentEntity doc : docs) {
+                boolean cached = doc.localPath != null
+                        && new java.io.File(doc.localPath).isFile();
+                card.addView(listRow(
+                        doc.title == null || doc.title.isEmpty()
+                                ? doc.filename : doc.title,
+                        joinMeta(doc.filename,
+                                com.mukuyujuniorschool.portal.documents
+                                        .DocumentPolicy.formatSize(doc.sizeBytes)),
+                        cached ? "Downloaded" : "Not downloaded"));
+                card.addView(host.actionButton(
+                        cached ? "Open" : "Download and open",
+                        () -> openDocument(status, doc)));
+                if (host.isStaff()) {
+                    card.addView(host.actionButton("Delete document", () ->
+                            confirmDialog("Delete document?",
+                                    "The document is removed for everyone "
+                                            + "when this syncs.",
+                                    () -> writeV2(status, repository ->
+                                                    repository.deleteDocument(doc.id),
+                                            "Document deleted. It will sync when online.",
+                                            () -> host.selectRoute(ShellRoutes.DOCUMENTS, false)))));
+                }
+            }
+            body.addView(card);
+            if (host.isStaff()) {
+                body.addView(host.primaryButton("Upload document", () ->
+                        host.pickDocument(uri -> queueDocumentUpload(status, uri))));
+            }
+            loadUploadQueue(status, body);
+        });
+        return host.scroll(column);
+    }
+
+    private void loadUploadQueue(final TextView status, final LinearLayout body) {
+        // Queue rows read through the gateway database.
+        if (host.gateway == null) return;
+        host.gateway.loadDatabase(
+                new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                    @Override public void onResult(
+                            final MukuyuNativeDatabase database) {
+                        if (database == null) return;
+                        final Object[] holder = new Object[1];
+                        host.gateway.runBackground(new Runnable() {
+                            @Override public void run() {
+                                holder[0] = database.v2Dao().documentUploads(
+                                        host.accountId, 50);
+                            }
+                        }, new ShellDataGateway.Callback<Boolean>() {
+                            @Override public void onResult(Boolean done) {
+                                @SuppressWarnings("unchecked")
+                                java.util.List<com.mukuyujuniorschool.portal
+                                        .structured.DocumentUploadEntity> queue =
+                                        (java.util.List<com.mukuyujuniorschool
+                                                .portal.structured
+                                                .DocumentUploadEntity>) holder[0];
+                                if (queue == null || queue.isEmpty()) return;
+                                LinearLayout card = sectionCard("UPLOAD QUEUE",
+                                        queue.size() + " waiting to upload",
+                                        "Uploads send automatically when "
+                                                + "a connection returns.");
+                                for (com.mukuyujuniorschool.portal.structured
+                                        .DocumentUploadEntity row : queue) {
+                                    card.addView(listRow(row.title,
+                                            joinMeta(row.filename, row.state,
+                                                    row.lastError),
+                                            com.mukuyujuniorschool.portal
+                                                    .documents.DocumentPolicy
+                                                    .formatSize(row.sizeBytes)));
+                                }
+                                body.addView(card);
+                            }
+                            @Override public void onError(String message) { }
+                        });
+                    }
+                    @Override public void onError(String message) { }
+                });
+    }
+
+    private void openDocument(final TextView status,
+                              final com.mukuyujuniorschool.portal.structured
+                                      .DocumentEntity doc) {
+        if (host.gateway == null) return;
+        status.setText("Preparing document…");
+        host.gateway.loadDatabase(
+                new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                    @Override public void onResult(
+                            final MukuyuNativeDatabase database) {
+                        if (database == null) return;
+                        final Object[] holder = new Object[1];
+                        host.gateway.runBackground(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    com.mukuyujuniorschool.portal.documents
+                                            .DocumentStore store =
+                                            new com.mukuyujuniorschool.portal
+                                                    .documents.DocumentStore(
+                                                            host, database,
+                                                            host.accountId);
+                                    com.mukuyujuniorschool.portal.sync
+                                            .NativeSyncClient client = null;
+                                    String token = null;
+                                    if (host.online) {
+                                        token = deviceToken(database);
+                                        if (token != null) {
+                                            client = syncClient();
+                                        }
+                                    }
+                                    java.io.File file = store.ensureCached(
+                                            doc, client, token);
+                                    holder[0] = store.openIntent(file,
+                                            doc.filename, doc.mimeType);
+                                } catch (Exception failure) {
+                                    holder[0] = failure;
+                                }
+                            }
+                        }, new ShellDataGateway.Callback<Boolean>() {
+                            @Override public void onResult(Boolean done) {
+                                status.setText("");
+                                if (holder[0] instanceof Exception) {
+                                    String message = ((Exception) holder[0])
+                                            .getMessage();
+                                    host.showMessage(message == null
+                                            ? "Document could not be opened."
+                                            : message);
+                                    return;
+                                }
+                                try {
+                                    host.startActivity(
+                                            (android.content.Intent) holder[0]);
+                                } catch (Exception failure) {
+                                    host.showMessage("Install an app that "
+                                            + "can open this file type.");
+                                }
+                            }
+                            @Override public void onError(String message) {
+                                status.setText(message);
+                            }
+                        });
+                    }
+                    @Override public void onError(String message) {
+                        status.setText(message);
+                    }
+                });
+    }
+
+    private void queueDocumentUpload(final TextView status,
+                                     final android.net.Uri uri) {
+        if (host.gateway == null) return;
+        host.gateway.loadDatabase(
+                new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                    @Override public void onResult(
+                            final MukuyuNativeDatabase database) {
+                        if (database == null) return;
+                        final Object[] holder = new Object[1];
+                        host.gateway.runBackground(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    String filename = queryDisplayName(uri);
+                                    String mime = host.getContentResolver()
+                                            .getType(uri);
+                                    java.io.InputStream in = host
+                                            .getContentResolver()
+                                            .openInputStream(uri);
+                                    if (in == null) {
+                                        throw new java.io.IOException(
+                                                "That file could not be read.");
+                                    }
+                                    try {
+                                        new com.mukuyujuniorschool.portal
+                                                .documents.DocumentStore(
+                                                        host, database,
+                                                        host.accountId)
+                                                .queueUpload(filename, filename,
+                                                        mime, "staff", null, in);
+                                    } finally {
+                                        in.close();
+                                    }
+                                    holder[0] = Boolean.TRUE;
+                                } catch (Exception failure) {
+                                    holder[0] = failure;
+                                }
+                            }
+                        }, new ShellDataGateway.Callback<Boolean>() {
+                            @Override public void onResult(Boolean done) {
+                                if (holder[0] instanceof Exception) {
+                                    String message = ((Exception) holder[0])
+                                            .getMessage();
+                                    host.showMessage(message == null
+                                            ? "Upload could not be queued."
+                                            : message);
+                                    return;
+                                }
+                                host.showMessage("Document queued. It uploads "
+                                        + "when a connection returns.");
+                                com.mukuyujuniorschool.portal.sync
+                                        .SyncScheduler.scheduleSyncSoon(host);
+                                host.selectRoute(ShellRoutes.DOCUMENTS, false);
+                            }
+                            @Override public void onError(String message) {
+                                status.setText(message);
+                            }
+                        });
+                    }
+                    @Override public void onError(String message) {
+                        status.setText(message);
+                    }
+                });
+    }
+
+    private String queryDisplayName(android.net.Uri uri) {
+        android.database.Cursor cursor = null;
+        try {
+            cursor = host.getContentResolver().query(uri, null, null, null, null);
+            if (cursor != null && cursor.moveToFirst()) {
+                int index = cursor.getColumnIndex(
+                        android.provider.OpenableColumns.DISPLAY_NAME);
+                if (index >= 0) {
+                    String name = cursor.getString(index);
+                    if (name != null && !name.isEmpty()) return name;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        String segment = uri.getLastPathSegment();
+        return segment == null ? "document" : segment;
+    }
+
+    private String deviceToken(MukuyuNativeDatabase database) {
+        try {
+            com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity enrolment =
+                    database.syncDao().deviceEnrolment(host.accountId);
+            if (enrolment == null || enrolment.tokenCipher == null) return null;
+            return new com.mukuyujuniorschool.portal.offlineauth.DeviceTokenWrap()
+                    .unwrapToken(enrolment.tokenCipher);
+        } catch (Exception failure) {
+            return null;
+        }
+    }
+
+    private com.mukuyujuniorschool.portal.sync.NativeSyncClient syncClient() {
+        String baseUrl = com.mukuyujuniorschool.portal.sync.NativeSyncFlags
+                .fromContext(host).baseUrl();
+        return new com.mukuyujuniorschool.portal.sync.NativeSyncClient(
+                new com.mukuyujuniorschool.portal.sync.HttpSyncTransport(
+                        baseUrl,
+                        com.mukuyujuniorschool.portal.BuildConfig.VERSION_CODE));
+    }
+
+    private void composeDialog(final TextView status, final String kind,
+                               final String toRole, final String toUser,
+                               final String scopeLabel) {
+        final EditText title = dialogField("Title");
+        final EditText bodyField = dialogField("Message");
+        new android.app.AlertDialog.Builder(host)
+                .setTitle(scopeLabel)
+                .setView(dialogColumn(title, bodyField))
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Send offline", (dialog, which) -> {
+                    if (textOf(title).isEmpty() || textOf(bodyField).isEmpty()) {
+                        host.showMessage("Enter a title and message.");
+                        return;
+                    }
+                    writeV2(status, repository -> repository.composeNotification(
+                                    textOf(title), textOf(bodyField), kind,
+                                    toRole, toUser, scopeLabel),
+                            "Message saved. It will sync when online.",
+                            () -> host.selectRoute("notifications", false));
+                })
+                .show();
+    }
+
+    // ---- dialog helpers ---------------------------------------------------
+
+    private EditText dialogField(String hint) {
+        EditText field = new EditText(host);
+        field.setHint(hint);
+        field.setContentDescription(hint);
+        PortalUi.styleInput(field);
+        return field;
+    }
+
+    private LinearLayout dialogColumn(EditText... fields) {
+        LinearLayout column = new LinearLayout(host);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = host.dp(16);
+        column.setPadding(pad, pad, pad, pad);
+        for (EditText field : fields) column.addView(field);
+        return column;
+    }
+
+    private android.widget.ScrollView scrollWrap(View child) {
+        android.widget.ScrollView scroll = new android.widget.ScrollView(host);
+        scroll.addView(child);
+        return scroll;
+    }
+
+    private static String textOf(EditText field) {
+        return field.getText() == null ? "" : field.getText().toString().trim();
+    }
+
+    private void confirmDialog(String title, String message,
+                               final Runnable action) {
+        new android.app.AlertDialog.Builder(host)
+                .setTitle(title)
+                .setMessage(message)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Yes", (dialog, which) -> action.run())
+                .show();
     }
 
     // ------------------------------------------------------------------
@@ -918,10 +1756,9 @@ final class ParityScreens {
         return level == null || level.isEmpty() ? "" : " \u00b7 " + level;
     }
 
-    private static String joinMeta(String first, String second) {
+    private static String joinMeta(String... parts) {
         StringBuilder out = new StringBuilder();
-        append(out, first);
-        append(out, second);
+        for (String part : parts) append(out, part);
         return out.toString();
     }
 

@@ -178,6 +178,59 @@ public final class BootstrapResumeInstrumentedTest {
                     .put("learnerId", "lrn_0").put("subjectId", "sub_0")
                     .put("yearId", "yr_0").put("termId", "trm_0")
                     .put("remark", "Keep it up"));
+            // Registry v2 entities (one row each): a v2 manifest must
+            // baseline these too, or READY is PARTIAL_SCOPE on the
+            // first real download. Marks filler below absorbs the
+            // extra rows so SCALE_TOTAL is unchanged.
+            add("timetable_periods", "prd_0", new JSONObject()
+                    .put("id", "prd_0").put("yearId", "yr_0")
+                    .put("termId", "trm_0").put("label", "Period 1")
+                    .put("startTime", "08:00").put("endTime", "08:40")
+                    .put("sort", 1).put("isBreak", false));
+            add("timetable_entries", "tte_0", new JSONObject()
+                    .put("id", "tte_0").put("yearId", "yr_0")
+                    .put("termId", "trm_0").put("dayOfWeek", 1)
+                    .put("periodId", "prd_0").put("gradeId", "grd_0")
+                    .put("streamId", "str_0").put("subjectId", "sub_0")
+                    .put("teacherUserId", ACCOUNT).put("blockLength", 1)
+                    .put("locked", false));
+            add("school_events", "evt_0", new JSONObject()
+                    .put("id", "evt_0").put("title", "Assembly")
+                    .put("eventDate", "2026-01-12").put("audience", "school"));
+            add("homework_tasks", "hwk_0", new JSONObject()
+                    .put("id", "hwk_0").put("title", "Read chapter 1")
+                    .put("subjectId", "sub_0").put("gradeId", "grd_0")
+                    .put("streamId", "str_0").put("yearId", "yr_0")
+                    .put("termId", "trm_0").put("dueDate", "2026-01-09")
+                    .put("assignedBy", ACCOUNT));
+            add("homework_progress", "hwk_0|lrn_0", new JSONObject()
+                    .put("taskId", "hwk_0").put("learnerId", "lrn_0")
+                    .put("status", "pending"));
+            add("textbook_assignments", "txt_0", new JSONObject()
+                    .put("id", "txt_0").put("learnerId", "lrn_0")
+                    .put("title", "Mathematics textbook")
+                    .put("subjectId", "sub_0"));
+            add("notifications", "ntf_0", new JSONObject()
+                    .put("id", "ntf_0").put("title", "Welcome")
+                    .put("body", "Term has started").put("kind", "notice")
+                    .put("createdAt", "2026-01-05T00:00:00.000Z"));
+            add("notification_recipients", "ntf_0|" + ACCOUNT, new JSONObject()
+                    .put("notificationId", "ntf_0").put("userId", ACCOUNT));
+            add("parent_meeting_requests", "mtg_0", new JSONObject()
+                    .put("id", "mtg_0").put("learnerId", "lrn_0")
+                    .put("parentUserId", "usr_parent1")
+                    .put("topic", "Progress").put("status", "pending")
+                    .put("createdAt", "2026-01-05T00:00:00.000Z"));
+            add("qr_parent_feedback", "fbk_0", new JSONObject()
+                    .put("id", "fbk_0").put("learnerId", "lrn_0")
+                    .put("message", "Thank you").put("status", "new")
+                    .put("createdAt", "2026-01-05T00:00:00.000Z"));
+            add("documents", "doc_0", new JSONObject()
+                    .put("id", "doc_0").put("title", "Newsletter")
+                    .put("filename", "newsletter.pdf").put("kind", "newsletter")
+                    .put("mimeType", "application/pdf").put("sizeBytes", 1024)
+                    .put("visibility", "school")
+                    .put("createdAt", "2026-01-05T00:00:00.000Z"));
             int marks = SCALE_TOTAL - rows.size();
             for (int i = 0; i < marks; i++) {
                 String learner = "lrn_" + (i % 600);
@@ -228,7 +281,7 @@ public final class BootstrapResumeInstrumentedTest {
             try {
                 if (path.endsWith("/capabilities")) {
                     return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
-                            + "\"registryVersion\":1,\"minAppVersionCode\":0,"
+                            + "\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + ",\"minAppVersionCode\":0,"
                             + "\"enrolment\":{\"teacher\":true},"
                             + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
                             + "\"pull\":true,\"push\":true},"
@@ -398,7 +451,7 @@ public final class BootstrapResumeInstrumentedTest {
             page.put("epoch", 1);
             page.put("snapshotSeq", 10);
             page.put("dataScopeVersion", "scope1");
-            page.put("registryVersion", 1);
+            page.put("registryVersion", SyncEntityRegistry.REGISTRY_VERSION);
             page.put("rows", pageRows);
             page.put("nextCursor", nextCursor == null ? JSONObject.NULL : nextCursor);
             page.put("complete", complete);

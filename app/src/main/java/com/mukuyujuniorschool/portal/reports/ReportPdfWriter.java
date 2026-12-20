@@ -43,6 +43,29 @@ public final class ReportPdfWriter {
 
     public static int write(ReportRepository.Bundle bundle, File output,
                             Bitmap logo, Context context) throws IOException {
+        return write(bundle, output, logo, null, context);
+    }
+
+    /**
+     * @param qr report-link QR bitmap when the server has supplied a
+     *           link code for the learner; null (the current sync
+     *           contract never sends publicCode) omits the QR box
+     *           rather than inventing a link.
+     */
+    public static int write(ReportRepository.Bundle bundle, File output,
+                            Bitmap logo, Bitmap qr, Context context)
+            throws IOException {
+        if (logo == null && context != null) {
+            // Bundled school branding (no synced logo field exists).
+            try {
+                logo = android.graphics.BitmapFactory.decodeResource(
+                        context.getResources(),
+                        com.mukuyujuniorschool.portal.R.drawable
+                                .mukuyu_school_brand);
+            } catch (Exception ignored) {
+                logo = null;
+            }
+        }
         if (bundle == null || bundle.toRender.isEmpty()) {
             throw new IOException("No report data to write.");
         }
@@ -60,10 +83,12 @@ public final class ReportPdfWriter {
                         new PdfDocument.PageInfo.Builder(
                                 PAGE_WIDTH, PAGE_HEIGHT, pageCount).create());
                 try {
+                    ReportCardLayout.Card card = cardFor(bundle, learner,
+                            logo != null && !logo.isRecycled());
+                    card.hasQr = qr != null && !qr.isRecycled();
+                    card.showQr = card.hasQr;
                     drawOps(page.getCanvas(),
-                            ReportCardLayout.build(cardFor(bundle, learner,
-                                    logo != null && !logo.isRecycled())),
-                            logo);
+                            ReportCardLayout.build(card), logo, qr);
                 } finally {
                     document.finishPage(page);
                 }
@@ -99,10 +124,11 @@ public final class ReportPdfWriter {
         return pageCount;
     }
 
-    /** Assemble the layout input from the repository bundle. Fields
-     *  the replica does not carry yet (vision/mission, profile flags
-     *  and colours, QR/links, pathway, class-teacher label) keep the
-     *  seeded online defaults / empty values; see ReportCardLayout. */
+    /** Assemble the layout input from the repository bundle.
+     *  Vision/mission, profile flags, pathway estimate, class-teacher
+     *  label and subject initials come from synced data when present.
+     *  QR/report links need a server-supplied link code (publicCode
+     *  never syncs), so they stay empty until that contract exists. */
     static ReportCardLayout.Card cardFor(ReportRepository.Bundle bundle,
                                          ReportCalculator.LearnerReport learner,
                                          boolean hasLogo) {
@@ -121,21 +147,51 @@ public final class ReportPdfWriter {
         card.streamName = learner.learner.streamName == null
                 ? "" : learner.learner.streamName;
         card.hasLogo = hasLogo;
+        card.catNote = bundle.branding.catNote == null
+                ? "" : bundle.branding.catNote;
+        card.classTeacherLabel = bundle.branding.classTeacherLabel == null
+                ? "" : bundle.branding.classTeacherLabel;
+        card.showRemarks = bundle.branding.showRemarks;
+        card.showPositions = bundle.branding.showPositions
+                && (bundle.report.streamPositionsAvailable
+                        || bundle.report.gradePositionsAvailable);
+        card.showSubjectRank = card.showPositions;
+        PathwayCalculator.Estimate estimate =
+                bundle.branding.pathwayByLearner.get(learner.learner.id);
+        if (estimate != null) {
+            ReportCardLayout.Pathway pathway = new ReportCardLayout.Pathway();
+            pathway.estimate = estimate.estimate;
+            pathway.artsSports = estimate.artsSports;
+            pathway.socialSciences = estimate.socialSciences;
+            pathway.stem = estimate.stem;
+            pathway.coverage = estimate.coverage;
+            pathway.ranking = estimate.ranking;
+            pathway.calculatedAt = estimate.calculatedAt;
+            card.pathway = pathway;
+        }
         card.bands = bundle.bands;
         for (ReportCalculator.Band band : bundle.bands) {
             card.bandCodes.add(band.code);
         }
+        boolean anyInitials = false;
         for (ReportCalculator.SubjectResult subject : learner.subjects) {
-            card.subjectInitials.add("");
-            card.subjectShortNames.add(subject.subject.name);
+            String initials = subject.subject.initials == null
+                    ? "" : subject.subject.initials;
+            if (!initials.isEmpty()) anyInitials = true;
+            card.subjectInitials.add(initials);
+            card.subjectShortNames.add(subject.subject.shortName == null
+                    || subject.subject.shortName.isEmpty()
+                    ? subject.subject.name : subject.subject.shortName);
         }
+        card.showSubjectTeacherInitials = anyInitials;
+        card.showTeacherInitials = anyInitials;
         card.classReport = bundle.report;
         card.report = learner;
         return card;
     }
 
     private static void drawOps(Canvas canvas, List<ReportCardLayout.Op> ops,
-                                Bitmap logo) {
+                                Bitmap logo, Bitmap qr) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         for (ReportCardLayout.Op op : ops) {
             if (op instanceof ReportCardLayout.Rect) {
@@ -190,16 +246,17 @@ public final class ReportPdfWriter {
                 paint.setLetterSpacing(0f);
             } else if (op instanceof ReportCardLayout.Image) {
                 ReportCardLayout.Image image = (ReportCardLayout.Image) op;
-                if (logo != null && !logo.isRecycled()
-                        && "logo".equals(image.kind)) {
+                Bitmap bitmap = "qr".equals(image.kind) ? qr : logo;
+                if (bitmap != null && !bitmap.isRecycled()) {
+                    Bitmap logo2 = bitmap;
                     // paintPdfLogo online: fit, aspect preserved, centred.
-                    double scale = Math.min(image.w / logo.getWidth(),
-                            image.h / logo.getHeight());
-                    double w = logo.getWidth() * scale;
-                    double h = logo.getHeight() * scale;
+                    double scale = Math.min(image.w / logo2.getWidth(),
+                            image.h / logo2.getHeight());
+                    double w = logo2.getWidth() * scale;
+                    double h = logo2.getHeight() * scale;
                     double x = image.x + (image.w - w) / 2;
                     double y = image.y + (image.h - h) / 2;
-                    canvas.drawBitmap(logo, null, new RectF(
+                    canvas.drawBitmap(logo2, null, new RectF(
                             (float) (x * MM), (float) (y * MM),
                             (float) ((x + w) * MM), (float) ((y + h) * MM)),
                             paint);
