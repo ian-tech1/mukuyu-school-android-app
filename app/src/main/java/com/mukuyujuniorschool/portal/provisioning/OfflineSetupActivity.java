@@ -25,7 +25,6 @@ import com.mukuyujuniorschool.portal.shell.BrandTokens;
 import com.mukuyujuniorschool.portal.shell.NativeShellActivity;
 import com.mukuyujuniorschool.portal.shell.ShellFlags;
 import com.mukuyujuniorschool.portal.shell.ShellLoginView;
-import com.mukuyujuniorschool.portal.shell.ShellRoutes;
 import com.mukuyujuniorschool.portal.structured.DatabaseKeyManager;
 import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
@@ -733,7 +732,10 @@ public final class OfflineSetupActivity extends Activity {
             Intent shell = new Intent(this, NativeShellActivity.class);
             if (accountId != null) shell.putExtra(NativeShellActivity.EXTRA_ACCOUNT_ID, accountId);
             if (role != null) shell.putExtra(NativeShellActivity.EXTRA_ROLE, role);
-            shell.putExtra(NativeShellActivity.EXTRA_ROUTE, ShellRoutes.FIRST_SYNC);
+            // Open the shell at Overview, not back on the first-sync
+            // surface: READY is the end of setup, and landing on
+            // first-sync left Done looping into setup (2026-12-20).
+            shell.putExtra(NativeShellActivity.EXTRA_ROUTE, "home");
             startActivity(shell);
         });
         secondaryButton.setText("Back to portal");

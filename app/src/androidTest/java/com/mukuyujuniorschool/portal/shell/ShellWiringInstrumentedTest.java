@@ -3,6 +3,9 @@ package com.mukuyujuniorschool.portal.shell;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.Button;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.AndroidJUnit4;
 import com.mukuyujuniorschool.portal.attendance.AttendanceRepository;
@@ -165,7 +168,11 @@ public final class ShellWiringInstrumentedTest {
 
         @Override public void loadReadiness(
                 Callback<ReadinessVerifier.ReadyReport> callback) {
-            callback.onResult(new ReadinessVerifier.ReadyReport());
+            ReadinessVerifier.ReadyReport report =
+                    new ReadinessVerifier.ReadyReport();
+            report.state = ReadinessVerifier.ReadyState.READY;
+            report.role = "super_admin";
+            callback.onResult(report);
         }
 
         @Override public void loadDatabase(Callback<MukuyuNativeDatabase> callback) {
@@ -291,6 +298,65 @@ public final class ShellWiringInstrumentedTest {
                 () -> activity.selectRoute(ShellRoutes.ATTENDANCE, true));
         // Attendance route opens only to show the staff-only message.
         assertEquals(ShellRoutes.ATTENDANCE, activity.selectedRouteKey());
+        finishActivity(activity);
+    }
+
+
+    private Button findButton(View root, String text) {
+        if (root instanceof Button
+                && text.equals(((Button) root).getText().toString())) {
+            return (Button) root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) root;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                Button found = findButton(group.getChildAt(i), text);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    @Test
+    public void readyDoneAndTestOpenOverviewOffline() {
+        // Ian 2026-12-20: OFFLINE MODE READY, but Done looped back
+        // into setup / toasted for internet and Test went nowhere.
+        // Offline (launch extra false) + READY must open Overview.
+        final NativeShellActivity activity = launch("super_admin", true);
+        instrumentation.runOnMainSync(
+                () -> activity.selectRoute(ShellRoutes.FIRST_SYNC, false));
+        instrumentation.waitForIdleSync();
+        final Button[] open = new Button[1];
+        instrumentation.runOnMainSync(() -> open[0] = findButton(
+                activity.getWindow().getDecorView(), "Open offline app"));
+        assertTrue("READY primary button present", open[0] != null);
+        assertTrue(open[0].isEnabled());
+        instrumentation.runOnMainSync(() -> open[0].performClick());
+        instrumentation.waitForIdleSync();
+        assertEquals("home", activity.selectedRouteKey());
+
+        // Test offline readiness from READY also opens Overview,
+        // with no connection.
+        instrumentation.runOnMainSync(
+                () -> activity.selectRoute(ShellRoutes.FIRST_SYNC, false));
+        instrumentation.waitForIdleSync();
+        final Button[] test = new Button[1];
+        instrumentation.runOnMainSync(() -> test[0] = findButton(
+                activity.getWindow().getDecorView(),
+                "Test offline readiness"));
+        assertTrue(test[0] != null);
+        instrumentation.runOnMainSync(() -> test[0].performClick());
+        instrumentation.waitForIdleSync();
+        assertEquals("home", activity.selectedRouteKey());
+
+        // Bottom navigation is enabled on the READY surface.
+        instrumentation.runOnMainSync(
+                () -> activity.selectRoute(ShellRoutes.FIRST_SYNC, false));
+        instrumentation.waitForIdleSync();
+        final Button[] learners = new Button[1];
+        instrumentation.runOnMainSync(() -> learners[0] = findButton(
+                activity.getWindow().getDecorView(), "Learners"));
+        assertTrue(learners[0] != null && learners[0].isEnabled());
         finishActivity(activity);
     }
 

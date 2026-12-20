@@ -174,7 +174,7 @@ public final class FirstSyncView extends LinearLayout {
         actionButton.setEnabled(true);
         testButton.setEnabled(true);
         testButton.setText("Test offline readiness");
-        actionButton.setText(report.isReady() ? "Done" : "Resume setup");
+        actionButton.setText(report.isReady() ? "Open offline app" : "Resume setup");
         setContentDescription(banner.getText() + ". " + text);
         announceForAccessibility(banner.getText().toString());
     }
