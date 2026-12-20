@@ -144,6 +144,9 @@ public final class NativeShellActivity extends Activity {
         }
 
         LinearLayout root = new LinearLayout(this);
+        // Keep the sync header below the status bar on devices/themes
+        // that draw edge-to-edge (header overlapped the clock).
+        root.setFitsSystemWindows(true);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BrandTokens.PAPER);
 
@@ -177,6 +180,10 @@ public final class NativeShellActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // Never trust the launch-time connectivity snapshot: it went
+        // stale (toast claimed offline setup needed internet while
+        // the phone was online and already READY).
+        online = isOnlineNow();
         if (syncStatusView != null) refreshSyncStatus();
     }
 
@@ -845,12 +852,22 @@ public final class NativeShellActivity extends Activity {
         // Holder so the listener can reference the view it is passed to
         // during construction (a direct self-reference does not compile).
         final FirstSyncView[] viewRef = new FirstSyncView[1];
+        // Last verified report for this surface. When READY, the
+        // primary button is "Open offline app": it must open the
+        // native shell Overview, never loop back into setup or demand
+        // internet (the READY dead-end Ian hit on 2026-12-20).
+        final boolean[] readyRef = new boolean[1];
         final FirstSyncView view = new FirstSyncView(this, new FirstSyncView.Listener() {
             @Override public void onRetryOrResume() {
+                if (readyRef[0]) {
+                    openOverview();
+                    return;
+                }
                 // The shell never collects a password itself; the setup
                 // activity owns capabilities check, sign-in, PIN and
                 // first sync, and shows the plain gate status when
                 // enrolment is closed.
+                online = isOnlineNow();
                 if (online) {
                     startActivity(new Intent(NativeShellActivity.this,
                             OfflineSetupActivity.class));
@@ -864,12 +881,20 @@ public final class NativeShellActivity extends Activity {
                     showMessage("Offline mode is not set up on this device yet.");
                     return;
                 }
+                // Local re-check only: no connection is required, and
+                // a verified READY result opens the offline app.
                 gateway.loadReadiness(
                         new ShellCallback<ReadinessVerifier.ReadyReport>() {
                             @Override public void onResult(
                                     ReadinessVerifier.ReadyReport report) {
+                                readyRef[0] = report != null && report.isReady();
                                 if (viewRef[0] != null) {
                                     viewRef[0].showReport(report);
+                                }
+                                if (readyRef[0]) {
+                                    showMessage("Offline mode ready. "
+                                            + "Opening the offline app.");
+                                    openOverview();
                                 }
                             }
                         });
@@ -879,6 +904,7 @@ public final class NativeShellActivity extends Activity {
         if (gateway != null) {
             gateway.loadReadiness(new ShellCallback<ReadinessVerifier.ReadyReport>() {
                 @Override public void onResult(ReadinessVerifier.ReadyReport report) {
+                    readyRef[0] = report != null && report.isReady();
                     view.showReport(report);
                 }
             });
@@ -895,6 +921,18 @@ public final class NativeShellActivity extends Activity {
     // ------------------------------------------------------------------
     // Header, navigation, helpers
     // ------------------------------------------------------------------
+
+    /** Open the native shell home (Overview, or first visible tab). */
+    private void openOverview() {
+        backStack.clear();
+        ShellTabs.Tab home = ShellTabs.byRouteKey("home");
+        if (home != null && home.visibleFor(role)) {
+            selectRoute("home", false);
+            return;
+        }
+        List<ShellTabs.Tab> visible = ShellTabs.visibleFor(role);
+        if (!visible.isEmpty()) selectRoute(visible.get(0).routeKey, false);
+    }
 
     private void refreshSyncStatus() {
         if (syncStatusView == null) return;
@@ -951,7 +989,11 @@ public final class NativeShellActivity extends Activity {
     private Button navButton(String label, boolean selected, Runnable action) {
         Button button = new Button(this);
         button.setText(label);
-        button.setTextSize(12);
+        button.setAllCaps(false);
+        button.setEnabled(true);
+        button.setAlpha(1f);
+        button.setPadding(0, 0, 0, 0);
+        button.setTextSize(11);
         button.setMinHeight(dp(48));
         button.setTextColor(selected ? BrandTokens.BRASS_SOFT : BrandTokens.ON_NAVY);
         if (selected) button.setTypeface(Typeface.DEFAULT_BOLD);
