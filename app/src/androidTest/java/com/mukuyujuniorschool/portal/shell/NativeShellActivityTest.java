@@ -79,6 +79,12 @@ public final class NativeShellActivityTest {
         assertEquals("home", activity.selectedRouteKey());
         instrumentation.runOnMainSync(() -> activity.selectTab("marks", true));
         assertEquals("marks", activity.selectedRouteKey());
+        // Report cards route native offline by default (no server
+        // tab-route flags are ever written).
+        instrumentation.runOnMainSync(() -> activity.selectTab("reports", true));
+        assertEquals("reports", activity.selectedRouteKey());
+        instrumentation.runOnMainSync(() -> activity.selectTab("marks", true));
+        assertEquals("marks", activity.selectedRouteKey());
         // Parent-only tab is not selectable for a teacher.
         instrumentation.runOnMainSync(() -> activity.selectTab("results", true));
         assertEquals("marks", activity.selectedRouteKey());

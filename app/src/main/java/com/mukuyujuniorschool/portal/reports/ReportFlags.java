@@ -30,4 +30,15 @@ public final class ReportFlags {
     }
 
     public boolean reportPdfEnabled() { return reportPdfEnabled; }
+
+    /**
+     * Turn native report PDFs on for a device whose first sync has
+     * verified READY (complete replica). Nothing enabled this flag
+     * before, so report cards demanded internet forever.
+     */
+    public static void enableAfterSuccessfulEnrolment(Context context) {
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_REPORT_PDF_ENABLED, true).apply();
+    }
 }

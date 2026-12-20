@@ -175,6 +175,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // READY enrolment + no validated network: open the native
+        // offline app (PIN unlock in OfflineSetupActivity), never a
+        // WebView that can only fail without data bundles. This is
+        // the cold-start/force-stop/reboot path.
+        if (isEnrolledReady() && !isNetworkAvailable()
+                && !(getIntent() != null && getIntent()
+                        .getBooleanExtra("force_desktop_portal", false))) {
+            startActivity(new Intent(this,
+                    com.mukuyujuniorschool.portal.provisioning
+                            .OfflineSetupActivity.class));
+            finish();
+            return;
+        }
         if (shouldOpenNativePortal()) {
             if (isOfflineDeviceUnlockRequired()) {
                 requestOfflineDeviceUnlock();

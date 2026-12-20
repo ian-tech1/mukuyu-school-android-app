@@ -84,10 +84,7 @@ public final class OfflineSetupActivity extends Activity {
             // post-enrolment flags/scheduler are in place and offer the
             // native shell. This never runs before a READY first sync.
             enableFlagsAndSchedule();
-            showReady(state.accountId, state.role,
-                    "Offline mode is set up on this device. Records already "
-                            + "downloaded stay available without internet; sync "
-                            + "runs automatically when a connection returns.");
+            showPinUnlock(state);
             return;
         }
         if (state.accountId != null && state.isResumable()) {
@@ -99,6 +96,101 @@ public final class OfflineSetupActivity extends Activity {
             return;
         }
         checkCapabilities();
+    }
+
+    /**
+     * READY device: offline records open only after the offline PIN
+     * verifies (OfflineAuthManager.unlock, with lockout/expiry).
+     * No network is needed. Forgotten PIN: sign in again online,
+     * which re-enrols a new PIN and keeps downloaded records.
+     */
+    private void showPinUnlock(final ProvisioningState state) {
+        showStatusScreen();
+        setStatus("Offline mode ready",
+                "Enter your offline PIN to open the records already "
+                        + "downloaded on this device. No internet is "
+                        + "needed.", false);
+        primaryButton.setVisibility(View.GONE);
+        secondaryButton.setText("Sign in again online");
+        secondaryButton.setOnClickListener(view -> checkCapabilities());
+        final EditText pinField = pinEditText("Offline PIN");
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(24);
+        column.setPadding(pad, pad, pad, pad);
+        column.addView(pinField);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Offline PIN")
+                .setMessage("Enter the " + OfflineAuthManager.PIN_LENGTH
+                        + "-digit PIN you chose during offline setup.")
+                .setView(column)
+                .setPositiveButton("Unlock", null)
+                .setNegativeButton("Cancel", null)
+                .setCancelable(false)
+                .create();
+        dialog.setOnShowListener(shown -> {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                    .setOnClickListener(view -> {
+                        char[] pin = pinField.getText().toString()
+                                .toCharArray();
+                        pinField.setText("");
+                        OfflineAuthManager authManager =
+                                new OfflineAuthManager(
+                                        new SharedPreferencesOfflineAuthStorage(this),
+                                        new KeystoreOuterWrap(),
+                                        new AndroidAuthClock());
+                        OfflineAuthManager.UnlockResult result;
+                        try {
+                            result = authManager.unlock(pin);
+                        } finally {
+                            Arrays.fill(pin, '\0');
+                        }
+                        byte[] dek = result.dek();
+                        if (dek != null) Arrays.fill(dek, (byte) 0);
+                        switch (result.status) {
+                            case SUCCESS:
+                                dialog.dismiss();
+                                showReady(state.accountId, state.role,
+                                        "Offline mode is set up on this "
+                                                + "device. Records already "
+                                                + "downloaded stay available "
+                                                + "without internet; sync runs "
+                                                + "automatically when a "
+                                                + "connection returns.");
+                                break;
+                            case LOCKED_OUT:
+                                dialog.setMessage("Too many wrong PINs. "
+                                        + "Try again in about "
+                                        + Math.max(1L, (result
+                                                .lockoutRemainingMillis
+                                                + 59999L) / 60000L)
+                                        + " minute(s).");
+                                break;
+                            case EXPIRED_REQUIRES_ONLINE:
+                                dialog.dismiss();
+                                setStatus("Offline access expired",
+                                        "Connect to the internet and sign "
+                                                + "in again to renew offline "
+                                                + "access. Downloaded records "
+                                                + "are kept.", false);
+                                break;
+                            case NOT_ENROLLED:
+                            case CORRUPT_RECORD:
+                                dialog.dismiss();
+                                setStatus("Offline PIN not set up",
+                                        "Connect to the internet and sign "
+                                                + "in again to set an offline "
+                                                + "PIN. Downloaded records are "
+                                                + "kept.", false);
+                                break;
+                            default:
+                                dialog.setMessage("That PIN was not "
+                                        + "accepted. Try again.");
+                                break;
+                        }
+                    });
+        });
+        dialog.show();
     }
 
     private void showResumeScreen(ProvisioningState state) {
@@ -622,6 +714,10 @@ public final class OfflineSetupActivity extends Activity {
         NativeSyncFlags.enableAfterSuccessfulEnrolment(this);
         ProvisioningFlags.enableAfterSuccessfulEnrolment(this);
         ShellFlags.saveShellEnabled(this, true);
+        com.mukuyujuniorschool.portal.reports.ReportFlags
+                .enableAfterSuccessfulEnrolment(this);
+        com.mukuyujuniorschool.portal.learners.LearnerFlags
+                .enableAfterSuccessfulEnrolment(this);
         SyncScheduler.schedulePeriodic(this);
         SyncScheduler.scheduleSyncSoon(this);
     }

@@ -7,11 +7,23 @@ import static org.junit.Assert.assertTrue;
 
 public final class ShellRoutingTest {
     @Test
-    public void webViewTabOfflineStatesInternetRequiredHonestly() {
+    public void implementedTabsRouteNativeByDefaultOffline() {
+        // Nothing ever wrote server tab-route flags; the old
+        // all-WebView default made marks/reports demand internet
+        // inside the offline shell after READY (2026-12-20).
         TabRouter router = TabRouter.defaults();
-        assertEquals(TabRouter.Resolution.WEBVIEW_ONLINE, router.resolve("learners", true));
+        for (String route : new String[]{"home", "learners", "marks",
+                "reports", "services", "settings"}) {
+            assertEquals(route, TabRouter.Resolution.NATIVE,
+                    router.resolve(route, false));
+            assertEquals(route, TabRouter.Resolution.NATIVE,
+                    router.resolve(route, true));
+        }
+        // Unbuilt tabs stay honest.
+        assertEquals(TabRouter.Resolution.WEBVIEW_ONLINE,
+                router.resolve("timetable", true));
         assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
-                router.resolve("learners", false));
+                router.resolve("timetable", false));
     }
 
     @Test
@@ -24,8 +36,10 @@ public final class ShellRoutingTest {
         assertEquals(TabRouter.Resolution.NATIVE, router.resolve("marks", true));
         assertEquals(TabRouter.Resolution.HIDDEN, router.resolve("mail", true));
         TabRouter corrupt = TabRouter.fromJson("not json");
-        assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
+        assertEquals(TabRouter.Resolution.NATIVE,
                 corrupt.resolve("learners", false));
+        assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
+                corrupt.resolve("timetable", false));
     }
 
     @Test
