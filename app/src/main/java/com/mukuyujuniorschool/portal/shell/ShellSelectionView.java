@@ -59,19 +59,17 @@ public final class ShellSelectionView extends LinearLayout {
         this.selection = selection;
         this.listener = listener;
         setOrientation(VERTICAL);
-        setBackground(PortalUi.rounded(BrandTokens.CARD, BrandTokens.LINE,
-                18, context));
-        setElevation(dp(2));
-        int pad = dp(18);
-        setPadding(pad, pad, pad, pad);
+        // Portal selects sit directly on the page (inputClass boxes
+        // in a grid), not inside a card.
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(14);
+        cardParams.topMargin = dp(12);
         setLayoutParams(cardParams);
         status = new TextView(context);
-        status.setTextColor(BrandTokens.MUTED);
-        status.setTextSize(13);
+        status.setTextColor(BrandTokens.MUTED_IN_CARD);
+        status.setTextSize(12);
+        status.setTypeface(PortalUi.sans(context, 400));
         addView(status);
         for (Field field : fields) {
             switch (field) {
@@ -93,27 +91,19 @@ public final class ShellSelectionView extends LinearLayout {
     public ShellSelection selection() { return selection; }
 
     private Spinner addSpinner(String label) {
-        TextView caption = new TextView(getContext());
-        caption.setText(label);
-        caption.setTextColor(BrandTokens.MUTED);
-        caption.setTextSize(13);
+        TextView caption = PortalUi.filterLabel(getContext(), label);
         PortalUi.topMargin(caption, 12);
         addView(caption);
         Spinner spinner = new Spinner(getContext());
-        spinner.setMinimumHeight(dp(50));
-        spinner.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, 12, getContext()));
-        spinner.setPadding(dp(12), 0, dp(12), 0);
+        PortalUi.styleSpinner(spinner);
+        PortalUi.topMargin(spinner, 4);
         spinner.setContentDescription(label);
         addView(spinner);
         return spinner;
     }
 
     private void addDatePicker() {
-        TextView caption = new TextView(getContext());
-        caption.setText("Date");
-        caption.setTextColor(BrandTokens.MUTED);
-        caption.setTextSize(13);
+        TextView caption = PortalUi.filterLabel(getContext(), "Date");
         PortalUi.topMargin(caption, 12);
         addView(caption);
         dateButton = PortalUi.secondaryButton(getContext(), "");
@@ -450,9 +440,7 @@ public final class ShellSelectionView extends LinearLayout {
                             String selectedId) {
         if (spinner == null) return;
         ArrayAdapter<ShellDataGateway.Option> adapter =
-                new ArrayAdapter<ShellDataGateway.Option>(getContext(),
-                        android.R.layout.simple_spinner_item, options);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+                PortalUi.spinnerAdapter(getContext(), options);
         spinner.setAdapter(adapter);
         for (int i = 0; i < options.size(); i++) {
             if (selectedId != null && selectedId.equals(options.get(i).id)) {

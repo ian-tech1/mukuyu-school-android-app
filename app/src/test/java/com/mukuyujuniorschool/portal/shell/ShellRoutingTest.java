@@ -13,17 +13,21 @@ public final class ShellRoutingTest {
         // inside the offline shell after READY (2026-12-20).
         TabRouter router = TabRouter.defaults();
         for (String route : new String[]{"home", "learners", "marks",
-                "reports", "services", "settings"}) {
+                "reports", "services", "settings", "timetable",
+                "analysis", "results", "marklists", "students-progress",
+                "staff", "notifications", "newsletters"}) {
             assertEquals(route, TabRouter.Resolution.NATIVE,
                     router.resolve(route, false));
             assertEquals(route, TabRouter.Resolution.NATIVE,
                     router.resolve(route, true));
         }
-        // Unbuilt tabs stay honest.
+        // Tabs with no native surface stay honest.
         assertEquals(TabRouter.Resolution.WEBVIEW_ONLINE,
-                router.resolve("timetable", true));
+                router.resolve("mail", true));
         assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
-                router.resolve("timetable", false));
+                router.resolve("mail", false));
+        assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
+                router.resolve("parent-feedback", false));
     }
 
     @Test
@@ -39,7 +43,9 @@ public final class ShellRoutingTest {
         assertEquals(TabRouter.Resolution.NATIVE,
                 corrupt.resolve("learners", false));
         assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
-                corrupt.resolve("timetable", false));
+                corrupt.resolve("mail", false));
+        assertEquals(TabRouter.Resolution.NATIVE,
+                corrupt.resolve("analysis", false));
     }
 
     @Test
@@ -50,6 +56,16 @@ public final class ShellRoutingTest {
         assertFalse(ShellTabs.byRouteKey("results").visibleFor("teacher"));
         assertEquals("Enter marks", ShellTabs.byRouteKey("marks").title);
         assertEquals(16, ShellTabs.ALL.size());
+        // Portal drawer order for staff (portal-spec.md section 2).
+        StringBuilder order = new StringBuilder();
+        for (ShellTabs.Tab tab : ShellTabs.visibleFor("super_admin")) {
+            if (order.length() > 0) order.append(",");
+            order.append(tab.routeKey);
+        }
+        assertEquals("home,learners,marks,timetable,services,"
+                + "parent-feedback,notifications,newsletters,analysis,"
+                + "reports,marklists,students-progress,staff,mail,settings",
+                order.toString());
     }
 
     @Test

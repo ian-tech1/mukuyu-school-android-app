@@ -1,7 +1,6 @@
 package com.mukuyujuniorschool.portal.shell;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.text.InputType;
 import android.view.Gravity;
 import android.widget.Button;
@@ -43,8 +42,8 @@ public final class ShellLoginView extends FrameLayout {
         TextView title = new TextView(context);
         title.setText("MUKUYU JUNIOR SCHOOL");
         title.setTextColor(BrandTokens.ON_NAVY);
-        title.setTextSize(22);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(24);
+        title.setTypeface(PortalUi.serif(context, 600));
         title.setGravity(Gravity.CENTER);
         column.addView(title);
 
@@ -52,12 +51,15 @@ public final class ShellLoginView extends FrameLayout {
         tagline.setText("Learning · Character · Excellence");
         tagline.setTextColor(BrandTokens.BRASS_SOFT);
         tagline.setTextSize(14);
+        tagline.setTypeface(PortalUi.sans(context, 400));
         tagline.setGravity(Gravity.CENTER);
         column.addView(tagline);
 
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundColor(BrandTokens.CARD);
+        card.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, PortalUi.RADIUS_2XL, context));
+        card.setElevation(dp(3));
         int cardPadding = dp(20);
         card.setPadding(cardPadding, cardPadding, cardPadding, cardPadding);
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
@@ -69,8 +71,9 @@ public final class ShellLoginView extends FrameLayout {
         TextView heading = new TextView(context);
         heading.setText("Sign in");
         heading.setTextColor(BrandTokens.INK);
-        heading.setTextSize(18);
-        heading.setTypeface(Typeface.DEFAULT_BOLD);
+        heading.setTextSize(20);
+        heading.setTextColor(BrandTokens.NAVY_HEADING);
+        heading.setTypeface(PortalUi.serif(context, 600));
         card.addView(heading);
 
         // Informational banner (e.g. test-accounts-only warning). Kept
@@ -79,7 +82,8 @@ public final class ShellLoginView extends FrameLayout {
         // card: theme defaults rendered dark-on-dark on some devices.
         noticeLine = new TextView(context);
         noticeLine.setTextColor(BrandTokens.INFO);
-        noticeLine.setTextSize(13);
+        noticeLine.setTextSize(14);
+        noticeLine.setTypeface(PortalUi.sans(context, 400));
         noticeLine.setVisibility(GONE);
         LinearLayout.LayoutParams noticeParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -94,9 +98,7 @@ public final class ShellLoginView extends FrameLayout {
         emailField.setContentDescription("Email address");
         emailField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        emailField.setTextColor(BrandTokens.INK);
-        emailField.setHintTextColor(BrandTokens.MUTED);
-        emailField.setMinHeight(dp(48));
+        PortalUi.styleInput(emailField);
         card.addView(emailField);
 
         passwordField = new EditText(context);
@@ -104,23 +106,18 @@ public final class ShellLoginView extends FrameLayout {
         passwordField.setContentDescription("Password");
         passwordField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        passwordField.setTextColor(BrandTokens.INK);
-        passwordField.setHintTextColor(BrandTokens.MUTED);
-        passwordField.setMinHeight(dp(48));
+        PortalUi.styleInput(passwordField);
         card.addView(passwordField);
 
         errorLine = new TextView(context);
         errorLine.setTextColor(BrandTokens.BAD);
-        errorLine.setTextSize(13);
+        errorLine.setTextSize(14);
+        errorLine.setTypeface(PortalUi.sans(context, 400));
+        PortalUi.topMargin(errorLine, 8);
         errorLine.setVisibility(GONE);
         card.addView(errorLine);
 
-        Button signIn = new Button(context);
-        signIn.setText("Sign in");
-        signIn.setBackgroundColor(BrandTokens.NAVY);
-        signIn.setTextColor(BrandTokens.ON_NAVY);
-        signIn.setAllCaps(false);
-        signIn.setMinHeight(dp(48));
+        Button signIn = PortalUi.primaryButton(context, "Sign in");
         signIn.setContentDescription("Sign in to Mukuyu Junior School");
         signIn.setOnClickListener(view -> {
             if (listener != null) {

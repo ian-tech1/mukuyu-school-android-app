@@ -83,20 +83,22 @@ public final class NativeShellActivity extends Activity {
         gatewayForTest = gateway;
     }
 
-    private String role = "teacher";
-    private boolean online;
-    private String accountId;
-    private String schoolId = "";
-    private ShellFlags flags = ShellFlags.disabled();
+    String role = "teacher";
+    boolean online;
+    String accountId;
+    String schoolId = "";
+    ShellFlags flags = ShellFlags.disabled();
     private TabRouter router = TabRouter.defaults();
-    private ShellDataGateway gateway;
-    private ShellSelection selection = new ShellSelection();
+    ShellDataGateway gateway;
+    ShellSelection selection = new ShellSelection();
     private SyncStatusView syncStatusView;
+    private PortalBackground backdrop;
+    private TextView headerTerm;
     private FrameLayout content;
     private LinearLayout bottomBar;
     private String selectedRouteKey = "home";
     private final List<String> backStack = new ArrayList<String>();
-    private int loadToken;
+    int loadToken;
 
     private abstract class ShellCallback<T> implements ShellDataGateway.Callback<T> {
         @Override public void onError(String message) {
@@ -157,13 +159,20 @@ public final class NativeShellActivity extends Activity {
         root.addView(syncStatusView);
 
         content = new FrameLayout(this);
+        // Animated portal backdrop behind transparent page columns;
+        // route views are layered above it in selectRoute().
+        backdrop = new PortalBackground(this);
+        content.addView(backdrop, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(content, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(PortalUi.divider(this, BrandTokens.LINE));
 
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setBackgroundColor(BrandTokens.CARD);
-        bottomBar.setPadding(dp(8), dp(8), dp(8), dp(10));
+        bottomBar.setPadding(dp(8), dp(8), dp(8), dp(8));
         root.addView(bottomBar);
 
         setContentView(root);
@@ -188,6 +197,15 @@ public final class NativeShellActivity extends Activity {
         // the phone was online and already READY).
         online = isOnlineNow();
         if (syncStatusView != null) refreshSyncStatus();
+        if (backdrop != null) {
+            backdrop.setMotionEnabled(PortalUi.motionEnabled(this));
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (backdrop != null) backdrop.stop();
+        super.onPause();
     }
 
     @Override
@@ -233,7 +251,10 @@ public final class NativeShellActivity extends Activity {
         }
         selectedRouteKey = routeKey;
         loadToken++;
-        content.removeAllViews();
+        if (backdrop != null) backdrop.setRoute(routeKey);
+        if (headerTerm != null) headerTerm.setText(headerTermLabel());
+        // Keep the backdrop (child 0); replace only the route view.
+        while (content.getChildCount() > 1) content.removeViewAt(1);
         content.addView(routeContent(routeKey), new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -286,13 +307,23 @@ public final class NativeShellActivity extends Activity {
             case "marks":
                 return marksContent(readOnly);
             case "services":
-                if (!isStaff()) {
-                    return messageContent(tab.title,
-                            "School Services on this device currently covers the "
-                                    + "staff attendance register. Other services "
-                                    + "open in the school portal.", online);
-                }
-                return attendanceContent(readOnly);
+                return new ParityScreens(this).servicesHub(readOnly);
+            case "timetable":
+                return new ParityScreens(this).timetable();
+            case "analysis":
+                return new ParityScreens(this).analysis();
+            case "results":
+                return new ParityScreens(this).results();
+            case "marklists":
+                return new ParityScreens(this).markLists();
+            case "students-progress":
+                return new ParityScreens(this).studentsProgress();
+            case "staff":
+                return new ParityScreens(this).staff();
+            case "notifications":
+                return new ParityScreens(this).notifications();
+            case "newsletters":
+                return new ParityScreens(this).newsletters();
             case "learners":
                 return learnersContent(readOnly);
             case "reports":
@@ -309,7 +340,7 @@ public final class NativeShellActivity extends Activity {
         }
     }
 
-    private boolean isStaff() {
+    boolean isStaff() {
         return "super_admin".equals(role) || "admin".equals(role)
                 || "teacher".equals(role);
     }
@@ -340,23 +371,25 @@ public final class NativeShellActivity extends Activity {
         // the overview workspace card. All values from local Room.
         LinearLayout column = pageColumn();
         column.addView(PortalUi.eyebrow(this, "SCHOOL OVERVIEW", BrandTokens.INFO));
-        final TextView viewing = PortalUi.muted(this, "");
+        final TextView viewing = PortalUi.bodySemibold(this, "");
         viewing.setTextColor(BrandTokens.BRASS);
         PortalUi.topMargin(viewing, 6);
         column.addView(viewing);
         final TextView greeting = PortalUi.serifHeading(this,
                 greetingWord() + ",", 30);
-        PortalUi.topMargin(greeting, 10);
+        PortalUi.topMargin(greeting, 8);
         column.addView(greeting);
         final TextView meta = PortalUi.muted(this, metaLine(null, null));
         PortalUi.topMargin(meta, 8);
         column.addView(meta);
 
-        LinearLayout notifications = PortalUi.card(this);
+        LinearLayout notifications = PortalUi.shadowCard(this);
+        notifications.setMinimumHeight(dp(96));
+        PortalUi.topMargin(notifications, 24);
         LinearLayout notifRow = PortalUi.row(this);
         notifRow.addView(PortalUi.cardTitle(this, "Notifications"),
                 PortalUi.weighted());
-        final TextView unreadChip = PortalUi.chip(this, "0 unread");
+        final TextView unreadChip = PortalUi.chipInfo(this, "0 unread");
         notifRow.addView(unreadChip);
         notifications.addView(notifRow);
         TextView notifBody = PortalUi.muted(this,
@@ -367,11 +400,12 @@ public final class NativeShellActivity extends Activity {
                 view -> selectRoute("notifications", true));
         column.addView(notifications);
 
-        LinearLayout newsletters = PortalUi.card(this);
+        LinearLayout newsletters = PortalUi.shadowCard(this);
+        newsletters.setMinimumHeight(dp(96));
         LinearLayout newsRow = PortalUi.row(this);
         newsRow.addView(PortalUi.cardTitle(this, "Newsletters"),
                 PortalUi.weighted());
-        newsRow.addView(PortalUi.chip(this, "0 unread"));
+        newsRow.addView(PortalUi.chip(this, "\u2014 unread"));
         newsletters.addView(newsRow);
         TextView newsBody = PortalUi.muted(this,
                 "Publish class or school updates for parents and students");
@@ -381,10 +415,13 @@ public final class NativeShellActivity extends Activity {
                 view -> selectRoute("newsletters", true));
         column.addView(newsletters);
 
+        // Portal sticky section tab bar: rounded-xl, paper, p-8.
         LinearLayout tabs = PortalUi.row(this);
-        tabs.setBackground(PortalUi.rounded(0xFFEEE8DA, 0, 999, this));
-        tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
-        PortalUi.topMargin(tabs, 16);
+        tabs.setBackground(PortalUi.rounded(BrandTokens.PAPER,
+                BrandTokens.LINE, PortalUi.RADIUS_XL, this));
+        tabs.setElevation(dp(1));
+        tabs.setPadding(dp(8), dp(8), dp(8), dp(8));
+        PortalUi.topMargin(tabs, 24);
         tabs.addView(segmentTab("Overview", true, null), PortalUi.weighted());
         tabs.addView(segmentTab("Performance", false,
                 () -> selectRoute("analysis", true)), PortalUi.weighted());
@@ -396,7 +433,8 @@ public final class NativeShellActivity extends Activity {
                         + "for now.")), PortalUi.weighted());
         column.addView(tabs);
 
-        LinearLayout workspace = PortalUi.card(this);
+        LinearLayout workspace = PortalUi.shadowCard(this);
+        PortalUi.topMargin(workspace, 24);
         workspace.addView(eyebrow("OVERVIEW WORKSPACE"));
         TextView workspaceTitle = PortalUi.serifHeading(this,
                 "Work faster with your school data", 24);
@@ -424,7 +462,7 @@ public final class NativeShellActivity extends Activity {
                     if (data.viewingLabel != null) viewing.setText(data.viewingLabel);
                     if (data.fullName != null && !data.fullName.trim().isEmpty()) {
                         greeting.setText(greetingWord() + ", "
-                                + data.fullName.trim().toUpperCase(Locale.US));
+                                + data.fullName.trim());
                     }
                     meta.setText(metaLine(data.schoolName, data.fullName));
                     unreadChip.setText(data.unreadNotifications + " unread");
@@ -451,20 +489,35 @@ public final class NativeShellActivity extends Activity {
                 }
             });
         }
+        // Android-only shortcut grid (portal Overview has no such
+        // stack); two columns of small ghost buttons, not a list
+        // of full-width bars.
+        java.util.List<String[]> shortcuts =
+                new java.util.ArrayList<String[]>();
         if (isStaff()) {
-            column.addView(primaryButton("Enter marks",
-                    () -> selectRoute("marks", true)));
-            column.addView(actionButton("Attendance register",
-                    () -> selectRoute(ShellRoutes.ATTENDANCE, true)));
-            column.addView(actionButton("Learners",
-                    () -> selectRoute("learners", true)));
-            column.addView(actionButton("Report cards",
-                    () -> selectRoute("reports", true)));
+            shortcuts.add(new String[]{"Enter marks", "marks"});
+            shortcuts.add(new String[]{"Attendance", ShellRoutes.ATTENDANCE});
+            shortcuts.add(new String[]{"Learners", "learners"});
+            shortcuts.add(new String[]{"Report cards", "reports"});
         }
-        column.addView(actionButton("Sync and conflicts",
-                () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
-        column.addView(actionButton("Offline setup",
-                () -> selectRoute(ShellRoutes.FIRST_SYNC, true)));
+        shortcuts.add(new String[]{"Sync and conflicts",
+                ShellRoutes.SYNC_CENTRE});
+        shortcuts.add(new String[]{"Offline setup", ShellRoutes.FIRST_SYNC});
+        for (int i = 0; i < shortcuts.size(); i += 2) {
+            LinearLayout row = PortalUi.row(this);
+            PortalUi.topMargin(row, i == 0 ? 24 : 8);
+            for (int j = i; j < Math.min(i + 2, shortcuts.size()); j++) {
+                final String route = shortcuts.get(j)[1];
+                Button button = PortalUi.secondaryButton(this,
+                        shortcuts.get(j)[0]);
+                button.setOnClickListener(view -> selectRoute(route, true));
+                LinearLayout.LayoutParams params = PortalUi.weighted();
+                params.topMargin = 0;
+                if (j > i) params.leftMargin = dp(8);
+                row.addView(button, params);
+            }
+            column.addView(row);
+        }
         column.addView(actionButton("Open school portal",
                 () -> openPortal(selectedRouteKey)));
         return scroll(column);
@@ -474,16 +527,17 @@ public final class NativeShellActivity extends Activity {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, 14, this));
-        tile.setPadding(dp(14), dp(12), dp(14), dp(12));
+                BrandTokens.LINE, PortalUi.RADIUS_MD, this));
+        tile.setPadding(dp(16), dp(16), dp(16), dp(16));
         TextView labelView = PortalUi.muted(this, label);
         labelView.setTextSize(12);
+        labelView.setTypeface(PortalUi.sans(this, 600));
         tile.addView(labelView);
         TextView valueView = PortalUi.serifHeading(this, value, 30);
-        PortalUi.topMargin(valueView, 6);
+        PortalUi.topMargin(valueView, 8);
         tile.addView(valueView);
         LinearLayout.LayoutParams params = PortalUi.weighted();
-        params.rightMargin = dp(6);
+        params.rightMargin = dp(12);
         row.addView(tile, params);
         return valueView;
     }
@@ -494,12 +548,13 @@ public final class NativeShellActivity extends Activity {
         tab.setText(label);
         tab.setAllCaps(false);
         tab.setTextSize(14);
-        tab.setMinHeight(dp(44));
-        tab.setPadding(dp(4), 0, dp(4), 0);
-        tab.setTextColor(selected ? BrandTokens.ON_NAVY : BrandTokens.NAVY);
-        if (selected) tab.setTypeface(Typeface.DEFAULT_BOLD);
+        tab.setTypeface(PortalUi.sans(this, 600));
+        tab.setSingleLine(true);
+        tab.setMinHeight(dp(40));
+        tab.setPadding(dp(8), dp(10), dp(8), dp(10));
+        tab.setTextColor(selected ? BrandTokens.PAPER : BrandTokens.NAVY);
         tab.setBackground(PortalUi.rounded(
-                selected ? BrandTokens.NAVY : 0xFFEEE8DA, 0, 999, this));
+                selected ? BrandTokens.NAVY : 0, 0, 999, this));
         tab.setContentDescription(label + (selected ? ", selected" : ""));
         if (action != null) tab.setOnClickListener(view -> action.run());
         return tab;
@@ -511,7 +566,8 @@ public final class NativeShellActivity extends Activity {
                 .get(java.util.Calendar.HOUR_OF_DAY);
         if (hour < 12) return "Good morning";
         if (hour < 17) return "Good afternoon";
-        return "Good evening";
+        if (hour < 21) return "Good evening";
+        return "Good night";
     }
 
     private String metaLine(String schoolName, String fullName) {
@@ -562,15 +618,35 @@ public final class NativeShellActivity extends Activity {
         zoomRow.addView(zoomIn, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         column.addView(zoomRow);
+        final Button motion = actionButton(motionLabel(), null);
+        motion.setOnClickListener(view -> {
+            boolean on = !ShellFlags.fromContext(this).animatedBackground();
+            ShellFlags.saveAnimatedBackground(this, on);
+            flags = ShellFlags.fromContext(this);
+            motion.setText(motionLabel());
+            if (backdrop != null) {
+                backdrop.setMotionEnabled(PortalUi.motionEnabled(this));
+            }
+            showMessage(on ? "Background motion on"
+                    : "Background motion off");
+        });
+        column.addView(motion);
         column.addView(actionButton("Sync and conflicts",
                 () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
         column.addView(actionButton("Offline setup",
                 () -> selectRoute(ShellRoutes.FIRST_SYNC, true)));
         column.addView(actionButton("Open school portal",
                 () -> openPortal("settings")));
+        new ParityScreens(this).fillSettings(column);
         column.addView(bodyText("School settings, staff accounts and policy "
                 + "remain in the school portal for now."));
         return scroll(column);
+    }
+
+    private String motionLabel() {
+        return flags.animatedBackground()
+                ? "Background motion: on (tap to turn off)"
+                : "Background motion: off (tap to turn on)";
     }
 
     private String densityLabel() {
@@ -628,8 +704,10 @@ public final class NativeShellActivity extends Activity {
     private View marksContent(final boolean readOnly) {
         if (gateway == null) return notEnrolledContent("Enter marks");
         LinearLayout column = pageColumn();
-        column.addView(PortalUi.eyebrow(this, "ENTER MARKS", BrandTokens.INFO));
         column.addView(heading("Enter marks"));
+        column.addView(bodyText("Learners stay in roll order. Choose the "
+                + "year and term. A learner's marks are kept from "
+                + "Grade 7 through Grade 9."));
         if (readOnly) {
             column.addView(bodyText("Offline, read-only. Marks can be viewed "
                     + "but not changed until this section is enabled for "
@@ -748,7 +826,15 @@ public final class NativeShellActivity extends Activity {
         LinearLayout column = pageColumn();
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setBackground(PortalUi.rounded(BrandTokens.NAVY, 0, 24, this));
+        android.graphics.drawable.GradientDrawable heroBg =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable
+                                .Orientation.TL_BR,
+                        new int[]{BrandTokens.NAVY, BrandTokens.HERO_MID,
+                                BrandTokens.HERO_END});
+        heroBg.setCornerRadius(PortalUi.dpFloat(this, PortalUi.RADIUS_3XL));
+        hero.setBackground(heroBg);
+        hero.setElevation(dp(3));
         hero.setPadding(dp(24), dp(24), dp(24), dp(24));
         hero.addView(PortalUi.eyebrow(this,
                 "SCHOOL OFFICE \u00b7 CONNECTED WORKFLOWS", BrandTokens.BRASS_SOFT));
@@ -758,20 +844,32 @@ public final class NativeShellActivity extends Activity {
         hero.addView(heroTitle);
         TextView heroSub = PortalUi.muted(this,
                 "Attendance, homework, family engagement, staff requests, "
-                        + "learner support and progress tools.");
-        heroSub.setTextColor(0xFFD8DEE8);
+                        + "learner support and progress tools\u2014kept "
+                        + "separate from existing marks and timetable "
+                        + "records.");
+        heroSub.setTextColor(BrandTokens.withAlpha(0xFFFFFFFF, 204));
         PortalUi.topMargin(heroSub, 8);
         hero.addView(heroSub);
         column.addView(hero);
-        TextView section = PortalUi.eyebrow(this, "01 \u00b7 DAILY ROLL");
-        PortalUi.topMargin(section, 20);
-        column.addView(section);
-        column.addView(heading("Learner attendance"));
-        column.addView(bodyText("Daily register from records on this device. "
-                + "Other School Services remain in the school portal."));
+        // Section card: rounded-2xl, p-20, shadow-card (spec 7).
+        LinearLayout sectionCard = PortalUi.shadowCard(this);
+        sectionCard.setPadding(dp(20), dp(20), dp(20), dp(20));
+        PortalUi.topMargin(sectionCard, 24);
+        column.addView(sectionCard);
+        sectionCard.addView(PortalUi.eyebrow(this, "01 \u00b7 DAILY ROLL"));
+        TextView sectionTitle = PortalUi.serifHeading(this,
+                "Learner attendance", 24);
+        PortalUi.topMargin(sectionTitle, 6);
+        sectionCard.addView(sectionTitle);
+        TextView sectionSub = PortalUi.muted(this,
+                "Daily register from records on this device. "
+                        + "Other School Services remain in the "
+                        + "school portal.");
+        PortalUi.topMargin(sectionSub, 6);
+        sectionCard.addView(sectionSub);
         if (readOnly) {
-            column.addView(bodyText("Offline, read-only. The register can be "
-                    + "viewed but not changed in this mode."));
+            sectionCard.addView(bodyText("Offline, read-only. The register "
+                    + "can be viewed but not changed in this mode."));
         }
         final TextView status = bodyText("");
         final AttendanceRegisterView register = new AttendanceRegisterView(this);
@@ -786,8 +884,8 @@ public final class NativeShellActivity extends Activity {
                 },
                 ShellSelectionView.Field.GRADE, ShellSelectionView.Field.STREAM,
                 ShellSelectionView.Field.DATE);
-        column.addView(picker);
-        column.addView(status);
+        sectionCard.addView(picker);
+        sectionCard.addView(status);
         register.setListener(new AttendanceRegisterView.Listener() {
             @Override public void onSave(Map<String, String> entries) {
                 if (readOnly) {
@@ -815,7 +913,7 @@ public final class NativeShellActivity extends Activity {
                         });
             }
         });
-        column.addView(register);
+        sectionCard.addView(register);
         return scroll(column);
     }
 
@@ -1101,8 +1199,16 @@ public final class NativeShellActivity extends Activity {
         if (!visible.isEmpty()) selectRoute(visible.get(0).routeKey, false);
     }
 
-    /** Portal header: card background, hamburger, logo, network pill. */
+    /**
+     * Portal header: card bg, bottom line border, hamburger 40x40,
+     * term + year, network status pill, Display pill (opens
+     * Settings, where background motion lives). The portal's
+     * notification/newsletter/colour icon pills are omitted on
+     * phone width; those routes are on Overview and in the drawer.
+     */
     private View brandHeader() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
@@ -1111,38 +1217,62 @@ public final class NativeShellActivity extends Activity {
         Button menu = new Button(this);
         menu.setText("\u2630");
         menu.setTextSize(18);
+        menu.setTypeface(PortalUi.sans(this, 400));
         menu.setTextColor(BrandTokens.NAVY);
+        menu.setPadding(0, 0, 0, 0);
         menu.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, 8, this));
+                BrandTokens.LINE, PortalUi.RADIUS_LG, this));
+        menu.setElevation(dp(1));
         menu.setContentDescription("Open menu");
         menu.setOnClickListener(view -> selectRoute(ShellRoutes.MORE, true));
         header.addView(menu, new LinearLayout.LayoutParams(dp(40), dp(40)));
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(com.mukuyujuniorschool.portal.R.drawable.mukuyu_school_brand);
-        logo.setContentDescription("Mukuyu Junior School");
-        LinearLayout.LayoutParams logoParams =
-                new LinearLayout.LayoutParams(dp(40), dp(40));
-        logoParams.leftMargin = dp(10);
-        header.addView(logo, logoParams);
-        LinearLayout titles = new LinearLayout(this);
-        titles.setOrientation(LinearLayout.VERTICAL);
-        titles.setPadding(dp(10), 0, 0, 0);
-        TextView school = new TextView(this);
-        school.setText("Mukuyu JSS");
-        school.setTextColor(BrandTokens.NAVY);
-        school.setTextSize(17);
-        school.setTypeface(Typeface.create("serif", Typeface.BOLD));
-        titles.addView(school);
-        TextView motto = new TextView(this);
-        motto.setText(online ? "Exam portal" : "Exam portal \u00b7 offline");
-        motto.setTextColor(BrandTokens.BRASS);
-        motto.setTextSize(12);
-        titles.addView(motto);
-        header.addView(titles, PortalUi.weighted());
-        TextView network = PortalUi.chip(this, online ? "\u25cf Network" : "\u25cf Offline");
-        network.setTextColor(online ? BrandTokens.GOOD : BrandTokens.WARN);
+        headerTerm = new TextView(this);
+        headerTerm.setText(headerTermLabel());
+        headerTerm.setTextColor(BrandTokens.MUTED);
+        headerTerm.setTextSize(16);
+        headerTerm.setTypeface(PortalUi.sans(this, 400));
+        headerTerm.setSingleLine(true);
+        headerTerm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams termParams = PortalUi.weighted();
+        termParams.leftMargin = dp(12);
+        header.addView(headerTerm, termParams);
+        TextView network = PortalUi.chip(this,
+                online ? "\u25cf Network" : "\u25cf Offline",
+                BrandTokens.CARD, BrandTokens.NAVY);
+        network.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, 999, this));
+        network.setMinHeight(dp(40));
+        network.setPadding(dp(12), dp(8), dp(12), dp(8));
         header.addView(network);
-        return header;
+        Button display = new Button(this);
+        display.setText("Display");
+        display.setAllCaps(false);
+        display.setTextSize(12);
+        display.setTypeface(PortalUi.sans(this, 600));
+        display.setTextColor(BrandTokens.NAVY);
+        display.setMinHeight(dp(40));
+        display.setPadding(dp(12), 0, dp(12), 0);
+        display.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, 999, this));
+        display.setContentDescription("Display settings");
+        display.setOnClickListener(view -> selectRoute("settings", true));
+        LinearLayout.LayoutParams displayParams =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
+        displayParams.leftMargin = dp(8);
+        header.addView(display, displayParams);
+        wrap.addView(header);
+        wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
+        return wrap;
+    }
+
+    private String headerTermLabel() {
+        String term = selection == null ? null : selection.termLabel;
+        String year = selection == null ? null : selection.yearLabel;
+        if (term != null && year != null) return term + " " + year;
+        if (term != null) return term;
+        if (year != null) return year;
+        return "Mukuyu JSS";
     }
 
     private void refreshSyncStatus() {
@@ -1161,7 +1291,7 @@ public final class NativeShellActivity extends Activity {
         });
     }
 
-    private void openPortal(String routeKey) {
+    void openPortal(String routeKey) {
         Intent intent = new Intent(this, MainActivity.class);
         intent.putExtra(EXTRA_PORTAL_ROUTE, routeKey);
         startActivity(intent);
@@ -1207,12 +1337,11 @@ public final class NativeShellActivity extends Activity {
         button.setAlpha(1f);
         button.setPadding(0, 0, 0, 0);
         button.setTextSize(12);
+        button.setTypeface(PortalUi.sans(this, 600));
         button.setMinHeight(dp(48));
         button.setTextColor(selected ? BrandTokens.PAPER : BrandTokens.NAVY);
-        if (selected) button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setBackground(selected
-                ? PortalUi.rounded(BrandTokens.NAVY, 0, 999, this)
-                : PortalUi.rounded(BrandTokens.CARD, 0, 999, this));
+        button.setBackground(PortalUi.rounded(
+                selected ? BrandTokens.NAVY : 0, 0, 999, this));
         button.setContentDescription(label + (selected ? ", selected tab" : " tab"));
         button.setOnClickListener(view -> action.run());
         button.setLayoutParams(new LinearLayout.LayoutParams(0,
@@ -1220,72 +1349,150 @@ public final class NativeShellActivity extends Activity {
         return button;
     }
 
-    /** Portal drawer menu: navy page, serif title, large nav rows. */
+    /**
+     * Portal drawer: 320dp navy panel over a black/50 scrim, logo +
+     * MKJ chip + serif title head, h56 rounded-xl nav rows (active:
+     * teal-to-amber gradient, brass border, 3dp left bar), footer.
+     */
     private View moreContent() {
+        FrameLayout scrim = new FrameLayout(this);
+        scrim.setBackgroundColor(0x80000000);
+        scrim.setOnClickListener(view -> onBackPressed());
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setBackgroundColor(BrandTokens.NAVY);
-        column.setPadding(dp(20), dp(20), dp(20), dp(28));
+        column.setElevation(dp(16));
+        column.setClickable(true);
         LinearLayout head = PortalUi.row(this);
+        head.setPadding(dp(20), dp(20), dp(20), dp(20));
         ImageView logo = new ImageView(this);
-        logo.setImageResource(com.mukuyujuniorschool.portal.R.drawable.mukuyu_school_brand);
+        logo.setImageResource(
+                com.mukuyujuniorschool.portal.R.drawable.mukuyu_school_brand);
         logo.setContentDescription("Mukuyu Junior School");
+        logo.setBackground(PortalUi.rounded(BrandTokens.WHITE, 0, 999, this));
+        logo.setPadding(dp(2), dp(2), dp(2), dp(2));
         head.addView(logo, new LinearLayout.LayoutParams(dp(48), dp(48)));
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(12), 0, 0, 0);
+        LinearLayout titleRow = PortalUi.row(this);
         TextView title = PortalUi.serifHeading(this, "Mukuyu JSS", 20);
         title.setTextColor(BrandTokens.PAPER);
-        titles.addView(title);
+        titleRow.addView(title);
+        TextView mkj = new TextView(this);
+        mkj.setText("MKJ");
+        mkj.setTextColor(0xFFFFF4C4);
+        mkj.setTextSize(11);
+        mkj.setTypeface(PortalUi.serif(this, 700));
+        mkj.setLetterSpacing(0.18f);
+        mkj.setBackground(PortalUi.rounded(0x33FFFFFF, 0x6B8FEAFF, 6, this));
+        mkj.setPadding(dp(6), dp(2), dp(6), dp(2));
+        LinearLayout.LayoutParams mkjParams =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        mkjParams.leftMargin = dp(8);
+        titleRow.addView(mkj, mkjParams);
+        titles.addView(titleRow);
         TextView sub = new TextView(this);
         sub.setText("Exam portal");
         sub.setTextColor(BrandTokens.BRASS_SOFT);
-        sub.setTextSize(14);
+        sub.setTextSize(16);
+        sub.setTypeface(PortalUi.sans(this, 400));
         titles.addView(sub);
         head.addView(titles, PortalUi.weighted());
+        Button close = new Button(this);
+        close.setText("\u2715");
+        close.setTextSize(16);
+        close.setTypeface(PortalUi.sans(this, 400));
+        close.setTextColor(BrandTokens.PAPER);
+        close.setPadding(0, 0, 0, 0);
+        close.setBackground(PortalUi.rounded(0, 0, PortalUi.RADIUS_LG, this));
+        close.setContentDescription("Close menu");
+        close.setOnClickListener(view -> onBackPressed());
+        head.addView(close, new LinearLayout.LayoutParams(dp(40), dp(40)));
         column.addView(head);
-        TextView menuLabel = PortalUi.eyebrow(this, "MENU", BrandTokens.BRASS_SOFT);
-        PortalUi.topMargin(menuLabel, 20);
-        column.addView(menuLabel);
+        column.addView(PortalUi.divider(this,
+                BrandTokens.withAlpha(0xFFFFFFFF, 26)));
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.VERTICAL);
+        nav.setPadding(dp(16), dp(16), dp(16), dp(16));
         for (ShellTabs.Tab tab : ShellTabs.visibleFor(role)) {
-            column.addView(menuRow(tab.title, tab.routeKey.equals(selectedRouteKey),
+            nav.addView(menuRow(tab.title,
+                    tab.routeKey.equals(selectedRouteKey),
                     () -> selectRoute(tab.routeKey, true)));
         }
-        column.addView(menuRow("Sync and conflicts", false,
+        nav.addView(menuRow("Sync and conflicts", false,
                 () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
-        column.addView(menuRow("Offline setup", false,
+        nav.addView(menuRow("Offline setup", false,
                 () -> selectRoute(ShellRoutes.FIRST_SYNC, true)));
         if (online) {
-            column.addView(menuRow("Open school portal", false,
+            nav.addView(menuRow("Open school portal", false,
                     () -> openPortal(selectedRouteKey)));
         }
-        TextView footer = new TextView(this);
-        footer.setText(role == null ? "" : role.replace('_', ' '));
-        footer.setTextColor(BrandTokens.BRASS_SOFT);
-        footer.setTextSize(13);
-        PortalUi.topMargin(footer, 20);
+        column.addView(nav);
+        column.addView(PortalUi.divider(this,
+                BrandTokens.withAlpha(0xFFFFFFFF, 38)));
+        LinearLayout footer = new LinearLayout(this);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setPadding(dp(20), dp(20), dp(20), dp(20));
+        TextView footerRole = new TextView(this);
+        footerRole.setText(role == null ? "" : role.replace('_', ' '));
+        footerRole.setTextColor(BrandTokens.PAPER);
+        footerRole.setTextSize(18);
+        footerRole.setTypeface(PortalUi.sans(this, 600));
+        footer.addView(footerRole);
+        TextView footerSub = new TextView(this);
+        footerSub.setText(online ? "Online" : "Offline on this device");
+        footerSub.setTextColor(BrandTokens.withAlpha(BrandTokens.PAPER, 204));
+        footerSub.setTextSize(16);
+        footerSub.setTypeface(PortalUi.sans(this, 400));
+        footer.addView(footerSub);
         column.addView(footer);
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BrandTokens.NAVY);
         scroll.addView(column);
-        return scroll;
+        int drawerWidth = Math.min(dp(320),
+                getResources().getDisplayMetrics().widthPixels - dp(16));
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT);
+        params.gravity = Gravity.START;
+        scrim.addView(scroll, params);
+        return scrim;
     }
 
-    private View menuRow(String label, boolean selected, final Runnable action) {
-        Button row = new Button(this);
-        row.setText(label);
-        row.setAllCaps(false);
-        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        row.setTextSize(20);
-        row.setTypeface(Typeface.DEFAULT_BOLD);
-        row.setTextColor(BrandTokens.PAPER);
-        row.setMinHeight(dp(56));
-        row.setPadding(dp(16), 0, dp(16), 0);
-        row.setBackground(PortalUi.rounded(
-                selected ? BrandTokens.NAVY_LIGHT : BrandTokens.NAVY,
-                selected ? 0xFFF4C96B : 0, 12, this));
-        row.setContentDescription(label + (selected ? ", selected" : ""));
-        row.setOnClickListener(view -> action.run());
+    private View menuRow(String label, boolean selected,
+            final Runnable action) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        if (selected) {
+            android.graphics.drawable.GradientDrawable gradient =
+                    new android.graphics.drawable.GradientDrawable(
+                            android.graphics.drawable.GradientDrawable
+                                    .Orientation.LEFT_RIGHT,
+                            new int[]{0x402DD4BF, 0x33FBBF24});
+            gradient.setCornerRadius(
+                    PortalUi.dpFloat(this, PortalUi.RADIUS_XL));
+            gradient.setStroke(dp(1), BrandTokens.DRAWER_ACTIVE_BORDER);
+            row.setBackground(gradient);
+            View bar = new View(this);
+            bar.setBackgroundColor(BrandTokens.DRAWER_ACTIVE_BAR);
+            row.addView(bar, new LinearLayout.LayoutParams(dp(3), dp(40)));
+        }
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        button.setTextSize(20);
+        button.setTypeface(PortalUi.sans(this, 700));
+        button.setTextColor(BrandTokens.withAlpha(BrandTokens.PAPER, 230));
+        button.setMinHeight(dp(56));
+        button.setPadding(dp(16), 0, dp(16), 0);
+        button.setBackground(PortalUi.rounded(0, 0, PortalUi.RADIUS_XL, this));
+        button.setContentDescription(label + (selected ? ", selected" : ""));
+        button.setOnClickListener(view -> action.run());
+        row.addView(button, PortalUi.weighted());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -1294,41 +1501,39 @@ public final class NativeShellActivity extends Activity {
         return row;
     }
 
-    private LinearLayout pageColumn() {
+    LinearLayout pageColumn() {
+        // Portal main: px-16 py-24 over the animated backdrop
+        // (transparent here so the beams show through the paper).
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(BrandTokens.PAPER);
-        int pad = dp(20);
-        column.setPadding(pad, dp(18), pad, dp(28));
+        column.setPadding(dp(16), dp(24), dp(16), dp(24));
         return column;
     }
 
-    private ScrollView scroll(View child) {
+    ScrollView scroll(View child) {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BrandTokens.PAPER);
         scroll.addView(child);
         return scroll;
     }
 
-    private TextView heading(String text) {
+    TextView heading(String text) {
         TextView view = PortalUi.serifHeading(this, text, 30);
         view.setGravity(Gravity.START);
         view.setContentDescription(text);
-        PortalUi.topMargin(view, 4);
         return view;
     }
 
-    private TextView eyebrow(String text) {
+    TextView eyebrow(String text) {
         return PortalUi.eyebrow(this, text);
     }
 
-    private TextView bodyText(String text) {
+    TextView bodyText(String text) {
         TextView view = PortalUi.muted(this, text);
         PortalUi.topMargin(view, 8);
         return view;
     }
 
-    private Button actionButton(String label, final Runnable action) {
+    Button actionButton(String label, final Runnable action) {
         Button button = PortalUi.secondaryButton(this, label);
         if (action != null) {
             button.setOnClickListener(view -> action.run());
@@ -1336,7 +1541,7 @@ public final class NativeShellActivity extends Activity {
         return button;
     }
 
-    private Button primaryButton(String label, final Runnable action) {
+    Button primaryButton(String label, final Runnable action) {
         Button button = PortalUi.primaryButton(this, label);
         if (action != null) {
             button.setOnClickListener(view -> action.run());
@@ -1344,7 +1549,7 @@ public final class NativeShellActivity extends Activity {
         return button;
     }
 
-    private void showMessage(String message) {
+    void showMessage(String message) {
         if (message == null || message.isEmpty()) return;
         Toast.makeText(this, message, Toast.LENGTH_LONG).show();
         if (content != null) content.announceForAccessibility(message);
@@ -1387,7 +1592,7 @@ public final class NativeShellActivity extends Activity {
         return out;
     }
 
-    private void persistSelection() {
+    void persistSelection() {
         String prefix = ShellFlags.KEY_SELECTION_PREFIX;
         getSharedPreferences(ShellFlags.PREFS, MODE_PRIVATE).edit()
                 .putString(prefix + "gradeId", selection.gradeId)
@@ -1408,7 +1613,7 @@ public final class NativeShellActivity extends Activity {
                 .apply();
     }
 
-    private int dp(int value) {
+    int dp(int value) {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 }

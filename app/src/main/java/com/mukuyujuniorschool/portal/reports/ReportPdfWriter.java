@@ -5,7 +5,9 @@ import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.pdf.PdfDocument;
+import android.content.Context;
 import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -37,11 +39,49 @@ public final class ReportPdfWriter {
     private static final int RIGHT = PAGE_WIDTH - MARGIN;
     private static final int MAX_EXAMS_PER_BLOCK = 6;
 
+    // Bundled portal fonts for the current write() call; null
+    // (tests / no context) keeps platform defaults. Generation is
+    // single-threaded through ReportsModule's executor.
+    private static Typeface sansRegular;
+    private static Typeface sansBold;
+    private static Typeface serifSemibold;
+
     private ReportPdfWriter() { }
+
+    private static Typeface regular() {
+        return sansRegular != null ? sansRegular : Typeface.DEFAULT;
+    }
+
+    private static Typeface bold() {
+        return sansBold != null ? sansBold
+                : Typeface.create("sans-serif", Typeface.BOLD);
+    }
 
     /** Returns the number of pages written. */
     public static int write(ReportRepository.Bundle bundle, File output,
                             Bitmap logo) throws IOException {
+        return write(bundle, output, logo, null);
+    }
+
+    /** As above, typeset in the bundled Source Sans/Serif fonts. */
+    public static int write(ReportRepository.Bundle bundle, File output,
+                            Bitmap logo, Context context) throws IOException {
+        if (context != null) {
+            sansRegular = PortalUi.sans(context, 400);
+            sansBold = PortalUi.sans(context, 700);
+            serifSemibold = PortalUi.serif(context, 600);
+        }
+        try {
+            return writeInternal(bundle, output, logo);
+        } finally {
+            sansRegular = null;
+            sansBold = null;
+            serifSemibold = null;
+        }
+    }
+
+    private static int writeInternal(ReportRepository.Bundle bundle,
+            File output, Bitmap logo) throws IOException {
         if (bundle == null || bundle.toRender.isEmpty()) {
             throw new IOException("No report data to write.");
         }
@@ -182,11 +222,11 @@ public final class ReportPdfWriter {
             textLeft = MARGIN + 66;
         }
         paint.setColor(BrandTokens.ON_NAVY);
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setTypeface(serifSemibold != null ? serifSemibold : bold());
         paint.setTextSize(21);
         canvas.drawText(fit(bundle.branding.schoolName, paint, 470),
                 textLeft, 36, paint);
-        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTypeface(regular());
         paint.setTextSize(10.5f);
         StringBuilder sub = new StringBuilder();
         appendPart(sub, bundle.branding.motto);
@@ -196,11 +236,11 @@ public final class ReportPdfWriter {
         if (sub.length() > 0) {
             canvas.drawText(fit(sub.toString(), paint, 470), textLeft, 56, paint);
         }
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setTypeface(bold());
         paint.setTextSize(15);
         String title = "REPORT CARD";
         canvas.drawText(title, RIGHT - paint.measureText(title), 34, paint);
-        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTypeface(regular());
         paint.setTextSize(10.5f);
         String period = fit(bundle.periodLabel, paint, 300);
         canvas.drawText(period, RIGHT - paint.measureText(period), 54, paint);
@@ -212,10 +252,10 @@ public final class ReportPdfWriter {
         ReportCalculator.Learner learner = report.learner;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setColor(BrandTokens.INK);
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setTypeface(bold());
         paint.setTextSize(16);
         canvas.drawText(fit(learner.fullName, paint, 360), MARGIN, 108, paint);
-        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTypeface(regular());
         paint.setTextSize(11);
         String admission = learner.admissionNumber == null
                 || learner.admissionNumber.trim().isEmpty()
@@ -227,11 +267,11 @@ public final class ReportPdfWriter {
         appendPart(line, learner.streamName);
         canvas.drawText(fit(line.toString(), paint, 470), MARGIN, 128, paint);
         String position = positionText(bundle, report);
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setTypeface(bold());
         paint.setTextSize(11.5f);
         String fitted = fit(position, paint, 320);
         canvas.drawText(fitted, RIGHT - paint.measureText(fitted), 108, paint);
-        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTypeface(regular());
         paint.setTextSize(10);
         paint.setColor(BrandTokens.MUTED);
         String disclosure = "— = no mark recorded; averages exclude missing marks.";
@@ -281,7 +321,7 @@ public final class ReportPdfWriter {
         top = drawTableHeader(canvas, paint, exams, fromExam, toExam, top,
                 subjectWidth, examWidth, avgWidth, levelWidth);
         int y = top;
-        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTypeface(regular());
         paint.setTextSize(10.5f);
         for (int s = 0; s < learner.subjects.size(); s++) {
             if (y + 22 > PAGE_HEIGHT - 56) {
@@ -289,7 +329,7 @@ public final class ReportPdfWriter {
                 canvas = page.canvas;
                 y = drawTableHeader(canvas, paint, exams, fromExam, toExam,
                         page.y, subjectWidth, examWidth, avgWidth, levelWidth);
-                paint.setTypeface(Typeface.DEFAULT);
+                paint.setTypeface(regular());
                 paint.setTextSize(10.5f);
             }
             ReportCalculator.SubjectResult result = learner.subjects.get(s);
@@ -313,10 +353,10 @@ public final class ReportPdfWriter {
             canvas.drawText(result.average == null ? "—" : format2(result.average),
                     x + 5, y + 15, paint);
             x += avgWidth;
-            paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            paint.setTypeface(bold());
             canvas.drawText(result.level == null ? "—" : result.level,
                     x + 5, y + 15, paint);
-            paint.setTypeface(Typeface.DEFAULT);
+            paint.setTypeface(regular());
             x += levelWidth;
             String remark = result.remark == null ? "" : result.remark;
             if (result.subjectPosition != null) {
@@ -340,7 +380,7 @@ public final class ReportPdfWriter {
         paint.setColor(BrandTokens.NAVY_LIGHT);
         canvas.drawRect(MARGIN, top, RIGHT, top + 24, paint);
         paint.setColor(BrandTokens.ON_NAVY);
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setTypeface(bold());
         paint.setTextSize(10);
         int x = MARGIN;
         canvas.drawText("SUBJECT", x + 6, top + 16, paint);
@@ -364,7 +404,7 @@ public final class ReportPdfWriter {
         paint.setColor(BrandTokens.BRASS_SOFT);
         canvas.drawRect(MARGIN, top, RIGHT, top + 58, paint);
         paint.setColor(BrandTokens.INK);
-        paint.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        paint.setTypeface(bold());
         paint.setTextSize(12);
         StringBuilder summary = new StringBuilder();
         if (report.avgMean == null) {
@@ -383,7 +423,7 @@ public final class ReportPdfWriter {
         }
         canvas.drawText(fit(summary.toString(), paint, RIGHT - MARGIN - 16),
                 MARGIN + 8, top + 22, paint);
-        paint.setTypeface(Typeface.DEFAULT);
+        paint.setTypeface(regular());
         paint.setTextSize(10.5f);
         StringBuilder second = new StringBuilder();
         second.append("Subjects with marks: ").append(report.recordedSubjectCount)

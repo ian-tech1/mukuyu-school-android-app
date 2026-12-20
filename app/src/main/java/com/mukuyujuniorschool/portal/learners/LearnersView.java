@@ -74,19 +74,16 @@ public final class LearnersView extends ScrollView {
 
     public LearnersView(Context context) {
         super(context);
-        setBackgroundColor(BrandTokens.PAPER);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(BrandTokens.PAPER);
-        int pad = dp(20);
-        column.setPadding(pad, dp(18), pad, dp(28));
-
-        column.addView(PortalUi.eyebrow(context, "LEARNERS"));
+        column.setPadding(dp(16), dp(24), dp(16), dp(24));
         TextView heading = PortalUi.serifHeading(context, "Learners", 30);
-        PortalUi.topMargin(heading, 4);
         column.addView(heading);
         TextView sub = PortalUi.muted(context,
-                "Listed by roll number. Records saved on this device.");
+                "Listed by roll number. Paste a spreadsheet, or upload "
+                        + "Excel or CSV, to add a whole class. Student and "
+                        + "parent logins can be created so families can "
+                        + "view results.");
         PortalUi.topMargin(sub, 6);
         column.addView(sub);
         message = PortalUi.muted(context, "");
@@ -128,6 +125,7 @@ public final class LearnersView extends ScrollView {
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
 
         guardianToggle = new CheckBox(context);
+        styleCheckBox(guardianToggle);
         guardianToggle.setText("Add guardian contact");
         guardianToggle.setMinHeight(dp(48));
         formColumn.addView(guardianToggle);
@@ -155,6 +153,7 @@ public final class LearnersView extends ScrollView {
                 InputType.TYPE_CLASS_TEXT);
 
         confirmDuplicateBox = new CheckBox(context);
+        styleCheckBox(confirmDuplicateBox);
         confirmDuplicateBox.setText(
                 "This is a different learner from the one already in this class");
         confirmDuplicateBox.setMinHeight(dp(48));
@@ -210,11 +209,18 @@ public final class LearnersView extends ScrollView {
             return;
         }
         for (final LearnerRepository.Summary summary : results) {
-            LinearLayout row = PortalUi.card(getContext());
+            // Portal roster is a table; native rows keep the table
+            // look (card bg, line divider, px-12 py-8) and tap to open.
+            resultsColumn.addView(PortalUi.divider(getContext(),
+                    BrandTokens.LINE));
+            LinearLayout row = new LinearLayout(getContext());
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackgroundColor(BrandTokens.CARD);
+            row.setPadding(dp(12), dp(8), dp(12), dp(8));
             row.setContentDescription("Open " + summary.fullName);
             LinearLayout top = PortalUi.row(getContext());
-            top.addView(PortalUi.serifHeading(getContext(),
-                    summary.fullName, 19), PortalUi.weighted());
+            top.addView(PortalUi.bodySemibold(getContext(),
+                    summary.fullName), PortalUi.weighted());
             String classLabel = (summary.gradeName == null ? ""
                     : summary.gradeName)
                     + (summary.streamName == null ? ""
@@ -228,7 +234,8 @@ public final class LearnersView extends ScrollView {
                             ? "Admission assigned on sync"
                             : summary.admissionNumber)
                     + (summary.pendingSync ? "  \u00b7  waiting to send" : ""));
-            PortalUi.topMargin(meta, 4);
+            meta.setTextSize(12);
+            PortalUi.topMargin(meta, 2);
             row.addView(meta);
             row.setOnClickListener(new OnClickListener() {
                 @Override public void onClick(View v) {
@@ -375,21 +382,23 @@ public final class LearnersView extends ScrollView {
         return field;
     }
 
+    private void styleCheckBox(CheckBox box) {
+        box.setTextSize(14);
+        box.setTextColor(BrandTokens.INK);
+        box.setTypeface(PortalUi.sans(getContext(), 400));
+        PortalUi.topMargin(box, 8);
+    }
+
     private Spinner spinner(LinearLayout column, String label, String[] values) {
-        TextView text = PortalUi.muted(getContext(), label);
+        TextView text = PortalUi.filterLabel(getContext(), label);
         PortalUi.topMargin(text, 12);
         column.addView(text);
         Spinner spinner = new Spinner(getContext());
-        spinner.setMinimumHeight(dp(50));
-        spinner.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, 12, getContext()));
-        spinner.setPadding(dp(12), 0, dp(12), 0);
+        PortalUi.styleSpinner(spinner);
+        PortalUi.topMargin(spinner, 4);
         spinner.setContentDescription(label);
-        ArrayAdapter<String> adapter = new ArrayAdapter<String>(
-                getContext(), android.R.layout.simple_spinner_item, values);
-        adapter.setDropDownViewResource(
-                android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
+        spinner.setAdapter(PortalUi.spinnerAdapter(getContext(),
+                java.util.Arrays.asList(values)));
         column.addView(spinner);
         return spinner;
     }
@@ -415,11 +424,7 @@ public final class LearnersView extends ScrollView {
             target.addAll(options);
             display.addAll(options);
         }
-        ArrayAdapter<Option> adapter = new ArrayAdapter<Option>(
-                getContext(), android.R.layout.simple_spinner_item, display);
-        adapter.setDropDownViewResource(
-                android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
+        spinner.setAdapter(PortalUi.spinnerAdapter(getContext(), display));
         spinner.setSelection(0);
     }
 

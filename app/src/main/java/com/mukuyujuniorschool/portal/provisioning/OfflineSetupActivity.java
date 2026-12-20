@@ -22,6 +22,7 @@ import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager;
 import com.mukuyujuniorschool.portal.offlineauth.RoleCategory;
 import com.mukuyujuniorschool.portal.offlineauth.SharedPreferencesOfflineAuthStorage;
 import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import com.mukuyujuniorschool.portal.shell.NativeShellActivity;
 import com.mukuyujuniorschool.portal.shell.ShellFlags;
 import com.mukuyujuniorschool.portal.shell.ShellLoginView;
@@ -535,7 +536,8 @@ public final class OfflineSetupActivity extends Activity {
                 + "-digit offline PIN. You will use it to open offline records "
                 + "on this phone.");
         label.setTextColor(BrandTokens.INK);
-        label.setTextSize(15);
+        label.setTextSize(14);
+        label.setTypeface(PortalUi.sans(this, 400));
         column.addView(label);
         final EditText pinField = pinEditText("Offline PIN");
         final EditText confirmField = pinEditText("Repeat offline PIN");
@@ -579,9 +581,7 @@ public final class OfflineSetupActivity extends Activity {
         field.setContentDescription(hint);
         field.setInputType(InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        field.setTextColor(BrandTokens.INK);
-        field.setHintTextColor(BrandTokens.MUTED);
-        field.setMinHeight(dp(48));
+        PortalUi.styleInput(field);
         return field;
     }
 
@@ -736,13 +736,14 @@ public final class OfflineSetupActivity extends Activity {
         column.setPadding(pad, pad, pad, pad);
 
         titleView = new TextView(this);
-        titleView.setTextSize(22);
+        titleView.setTextSize(24);
         titleView.setTextColor(BrandTokens.ON_NAVY);
-        titleView.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        titleView.setTypeface(PortalUi.serif(this, 600));
         column.addView(titleView);
 
         statusView = new TextView(this);
-        statusView.setTextSize(15);
+        statusView.setTextSize(14);
+        statusView.setTypeface(PortalUi.sans(this, 400));
         statusView.setTextColor(BrandTokens.BRASS_SOFT);
         LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,

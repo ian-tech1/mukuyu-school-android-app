@@ -321,7 +321,7 @@ public final class ReportsModule implements ShellTabModule {
                     ReportRepository.Bundle bundle = build.run();
                     File file = ReportFileActions.reportFile(
                             shell.context, fileStem + ".pdf");
-                    int pages = ReportPdfWriter.write(bundle, file, null);
+                    int pages = ReportPdfWriter.write(bundle, file, null, shell.context);
                     Generated out = new Generated();
                     out.file = file;
                     out.pages = pages;

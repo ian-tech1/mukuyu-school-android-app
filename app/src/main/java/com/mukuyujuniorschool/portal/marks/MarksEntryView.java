@@ -30,6 +30,8 @@ public final class MarksEntryView extends ScrollView {
     private final LinearLayout column;
     private final TextView heading;
     private final TextView message;
+    private final TextView progressLabel;
+    private final LinearLayout progressHolder;
     private final LinearLayout rowsColumn;
     private final List<String> learnerIds = new ArrayList<String>();
     private final List<EditText> fields = new ArrayList<EditText>();
@@ -37,17 +39,26 @@ public final class MarksEntryView extends ScrollView {
 
     public MarksEntryView(Context context) {
         super(context);
-        setBackgroundColor(BrandTokens.PAPER);
         column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(BrandTokens.PAPER);
-        int pad = dp(4);
-        column.setPadding(pad, dp(12), pad, dp(20));
+        column.setPadding(0, dp(16), 0, dp(16));
         heading = PortalUi.cardTitle(context, "");
         column.addView(heading);
+        TextView hint = PortalUi.muted(context,
+                "Enter a percentage (e.g. 43) or a score as "
+                        + "obtained/maximum (e.g. 30/70 or 45/80).");
+        PortalUi.topMargin(hint, 8);
+        column.addView(hint);
         message = PortalUi.muted(context, "");
-        PortalUi.topMargin(message, 6);
+        PortalUi.topMargin(message, 8);
         column.addView(message);
+        progressLabel = PortalUi.muted(context, "");
+        progressLabel.setTextSize(12);
+        PortalUi.topMargin(progressLabel, 12);
+        column.addView(progressLabel);
+        progressHolder = new LinearLayout(context);
+        progressHolder.setOrientation(LinearLayout.VERTICAL);
+        column.addView(progressHolder);
         rowsColumn = new LinearLayout(context);
         rowsColumn.setOrientation(LinearLayout.VERTICAL);
         column.addView(rowsColumn);
@@ -68,29 +79,51 @@ public final class MarksEntryView extends ScrollView {
                           List<MarksCalculator.Band> bands) {
         heading.setText(title);
         rowsColumn.removeAllViews();
+        int filled = 0;
+        for (ClassSheetRow row : rows) if (row.score != null) filled++;
+        progressLabel.setText("This sheet \u00b7 " + filled + " of "
+                + rows.size() + " entered ("
+                + (rows.isEmpty() ? 0 : Math.round(100f * filled / rows.size()))
+                + "%)");
+        progressHolder.removeAllViews();
+        progressHolder.addView(PortalUi.progressBar(getContext(),
+                rows.isEmpty() ? 0f : (float) filled / rows.size()));
         learnerIds.clear();
         fields.clear();
         for (ClassSheetRow row : rows) {
-            LinearLayout line = PortalUi.card(getContext());
+            // Portal table row: border-t line, px-12 py-8, on card.
+            LinearLayout line = new LinearLayout(getContext());
             line.setOrientation(LinearLayout.HORIZONTAL);
             line.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            TextView name = PortalUi.body(getContext(), "");
-            String grade = MarksCalculator.gradeFor(row.score, bands);
-            name.setText(row.fullName
-                    + (row.admissionNumber == null ? "" : " (" + row.admissionNumber + ")")
-                    + (grade == null ? "" : "  " + grade)
-                    + ("pending".equals(row.markSyncState) ? "  \u00b7 waiting to send" : ""));
-            name.setLayoutParams(new LinearLayout.LayoutParams(
+            line.setBackgroundColor(BrandTokens.CARD);
+            line.setPadding(dp(12), dp(8), dp(12), dp(8));
+            rowsColumn.addView(PortalUi.divider(getContext(),
+                    BrandTokens.LINE));
+            LinearLayout names = new LinearLayout(getContext());
+            names.setOrientation(LinearLayout.VERTICAL);
+            TextView name = PortalUi.bodySemibold(getContext(), row.fullName);
+            names.addView(name);
+            String meta = (row.admissionNumber == null ? ""
+                    : row.admissionNumber)
+                    + ("pending".equals(row.markSyncState)
+                            ? "  \u00b7 waiting to send" : "");
+            if (!meta.trim().isEmpty()) {
+                TextView metaView = PortalUi.muted(getContext(), meta.trim());
+                metaView.setTextSize(12);
+                names.addView(metaView);
+            }
+            names.setLayoutParams(new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            line.addView(name);
+            line.addView(names);
             EditText field = new EditText(getContext());
             field.setInputType(InputType.TYPE_CLASS_NUMBER
                     | InputType.TYPE_NUMBER_FLAG_DECIMAL);
             PortalUi.styleInput(field);
             field.setMinWidth(dp(96));
+            field.setMinHeight(dp(44));
             field.setGravity(android.view.Gravity.CENTER);
             LinearLayout.LayoutParams fieldParams =
-                    new LinearLayout.LayoutParams(dp(104),
+                    new LinearLayout.LayoutParams(dp(96),
                             LinearLayout.LayoutParams.WRAP_CONTENT);
             fieldParams.topMargin = 0;
             fieldParams.leftMargin = dp(12);
@@ -102,6 +135,20 @@ public final class MarksEntryView extends ScrollView {
                 field.setText(formatScore(row.score));
             }
             line.addView(field);
+            String grade = MarksCalculator.gradeFor(row.score, bands);
+            TextView level = PortalUi.bodySemibold(getContext(),
+                    grade == null ? "\u2014" : grade);
+            level.setTextColor(levelColour(grade));
+            level.setGravity(android.view.Gravity.CENTER);
+            LinearLayout.LayoutParams levelParams =
+                    new LinearLayout.LayoutParams(dp(52),
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            levelParams.leftMargin = dp(8);
+            level.setLayoutParams(levelParams);
+            level.setContentDescription(grade == null
+                    ? "No level yet for " + row.fullName
+                    : "Level " + grade + " for " + row.fullName);
+            line.addView(level);
             rowsColumn.addView(line);
             learnerIds.add(row.learnerId);
             fields.add(field);
@@ -136,6 +183,15 @@ public final class MarksEntryView extends ScrollView {
             }
         }
         message.setText(text.toString());
+    }
+
+    /** Portal levelTone: EE good, ME info, AE warn, else bad. */
+    public static int levelColour(String grade) {
+        if (grade == null) return BrandTokens.MUTED;
+        if (grade.startsWith("EE")) return BrandTokens.GOOD;
+        if (grade.startsWith("ME")) return BrandTokens.INFO;
+        if (grade.startsWith("AE")) return BrandTokens.WARN_IN_CARD;
+        return BrandTokens.BAD;
     }
 
     static String formatScore(Double value) {

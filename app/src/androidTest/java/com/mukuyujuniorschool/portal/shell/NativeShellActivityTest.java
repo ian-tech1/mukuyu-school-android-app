@@ -120,7 +120,7 @@ public final class NativeShellActivityTest {
         instrumentation.waitForIdleSync();
         texts.clear();
         collectTexts(activity.getWindow().getDecorView(), texts);
-        assertTrue(texts.contains("MENU"));
+        assertTrue(texts.contains("Exam portal"));
         assertTrue(texts.contains("Report cards"));
         assertTrue(texts.contains("School Services"));
     }

@@ -1,7 +1,8 @@
 package com.mukuyujuniorschool.portal.provisioning;
 
 import android.content.Context;
-import android.graphics.Typeface;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -18,15 +19,6 @@ import java.util.Map;
  * shell cutover; this view is flag-gated by its host.
  */
 public final class FirstSyncView extends LinearLayout {
-    // Web brand tokens (design section 6); duplicated as constants so
-    // A7 stacks on A5 only. A6 shell owns the shared token definitions.
-    private static final int PAPER = 0xFFF4F0E6;
-    private static final int INK = 0xFF1C1915;
-    private static final int MUTED = 0xFF6B6258;
-    private static final int GOOD = 0xFF1E7A46;
-    private static final int BAD = 0xFFB3261E;
-    private static final int NAVY = 0xFF0E2A4A;
-    private static final int CARD = 0xFFFFFCF7;
 
     public interface Listener {
         void onRetryOrResume();
@@ -43,20 +35,21 @@ public final class FirstSyncView extends LinearLayout {
     public FirstSyncView(Context context, final Listener listener) {
         super(context);
         setOrientation(VERTICAL);
-        setBackgroundColor(PAPER);
+        setBackgroundColor(BrandTokens.PAPER);
         int padding = dp(24);
         setPadding(padding, padding, padding, padding);
 
         banner = new TextView(context);
-        banner.setTextSize(20);
-        banner.setTypeface(Typeface.DEFAULT_BOLD);
-        banner.setTextColor(INK);
+        banner.setTextSize(24);
+        banner.setTypeface(PortalUi.serif(context, 600));
+        banner.setTextColor(BrandTokens.NAVY_HEADING);
         banner.setGravity(Gravity.CENTER);
         addView(banner);
 
         detail = new TextView(context);
         detail.setTextSize(14);
-        detail.setTextColor(MUTED);
+        detail.setTypeface(PortalUi.sans(context, 400));
+        detail.setTextColor(BrandTokens.MUTED_IN_CARD);
         detail.setGravity(Gravity.CENTER);
         addView(detail);
 
@@ -70,30 +63,23 @@ public final class FirstSyncView extends LinearLayout {
         addView(progress);
 
         modules = new TextView(context);
-        modules.setTextSize(13);
-        modules.setTextColor(INK);
+        modules.setTextSize(14);
+        modules.setTypeface(PortalUi.sans(context, 400));
+        modules.setTextColor(BrandTokens.INK);
         LinearLayout.LayoutParams moduleParams = new LinearLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         moduleParams.topMargin = dp(16);
         modules.setLayoutParams(moduleParams);
         addView(modules);
 
-        actionButton = new Button(context);
-        actionButton.setMinHeight(dp(48));
-        actionButton.setBackgroundColor(NAVY);
-        actionButton.setTextColor(CARD);
-        actionButton.setAllCaps(false);
+        actionButton = PortalUi.primaryButton(context, "Continue");
         actionButton.setOnClickListener(view -> {
             if (listener != null) listener.onRetryOrResume();
         });
         addView(actionButton);
 
-        testButton = new Button(context);
-        testButton.setText("Test offline readiness");
-        testButton.setMinHeight(dp(48));
-        testButton.setBackgroundColor(CARD);
-        testButton.setTextColor(INK);
-        testButton.setAllCaps(false);
+        testButton = PortalUi.secondaryButton(context,
+                "Test offline readiness");
         testButton.setContentDescription(
                 "Re-check offline readiness without an internet connection");
         testButton.setOnClickListener(view -> {
@@ -151,7 +137,7 @@ public final class FirstSyncView extends LinearLayout {
 
     public void showReport(ReadinessVerifier.ReadyReport report) {
         banner.setText(report.banner());
-        banner.setTextColor(report.isReady() ? GOOD : BAD);
+        banner.setTextColor(report.isReady() ? BrandTokens.GOOD : BrandTokens.BAD);
         StringBuilder text = new StringBuilder();
         if (report.role != null) text.append("Role: ").append(report.role).append('\n');
         text.append(report.lastSuccessfulSyncAt == null

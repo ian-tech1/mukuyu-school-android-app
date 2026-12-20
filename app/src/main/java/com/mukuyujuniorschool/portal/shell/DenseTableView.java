@@ -1,7 +1,6 @@
 package com.mukuyujuniorschool.portal.shell;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.HorizontalScrollView;
@@ -40,12 +39,15 @@ public final class DenseTableView extends LinearLayout {
     public DenseTableView(Context context) {
         super(context);
         setOrientation(VERTICAL);
-        setBackgroundColor(BrandTokens.CARD);
+        // Portal table wrapper: rounded-md, border-line, bg-card.
+        setBackground(PortalUi.rounded(BrandTokens.CARD, BrandTokens.LINE,
+                PortalUi.RADIUS_MD, context));
+        setClipToOutline(true);
 
         HorizontalScrollView headerScroll = new HorizontalScrollView(context);
         headerScroll.setHorizontalScrollBarEnabled(false);
         headerTable = new TableLayout(context);
-        headerTable.setBackgroundColor(BrandTokens.NAVY);
+        headerTable.setBackgroundColor(BrandTokens.PAPER);
         headerScroll.addView(headerTable);
         addView(headerScroll, new LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
@@ -107,8 +109,7 @@ public final class DenseTableView extends LinearLayout {
         int index = 0;
         for (String[] row : rows) {
             TableRow tableRow = new TableRow(getContext());
-            tableRow.setBackgroundColor(
-                    index % 2 == 0 ? BrandTokens.CARD : BrandTokens.PAPER);
+            tableRow.setBackgroundColor(BrandTokens.CARD);
             StringBuilder description = new StringBuilder();
             description.append("Row ").append(index + 1).append(" of ")
                     .append(rows.size()).append(". ");
@@ -134,10 +135,13 @@ public final class DenseTableView extends LinearLayout {
 
     private TextView cell(String text, boolean header) {
         TextView view = new TextView(getContext());
-        view.setText(text == null ? "" : text);
-        view.setTextSize((compact ? 12f : 14f) * zoom);
-        view.setTextColor(header ? BrandTokens.ON_NAVY : BrandTokens.INK);
-        if (header) view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setText(header && text != null
+                ? text.toUpperCase(java.util.Locale.US)
+                : text == null ? "" : text);
+        view.setTextSize((header ? 12f : compact ? 12f : 14f) * zoom);
+        view.setTextColor(header ? BrandTokens.MUTED : BrandTokens.INK);
+        view.setTypeface(PortalUi.sans(getContext(), header ? 600 : 400));
+        if (header) view.setLetterSpacing(0.05f);
         view.setGravity(Gravity.CENTER_VERTICAL);
         int horizontal = dp(compact ? 8 : 12);
         int vertical = dp(compact ? 4 : 8);

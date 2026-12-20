@@ -1,46 +1,231 @@
 package com.mukuyujuniorschool.portal.shell;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.TextView;
+import android.util.Base64;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Portal-parity component kit: mirrors the online portal visual
- * system (cream paper background, white rounded cards, navy serif
- * headings, brass eyebrow labels, pill chips and navy pill buttons)
- * so native offline screens appear the same as the online system.
- * Programmatic only, API 23 safe, no new dependencies.
+ * system (spec sections 1-2) so native offline screens appear the
+ * same as the online system: Source Sans 3 body / Source Serif 4
+ * headings, paper background, card radius 14.4dp (the portal's
+ * rounded-md override), 1dp line borders, h44 controls, pill
+ * chips, navy primary buttons. Programmatic only, API 23 safe,
+ * no new dependencies.
+ *
+ * <p>Fonts are bundled subset TTFs under assets/fonts (SIL OFL
+ * 1.1, licence files alongside; see docs/fonts.md). Loading falls
+ * back to the platform sans/serif if an asset is ever missing, so
+ * text never disappears.
  */
 public final class PortalUi {
+    /** Portal rounded-md: the standard card/button/input radius. */
+    public static final float RADIUS_MD = 14.4f;
+    public static final float RADIUS_LG = 8f;
+    public static final float RADIUS_XL = 12f;
+    public static final float RADIUS_2XL = 16f;
+    public static final float RADIUS_3XL = 24f;
+    /** Portal control height (inputClass/btnClass). */
+    public static final int CONTROL_HEIGHT_DP = 44;
+
+    private static final Map<String, Typeface> FONT_CACHE =
+            new HashMap<String, Typeface>();
+    private static int tintStagger;
+
     private PortalUi() { }
+
+    // ------------------------------------------------------------------
+    // Fonts
+    // ------------------------------------------------------------------
+
+    /**
+     * Source Sans 3 at weight 400/500/600/700 (the weights the
+     * portal loads); other weights snap to the nearest bundled one.
+     */
+    public static Typeface sans(Context context, int weight) {
+        String asset = weight <= 400 ? "fonts/source_sans_3_regular.ttf"
+                : weight <= 500 ? "fonts/source_sans_3_medium.ttf"
+                : weight <= 600 ? "fonts/source_sans_3_semibold.ttf"
+                : "fonts/source_sans_3_bold.ttf";
+        return load(context, asset,
+                weight >= 600 ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+    }
+
+    /**
+     * Source Serif 4 for headings. The portal loads weight 560/700;
+     * static instances are bundled at 600/700 (560 is not published
+     * as a static instance), so headings use 600.
+     */
+    public static Typeface serif(Context context, int weight) {
+        String asset = weight >= 700 ? "fonts/source_serif_4_bold.ttf"
+                : "fonts/source_serif_4_semibold.ttf";
+        return load(context, asset, Typeface.create("serif", Typeface.BOLD));
+    }
+
+    private static Typeface load(Context context, String asset,
+            Typeface fallback) {
+        synchronized (FONT_CACHE) {
+            Typeface cached = FONT_CACHE.get(asset);
+            if (cached != null) return cached;
+            Typeface loaded;
+            try {
+                loaded = loadBundledFont(context.getApplicationContext(), asset);
+            } catch (Exception failure) {
+                loaded = fallback;
+            }
+            if (loaded == null) loaded = fallback;
+            FONT_CACHE.put(asset, loaded);
+            return loaded;
+        }
+    }
+
+    /**
+     * Fonts ship base64-encoded in assets (the repository push
+     * path is text-only); decode once into the cache dir and load
+     * from file. Falls back to a plain asset if present.
+     */
+    private static Typeface loadBundledFont(Context context, String asset)
+            throws Exception {
+        String name = asset.substring(asset.lastIndexOf('/') + 1);
+        File dir = new File(context.getCacheDir(), "fonts");
+        if (!dir.exists()) dir.mkdirs();
+        File file = new File(dir, name);
+        if (!file.exists() || file.length() == 0) {
+            InputStream in = context.getAssets().open(asset + ".b64");
+            try {
+                ByteArrayOutputStream encoded = new ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) != -1) {
+                    encoded.write(buffer, 0, read);
+                }
+                byte[] decoded = Base64.decode(encoded.toByteArray(),
+                        Base64.DEFAULT);
+                File tmp = new File(dir, name + ".tmp");
+                FileOutputStream out = new FileOutputStream(tmp);
+                try {
+                    out.write(decoded);
+                } finally {
+                    out.close();
+                }
+                if (!tmp.renameTo(file)) {
+                    tmp.delete();
+                    throw new IllegalStateException("font cache rename failed");
+                }
+            } finally {
+                in.close();
+            }
+        }
+        return Typeface.createFromFile(file);
+    }
+
+    public static void applySans(TextView view, int weight) {
+        view.setTypeface(sans(view.getContext(), weight));
+    }
+
+    // ------------------------------------------------------------------
+    // Motion gate
+    // ------------------------------------------------------------------
+
+    /**
+     * Portal default is animated; the user toggle in Settings, the
+     * system animator scale (accessibility) and power-save mode all
+     * turn motion off.
+     */
+    public static boolean motionEnabled(Context context) {
+        if (!ShellFlags.fromContext(context).animatedBackground()) {
+            return false;
+        }
+        try {
+            float scale = Settings.Global.getFloat(
+                    context.getContentResolver(),
+                    Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+            if (scale == 0f) return false;
+            PowerManager power = (PowerManager) context
+                    .getSystemService(Context.POWER_SERVICE);
+            if (power != null && power.isPowerSaveMode()) return false;
+        } catch (RuntimeException ignored) {
+            // Motion stays on; a failed check must not break layout.
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------
+    // Shapes and cards
+    // ------------------------------------------------------------------
 
     public static int dp(Context context, int value) {
         return Math.round(value * context.getResources()
                 .getDisplayMetrics().density);
     }
 
-    public static GradientDrawable rounded(int fill, int stroke, float radiusDp,
-            Context context) {
+    public static float dpFloat(Context context, float value) {
+        return value * context.getResources().getDisplayMetrics().density;
+    }
+
+    public static GradientDrawable rounded(int fill, int stroke,
+            float radiusDp, Context context) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setShape(GradientDrawable.RECTANGLE);
         drawable.setColor(fill);
-        drawable.setCornerRadius(dp(context, Math.round(radiusDp)));
+        drawable.setCornerRadius(dpFloat(context, radiusDp));
         if (stroke != 0) drawable.setStroke(dp(context, 1), stroke);
         return drawable;
     }
 
-    /** White portal card: rounded, hairline border, soft elevation. */
+    /**
+     * Plain portal card (rounded-md, border-line, bg-card, p-16).
+     * Most portal cards have NO shadow; use {@link #shadowCard}
+     * only where the portal uses shadow-card.
+     */
     public static LinearLayout card(Context context) {
+        return card(context, RADIUS_MD, false);
+    }
+
+    /**
+     * Portal shadow-card (rounded-2xl comms/workspace/services
+     * cards): soft elevation plus the 5.4s background tint cycle
+     * (#fffefa -> #f1f9ff -> #fff7e9, staggered), when motion is
+     * enabled. The animator stops when the card detaches.
+     */
+    public static LinearLayout shadowCard(Context context) {
+        return card(context, RADIUS_2XL, true);
+    }
+
+    public static LinearLayout card(Context context, float radiusDp,
+            boolean shadow) {
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE, 16, context));
-        card.setElevation(dp(context, 2));
+        final GradientDrawable background = rounded(
+                shadow ? PortalBackground.CARD_TINTS[0] : BrandTokens.CARD,
+                BrandTokens.LINE, radiusDp, context);
+        card.setBackground(background);
+        if (shadow) {
+            // shadow-card: 0 1px 0 rgba(ink,.04),
+            // 0 12px 30px rgba(navy,.06) - approximated by elevation.
+            card.setElevation(dp(context, 3));
+            startTintCycle(card, background);
+        }
         int pad = dp(context, 16);
         card.setPadding(pad, pad, pad, pad);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -51,7 +236,47 @@ public final class PortalUi {
         return card;
     }
 
-    /** Brass letter-spaced eyebrow, e.g. "SCHOOL OVERVIEW". */
+    private static void startTintCycle(final View card,
+            final GradientDrawable background) {
+        if (!motionEnabled(card.getContext())) return;
+        // Portal staggers cards by -1.8s / -3.6s (thirds of 5.4s).
+        final float offset = (tintStagger++ % 3) / 3f;
+        final ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(PortalBackground.TINT_CYCLE_MS);
+        animator.setRepeatCount(ValueAnimator.INFINITE);
+        animator.setInterpolator(null);
+        animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator animation) {
+                float phase = (Float) animation.getAnimatedValue() + offset;
+                background.setColor(PortalBackground.cardTintAt(phase));
+            }
+        });
+        card.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override public void onViewAttachedToWindow(View view) {
+                        if (!animator.isStarted()) animator.start();
+                    }
+                    @Override public void onViewDetachedFromWindow(View view) {
+                        animator.cancel();
+                    }
+                });
+        if (card.isAttachedToWindow()) animator.start();
+    }
+
+    /** 1dp line divider (header/drawer/table borders). */
+    public static View divider(Context context, int colour) {
+        View view = new View(context);
+        view.setBackgroundColor(colour);
+        view.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(context, 1)));
+        return view;
+    }
+
+    // ------------------------------------------------------------------
+    // Text
+    // ------------------------------------------------------------------
+
+    /** Eyebrow: 12sp bold, uppercase, tracking 0.18em. */
     public static TextView eyebrow(Context context, String text) {
         return eyebrow(context, text, BrandTokens.BRASS);
     }
@@ -61,69 +286,116 @@ public final class PortalUi {
         view.setText(text);
         view.setTextColor(color);
         view.setTextSize(12);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
+        view.setTypeface(sans(context, 700));
         view.setLetterSpacing(0.18f);
         return view;
     }
 
-    /** Navy serif display heading, as the portal greeting/titles. */
-    public static TextView serifHeading(Context context, String text, float sizeSp) {
+    /** Serif display heading (portal h1 30 / section h2 24). */
+    public static TextView serifHeading(Context context, String text,
+            float sizeSp) {
         TextView view = new TextView(context);
         view.setText(text);
-        view.setTextColor(BrandTokens.NAVY);
+        view.setTextColor(BrandTokens.NAVY_HEADING);
         view.setTextSize(sizeSp);
-        view.setTypeface(Typeface.create("serif", Typeface.NORMAL));
+        view.setTypeface(serif(context, 600));
         view.setLineSpacing(0, 1.08f);
         return view;
     }
 
+    /** Card h2: serif 20 (portal text-xl). */
     public static TextView cardTitle(Context context, String text) {
-        return serifHeading(context, text, 22);
+        return serifHeading(context, text, 20);
     }
 
+    /** Dominant portal body: Source Sans 14, ink. */
     public static TextView body(Context context, String text) {
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(BrandTokens.INK);
-        view.setTextSize(15);
+        view.setTextSize(14);
+        view.setTypeface(sans(context, 400));
         view.setLineSpacing(0, 1.25f);
         return view;
     }
 
-    public static TextView muted(Context context, String text) {
+    /** Semibold body (portal font-semibold, dominant emphasis). */
+    public static TextView bodySemibold(Context context, String text) {
         TextView view = body(context, text);
-        view.setTextColor(BrandTokens.MUTED);
-        view.setTextSize(14);
+        view.setTypeface(sans(context, 600));
         return view;
     }
 
-    /** Pill chip, e.g. "0 unread" on the portal cards. */
-    public static TextView chip(Context context, String text) {
+    /** Secondary text: 14, muted forced in-card value. */
+    public static TextView muted(Context context, String text) {
+        TextView view = body(context, text);
+        view.setTextColor(BrandTokens.MUTED_IN_CARD);
+        return view;
+    }
+
+    /** Filter label: 12 semibold navy (portal filter controls). */
+    public static TextView filterLabel(Context context, String text) {
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(BrandTokens.NAVY);
-        view.setTextSize(13);
-        view.setTypeface(Typeface.DEFAULT_BOLD);
-        view.setGravity(Gravity.CENTER);
-        view.setBackground(rounded(0xFFE8E4D8, 0, 999, context));
-        int padH = dp(context, 14);
-        view.setPadding(padH, dp(context, 7), padH, dp(context, 7));
+        view.setTextSize(12);
+        view.setTypeface(sans(context, 600));
         return view;
     }
 
-    /** Navy pill primary button, portal style. */
+    // ------------------------------------------------------------------
+    // Chips, buttons, inputs
+    // ------------------------------------------------------------------
+
+    /** Unread/status pill: rounded-full, px-12 py-4, 12 bold. */
+    public static TextView chip(Context context, String text) {
+        return chip(context, text, BrandTokens.withAlpha(BrandTokens.BRASS, 26),
+                BrandTokens.NAVY);
+    }
+
+    public static TextView chipInfo(Context context, String text) {
+        return chip(context, text, BrandTokens.withAlpha(BrandTokens.INFO, 26),
+                BrandTokens.INFO);
+    }
+
+    public static TextView chip(Context context, String text, int fill,
+            int textColour) {
+        TextView view = new TextView(context);
+        view.setText(text);
+        view.setTextColor(textColour);
+        view.setTextSize(12);
+        view.setTypeface(sans(context, 700));
+        view.setGravity(Gravity.CENTER);
+        view.setBackground(rounded(fill, 0, 999, context));
+        view.setPadding(dp(context, 12), dp(context, 4),
+                dp(context, 12), dp(context, 4));
+        view.setMinHeight(dp(context, 28));
+        return view;
+    }
+
+    /** Portal btnClass: h44, radius-md, navy, paper semibold 14. */
     public static Button primaryButton(Context context, String label) {
         Button button = baseButton(context, label);
-        button.setTextColor(BrandTokens.ON_NAVY);
-        button.setBackground(rounded(BrandTokens.NAVY, 0, 14, context));
+        button.setTextColor(BrandTokens.PAPER);
+        button.setBackground(rounded(BrandTokens.NAVY, 0, RADIUS_MD, context));
         return button;
     }
 
-    /** White pill secondary button with navy text and hairline border. */
+    /** Portal btnGhost: card bg, line border, ink text. */
     public static Button secondaryButton(Context context, String label) {
         Button button = baseButton(context, label);
-        button.setTextColor(BrandTokens.NAVY);
-        button.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE, 14, context));
+        button.setTextColor(BrandTokens.INK);
+        button.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE,
+                RADIUS_MD, context));
+        return button;
+    }
+
+    /** Download button: h44, white text on emerald/blue/rose-700. */
+    public static Button downloadButton(Context context, String label,
+            int fill) {
+        Button button = baseButton(context, label);
+        button.setTextColor(BrandTokens.WHITE);
+        button.setBackground(rounded(fill, 0, RADIUS_MD, context));
         return button;
     }
 
@@ -131,9 +403,10 @@ public final class PortalUi {
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
-        button.setTextSize(15);
-        button.setTypeface(Typeface.DEFAULT_BOLD);
-        button.setMinHeight(dp(context, 48));
+        button.setTextSize(14);
+        button.setTypeface(sans(context, 600));
+        button.setMinHeight(dp(context, CONTROL_HEIGHT_DP));
+        button.setPadding(dp(context, 16), 0, dp(context, 16), 0);
         button.setContentDescription(label);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -143,16 +416,18 @@ public final class PortalUi {
         return button;
     }
 
-    /** Portal text input: white, rounded, hairline border. */
+    /** Portal inputClass: h44, radius-md, line border, card, px-12. */
     public static void styleInput(EditText field) {
         Context context = field.getContext();
-        field.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE, 14, context));
+        field.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE,
+                RADIUS_MD, context));
         field.setTextColor(BrandTokens.INK);
-        field.setHintTextColor(BrandTokens.MUTED);
-        field.setTextSize(15);
-        int pad = dp(context, 14);
-        field.setPadding(pad, dp(context, 12), pad, dp(context, 12));
-        field.setMinHeight(dp(context, 48));
+        field.setHintTextColor(BrandTokens.PLACEHOLDER);
+        field.setTextSize(14);
+        field.setTypeface(sans(context, 400));
+        field.setPadding(dp(context, 12), dp(context, 8),
+                dp(context, 12), dp(context, 8));
+        field.setMinHeight(dp(context, CONTROL_HEIGHT_DP));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -160,7 +435,76 @@ public final class PortalUi {
         field.setLayoutParams(params);
     }
 
-    /** Horizontal row with weighted first child (title + chip layouts). */
+    /** Portal select: same box as inputClass. */
+    public static void styleSpinner(Spinner spinner) {
+        Context context = spinner.getContext();
+        spinner.setMinimumHeight(dp(context, CONTROL_HEIGHT_DP));
+        spinner.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE,
+                RADIUS_MD, context));
+        spinner.setPadding(dp(context, 12), 0, dp(context, 12), 0);
+    }
+
+    /**
+     * Spinner adapter in Source Sans (platform item layouts would
+     * otherwise render Roboto and break the portal look).
+     */
+    public static <T> ArrayAdapter<T> spinnerAdapter(final Context context,
+            List<T> items) {
+        return new ArrayAdapter<T>(context,
+                android.R.layout.simple_spinner_item, items) {
+            @Override public View getView(int position, View convertView,
+                    ViewGroup parent) {
+                TextView view = (TextView) super.getView(
+                        position, convertView, parent);
+                styleSpinnerText(view, false);
+                return view;
+            }
+            @Override public View getDropDownView(int position,
+                    View convertView, ViewGroup parent) {
+                TextView view = (TextView) super.getDropDownView(
+                        position, convertView, parent);
+                styleSpinnerText(view, true);
+                return view;
+            }
+            private void styleSpinnerText(TextView view, boolean dropdown) {
+                view.setTypeface(sans(context, 400));
+                view.setTextSize(14);
+                view.setTextColor(BrandTokens.INK);
+                view.setMinHeight(dp(context, dropdown ? 48 : 44));
+                view.setGravity(Gravity.CENTER_VERTICAL);
+                view.setPadding(dp(context, dropdown ? 16 : 0), 0,
+                        dp(context, 8), 0);
+                if (dropdown) view.setBackgroundColor(BrandTokens.CARD);
+            }
+        };
+    }
+
+    /** Progress bar: h8 rounded-full, line track, info fill. */
+    public static LinearLayout progressBar(Context context, float fraction) {
+        LinearLayout track = new LinearLayout(context);
+        track.setOrientation(LinearLayout.HORIZONTAL);
+        track.setBackground(rounded(BrandTokens.LINE, 0, 999, context));
+        View fill = new View(context);
+        fill.setBackground(rounded(BrandTokens.INFO, 0, 999, context));
+        float clamped = Math.max(0f, Math.min(1f, fraction));
+        track.addView(fill, new LinearLayout.LayoutParams(0,
+                dp(context, 8), clamped));
+        track.addView(new View(context), new LinearLayout.LayoutParams(0,
+                dp(context, 8), 1f - clamped));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(context, 6);
+        track.setLayoutParams(params);
+        track.setContentDescription(Math.round(clamped * 100) + " percent");
+        return track;
+    }
+
+    // ------------------------------------------------------------------
+    // Layout helpers
+    // ------------------------------------------------------------------
+
+    /** Horizontal row with weighted first child (title + chip). */
     public static LinearLayout row(Context context) {
         LinearLayout row = new LinearLayout(context);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -174,7 +518,7 @@ public final class PortalUi {
     }
 
     public static void topMargin(View view, int marginDp) {
-        android.view.ViewGroup.LayoutParams existing = view.getLayoutParams();
+        ViewGroup.LayoutParams existing = view.getLayoutParams();
         LinearLayout.LayoutParams params;
         if (existing instanceof LinearLayout.LayoutParams) {
             params = (LinearLayout.LayoutParams) existing;

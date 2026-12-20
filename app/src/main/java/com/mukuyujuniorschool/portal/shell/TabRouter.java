@@ -43,7 +43,9 @@ public final class TabRouter {
     private static final java.util.Set<String> NATIVE_BY_DEFAULT =
             new java.util.HashSet<String>(java.util.Arrays.asList(
                     "home", "learners", "marks", "reports", "services",
-                    "settings"));
+                    "settings", "timetable", "analysis", "results",
+                    "marklists", "students-progress", "staff",
+                    "notifications", "newsletters"));
 
     /** Default before any server flags arrive. */
     public static TabRouter defaults() {

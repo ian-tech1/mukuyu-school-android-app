@@ -35,6 +35,9 @@ public interface AccountDao {
     @Query("SELECT * FROM notifications WHERE account_id = :accountId AND is_tombstone = 0 "
         + "ORDER BY published_at DESC LIMIT :limit OFFSET :offset")
     List<NotificationEntity> notificationsPage(String accountId, int limit, int offset);
+    @Query("SELECT * FROM assignments WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "ORDER BY kind, grade_id, subject_id LIMIT :limit OFFSET :offset")
+    List<AssignmentEntity> assignmentsPage(String accountId, int limit, int offset);
     @Query("SELECT * FROM documents WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND learner_id = :learnerId ORDER BY generated_at DESC LIMIT :limit OFFSET :offset")
     List<DocumentEntity> documentsForLearner(String accountId, String learnerId, int limit, int offset);

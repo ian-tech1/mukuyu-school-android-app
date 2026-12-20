@@ -27,6 +27,13 @@ public interface LearnerDao {
     @Query("SELECT * FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND grade_id = :gradeId AND stream_id = :streamId ORDER BY full_name LIMIT :limit OFFSET :offset")
     List<LearnerEntity> classRosterPage(String accountId, String gradeId, String streamId, int limit, int offset);
+    @Query("SELECT * FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "ORDER BY grade_id, stream_id, full_name LIMIT :limit OFFSET :offset")
+    List<LearnerEntity> learnersPage(String accountId, int limit, int offset);
+    @Query("SELECT * FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "AND grade_id = :gradeId ORDER BY stream_id, full_name LIMIT :limit OFFSET :offset")
+    List<LearnerEntity> learnersForGrade(String accountId, String gradeId,
+                                         int limit, int offset);
     @Query("SELECT COUNT(*) FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND grade_id = :gradeId AND stream_id = :streamId")
     int classRosterCount(String accountId, String gradeId, String streamId);

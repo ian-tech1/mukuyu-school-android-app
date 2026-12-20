@@ -78,7 +78,7 @@ public final class OfflineSupport {
     /** Return the live URL, or null when MainActivity must open the native offline surface. */
     public static String decidePortalUrl(Context context, OfflineCacheStore store, String liveUrl) {
         if (shouldUseOfflineMode(context, store) && hasUsableOfflineData(store)) return null;
-        if (isOnline(context)) return liveUrl != null ? liveUrl : "https://mukuyujs.vercel.app";
+        if (isOnline(context)) return liveUrl != null ? liveUrl : PortalOriginPolicy.PRIMARY_PORTAL_URL;
         return null;
     }
 

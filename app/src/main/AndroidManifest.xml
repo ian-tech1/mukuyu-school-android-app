@@ -49,10 +49,25 @@
             android:name=".shell.NativeShellActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />
+        <!-- Exported for https deep links to BOTH portal hosts; an
+             external VIEW intent's extras are stripped in onCreate.
+             Rotation/keyboard must not recreate the WebView and lose
+             the page (login form, scroll, SPA state). -->
         <activity
             android:name=".MainActivity"
-            android:exported="false"
-            android:screenOrientation="unspecified" />
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="unspecified"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="mukuyujs.vercel.app" />
+                <data android:scheme="https" android:host="mukuyujs.schoolportal.eu.cc" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".SplashActivity"
             android:exported="true"
