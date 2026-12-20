@@ -35,9 +35,8 @@ public final class PortalFontsInstrumentedTest {
             InputStream in = context().getAssets().open(asset);
             assertTrue(asset, in.available() > 10000);
             in.close();
-            Typeface typeface = Typeface.createFromAsset(
-                    context().getAssets(), asset);
-            assertNotNull(asset, typeface);
+            // Fonts ship base64-encoded; PortalUi decodes them.
+            // (Typeface.createFromAsset on the .b64 would fail.)
         }
         assertNotNull(PortalUi.sans(context(), 400));
         assertNotNull(PortalUi.sans(context(), 600));
