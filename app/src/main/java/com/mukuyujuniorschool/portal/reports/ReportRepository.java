@@ -53,6 +53,13 @@ public final class ReportRepository {
         public String address;
         public String phone;
         public String email;
+        // Online letterhead fields. The sync registry carries poBox,
+        // vision and mission, but RowApplier currently stores only
+        // poBox (as address); vision/mission stay empty until the
+        // structured schema grows those columns.
+        public String poBox;
+        public String vision;
+        public String mission;
     }
 
     public static final class Bundle {
@@ -62,6 +69,14 @@ public final class ReportRepository {
                 new ArrayList<ReportCalculator.LearnerReport>();
         public Branding branding = new Branding();
         public String periodLabel = "";
+        /** Card title (term_dates reportTitle online; not stored in
+         *  the replica yet, so the grade/profile title is used). */
+        public String reportTitle = "";
+        public String gradeLevel = "";
+        public String closingDate = "";
+        public String openingDate = "";
+        public List<ReportCalculator.Band> bands =
+                new ArrayList<ReportCalculator.Band>();
         public String generatedAtLabel;
         /** True when any rendered learner/mark is still waiting to sync. */
         public boolean hasPendingChanges;
@@ -208,8 +223,16 @@ public final class ReportRepository {
         if (bands.isEmpty()) bands = ReportCalculator.seededBands();
 
         Map<String, String> gradeNames = new HashMap<String, String>();
+        String gradeLevel = "";
+        String gradeReportTitle = "";
         for (GradeEntity grade : db.structureDao().grades(accountId)) {
             gradeNames.put(grade.id, grade.name);
+            if (gradeId.equals(grade.id)) {
+                gradeLevel = grade.level == null
+                        ? grade.name : String.valueOf(grade.level);
+                gradeReportTitle = grade.reportTitle == null
+                        ? "" : grade.reportTitle;
+            }
         }
         if (!gradeNames.containsKey(gradeId)) {
             throw new ReportUnavailableException(
@@ -307,7 +330,20 @@ public final class ReportRepository {
         Bundle bundle = new Bundle();
         bundle.report = ReportCalculator.build(subjects, exams, bands, cohort, marks,
                 remarks, notes, opts.streamCohortComplete, opts.gradeCohortComplete);
-        bundle.periodLabel = yearName + " · " + termName + " · " + examNames;
+        bundle.bands = bands;
+        bundle.gradeLevel = gradeLevel;
+        bundle.reportTitle = gradeReportTitle;
+        for (com.mukuyujuniorschool.portal.structured.TermDateEntity dates
+                : db.structureDao().termDates(accountId, period.yearId)) {
+            if (period.termId.equals(dates.termId)) {
+                bundle.closingDate = dates.endsOn == null ? "" : dates.endsOn;
+                bundle.openingDate = dates.startsOn == null
+                        ? "" : dates.startsOn;
+            }
+        }
+        // Online period label is "{year} · {term}"; exam names are in
+        // the table headers, not the label.
+        bundle.periodLabel = yearName + " · " + termName;
         bundle.generatedAtLabel = opts.generatedAtLabel;
         bundle.wholeClass = wholeClass;
         SchoolProfileEntity profile = db.structureDao().schoolProfile(accountId);
@@ -317,6 +353,8 @@ public final class ReportRepository {
             }
             bundle.branding.motto = profile.motto;
             bundle.branding.address = profile.address;
+            // RowApplier stores poBox in the address column.
+            bundle.branding.poBox = profile.address;
             bundle.branding.phone = profile.phone;
             bundle.branding.email = profile.email;
         }

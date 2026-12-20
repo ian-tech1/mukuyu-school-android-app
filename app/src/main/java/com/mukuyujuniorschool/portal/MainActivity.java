@@ -142,6 +142,8 @@ public class MainActivity extends Activity {
     /** One automatic retry per portal load failure (PortalFallbackPolicy). */
     private boolean portalMainFrameRetried;
     private boolean nativeOfflineRouteOpened;
+    /** Account auto-init already fired for in this process (once each). */
+    private volatile String autoInitTriggeredFor;
     private Button offlinePanelButton;
     private long lastDownloadId = -1L;
     private String lastDownloadName;
@@ -1683,6 +1685,10 @@ public class MainActivity extends Activity {
                     android.util.Log.w("MukuyuOffline", "Workspace was saved, but immediate sync scheduling failed ("
                         + exception.getClass().getSimpleName() + ").");
                 }
+                // A committed authorized workspace is proof of an online
+                // login: auto-initialise native offline mode now, with
+                // no manual Offline tap (AutoInitPolicy decides).
+                maybeAutoInitOffline(actorId);
                 return true;
             } catch (Exception exception) {
                 offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forException(exception);
@@ -1993,6 +1999,70 @@ public class MainActivity extends Activity {
     private void openOfflineSetup() {
         startActivity(new Intent(this,
             com.mukuyujuniorschool.portal.provisioning.OfflineSetupActivity.class));
+    }
+
+    /**
+     * Automatic offline initialisation after an online login is
+     * detected (trusted workspace handoff committed). No manual
+     * Offline tap/pairing: READY devices just sync, interrupted
+     * downloads resume with the stored token, and a first enrolment
+     * opens setup by itself (PIN choice + password once — the native
+     * device token cannot be minted from the WebView session; see
+     * AutoInitPolicy). Fires once per account per process so portal
+     * refreshes never nag; a different enrolled account is preserved
+     * untouched. Bridge thread safe: hops to the UI thread.
+     */
+    private void maybeAutoInitOffline(final String detectedAccountId) {
+        if (detectedAccountId == null
+                || detectedAccountId.equals(autoInitTriggeredFor)) return;
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()
+                    || detectedAccountId.equals(autoInitTriggeredFor)) return;
+            com.mukuyujuniorschool.portal.provisioning.ProvisioningState state =
+                    new com.mukuyujuniorschool.portal.provisioning
+                            .ProvisioningState(this);
+            com.mukuyujuniorschool.portal.provisioning.AutoInitPolicy.Action action =
+                    com.mukuyujuniorschool.portal.provisioning.AutoInitPolicy
+                            .decide(state.stage, state.accountId,
+                                    detectedAccountId, isNetworkAvailable());
+            switch (action) {
+                case ALREADY_READY:
+                    autoInitTriggeredFor = detectedAccountId;
+                    if (com.mukuyujuniorschool.portal.sync.NativeSyncFlags
+                            .fromContext(this).engineEnabled()) {
+                        com.mukuyujuniorschool.portal.sync.SyncScheduler
+                                .scheduleSyncSoon(this);
+                    }
+                    break;
+                case RESUME_BOOTSTRAP:
+                case OPEN_SETUP: {
+                    autoInitTriggeredFor = detectedAccountId;
+                    Intent setup = new Intent(this,
+                            com.mukuyujuniorschool.portal.provisioning
+                                    .OfflineSetupActivity.class);
+                    setup.putExtra(com.mukuyujuniorschool.portal.provisioning
+                            .OfflineSetupActivity.EXTRA_AUTO_INIT, true);
+                    setup.putExtra(com.mukuyujuniorschool.portal.provisioning
+                            .OfflineSetupActivity.EXTRA_DETECTED_ACCOUNT_ID,
+                            detectedAccountId);
+                    startActivity(setup);
+                    break;
+                }
+                case ACCOUNT_MISMATCH:
+                    // Single active account per device: keep the
+                    // enrolled account's READY data/PIN/outbox intact.
+                    autoInitTriggeredFor = detectedAccountId;
+                    android.util.Log.w("MukuyuOffline",
+                            "Auto-init skipped: another account is enrolled "
+                                    + "on this device.");
+                    break;
+                case WAIT:
+                default:
+                    // Offline: leave untriggered so the next online
+                    // login fires it.
+                    break;
+            }
+        });
     }
 
     private void openUpdatePage() {

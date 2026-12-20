@@ -64,6 +64,15 @@ import java.util.concurrent.Executors;
  * the device token is Keystore-wrapped by {@link DeviceTokenWrap}.
  */
 public final class OfflineSetupActivity extends Activity {
+    /**
+     * Launched automatically after an online login was detected
+     * (MainActivity.maybeAutoInitOffline): no manual Offline tap.
+     * Interrupted downloads resume immediately; a first enrolment
+     * goes straight to capabilities → sign-in + PIN.
+     */
+    public static final String EXTRA_AUTO_INIT = "auto_init";
+    public static final String EXTRA_DETECTED_ACCOUNT_ID = "detected_account_id";
+
     private static final String INSTALLATION_PREFS = "mukuyu_android_installation";
     private static final String INSTALLATION_ID_KEY = "installation_id";
 
@@ -90,10 +99,17 @@ public final class OfflineSetupActivity extends Activity {
         }
         if (state.accountId != null && state.isResumable()) {
             // A previous attempt enrolled this device but did not
-            // finish downloading. Offer resume with the stored device
-            // token instead of sending the user back through sign-in;
-            // the download continues from its saved position.
-            showResumeScreen(state);
+            // finish downloading. Resume with the stored device token
+            // instead of sending the user back through sign-in; the
+            // download continues from its saved position. When
+            // auto-init launched us (online login just detected) the
+            // resume starts immediately — no Resume tap.
+            if (getIntent() != null && getIntent()
+                    .getBooleanExtra(EXTRA_AUTO_INIT, false)) {
+                resumeEnrolled();
+            } else {
+                showResumeScreen(state);
+            }
             return;
         }
         checkCapabilities();
@@ -151,13 +167,13 @@ public final class OfflineSetupActivity extends Activity {
                         switch (result.status) {
                             case SUCCESS:
                                 dialog.dismiss();
-                                showReady(state.accountId, state.role,
-                                        "Offline mode is set up on this "
-                                                + "device. Records already "
-                                                + "downloaded stay available "
-                                                + "without internet; sync runs "
-                                                + "automatically when a "
-                                                + "connection returns.");
+                                // Cold start goes straight into the
+                                // portal-identical shell (Overview),
+                                // exactly like opening the portal —
+                                // no intermediate "Open offline app"
+                                // tap. READY data/PIN/outbox untouched.
+                                openShellHome(state.accountId, state.role);
+                                finish();
                                 break;
                             case LOCKED_OUT:
                                 dialog.setMessage("Too many wrong PINs. "
@@ -521,7 +537,16 @@ public final class OfflineSetupActivity extends Activity {
             promptForPin(pin -> runFirstSync(capabilities, email, password, pin));
         });
         loginRef[0] = loginView;
-        loginView.showNotice(OfflineSetupPolicy.signInBanner(capabilities));
+        boolean autoInit = getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_AUTO_INIT, false);
+        loginView.showNotice(autoInit
+                ? "You are signed in online, so offline mode is being set "
+                        + "up automatically — no pairing or extra setup. "
+                        + "Confirm your password once and choose an offline "
+                        + "PIN; your records then download to this phone and "
+                        + "the app works exactly the same without internet. "
+                        + "You will not be asked again on this phone."
+                : OfflineSetupPolicy.signInBanner(capabilities));
         setContentView(loginView);
     }
 
@@ -825,18 +850,21 @@ public final class OfflineSetupActivity extends Activity {
         primaryButton.setText("Open offline app");
         primaryButton.setContentDescription("Open the native offline app");
         primaryButton.setVisibility(View.VISIBLE);
-        primaryButton.setOnClickListener(view -> {
-            Intent shell = new Intent(this, NativeShellActivity.class);
-            if (accountId != null) shell.putExtra(NativeShellActivity.EXTRA_ACCOUNT_ID, accountId);
-            if (role != null) shell.putExtra(NativeShellActivity.EXTRA_ROLE, role);
-            // Open the shell at Overview, not back on the first-sync
-            // surface: READY is the end of setup, and landing on
-            // first-sync left Done looping into setup (2026-12-20).
-            shell.putExtra(NativeShellActivity.EXTRA_ROUTE, "home");
-            startActivity(shell);
-        });
+        primaryButton.setOnClickListener(view -> openShellHome(accountId, role));
         secondaryButton.setText("Back to portal");
         secondaryButton.setOnClickListener(view -> finish());
+    }
+
+    /** Open the native shell at Overview (portal home), core tabs native. */
+    private void openShellHome(String accountId, String role) {
+        Intent shell = new Intent(this, NativeShellActivity.class);
+        if (accountId != null) shell.putExtra(NativeShellActivity.EXTRA_ACCOUNT_ID, accountId);
+        if (role != null) shell.putExtra(NativeShellActivity.EXTRA_ROLE, role);
+        // Overview, not the first-sync surface: READY is the end of
+        // setup, and landing on first-sync left Done looping into
+        // setup (2026-12-20).
+        shell.putExtra(NativeShellActivity.EXTRA_ROUTE, "home");
+        startActivity(shell);
     }
 
     private String installationId() {

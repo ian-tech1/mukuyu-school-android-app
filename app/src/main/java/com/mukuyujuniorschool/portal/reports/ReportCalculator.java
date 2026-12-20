@@ -1,6 +1,5 @@
 package com.mukuyujuniorschool.portal.reports;
 
-import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -12,8 +11,7 @@ import java.util.Set;
 
 /**
  * Pure report-card calculations over an explicitly selected period,
- * mirroring the verified formulae (Phase 0 parity matrix section 4 and
- * MarksCalculator): missing marks are excluded, never counted as zero;
+ * mirroring the verified formulae (Phase 0 parity matrix section 4): missing marks are excluded, never counted as zero;
  * a subject average is the mean of that subject's recorded exam scores
  * in the period; avgTotal is the sum of subject averages; avgMean is
  * avgTotal divided by the number of subjects that have an average;
@@ -24,12 +22,12 @@ import java.util.Set;
  *
  * CBC level is the grading-band code (seeded EE1 90, EE2 75, ME1 58,
  * ME2 41, AE1 31, AE2 21, BE1 11, BE2 1 when the device has no band
- * rows). A recorded score below the lowest band has no level, matching
- * MarksCalculator.gradeFor; the web bandFor instead returns the lowest
- * band, which is an open parity decision documented in
- * docs/offline-reports-and-learners.md. Band points are not shown:
- * points exist in the sync registry but have no structured column, so
- * printing them would require inventing values.
+ * rows). Band lookup mirrors the web bandFor exactly, including its
+ * fallback: a score below the lowest band still gets the lowest
+ * band (level, points and remarks), so the offline card matches the
+ * online card figure for figure. Points and head/class remarks come
+ * from the band row when the replica carries them; seeded bands
+ * carry the seeded online values.
  *
  * Positions and period averages are only computed when the caller
  * asserts the relevant cohort on this device is complete (stream
@@ -43,12 +41,23 @@ public final class ReportCalculator {
     public static final class Band {
         public final String code;
         public final double minScore;
-        /** Band remark/descriptor, or null. */
+        /** Subject remark/descriptor, or null. */
         public final String remark;
+        /** Band points, or null when the replica does not carry them. */
+        public final Integer points;
+        public final String headRemark;
+        public final String classRemark;
         public Band(String code, double minScore, String remark) {
+            this(code, minScore, remark, null, null, null);
+        }
+        public Band(String code, double minScore, String remark,
+                    Integer points, String headRemark, String classRemark) {
             this.code = code;
             this.minScore = minScore;
             this.remark = remark;
+            this.points = points;
+            this.headRemark = headRemark;
+            this.classRemark = classRemark;
         }
     }
 
@@ -99,7 +108,14 @@ public final class ReportCalculator {
         public final List<String> statuses = new ArrayList<String>();
         public Double average;
         public String level;
+        /** Band points for the subject average, or null. */
+        public Integer points;
         public String remark;
+        /** Band subject remark (online cell.remark) and teacher custom
+         *  remark, kept separate: the card shows the custom one only
+         *  when the profile switch is on (remarkBody online). */
+        public String autoRemark;
+        public String customRemark;
         /** Competition position within the stream; null if unavailable/unscored. */
         public Integer subjectPosition;
         /** Learners in the stream with a subject average (parity rule). */
@@ -122,6 +138,20 @@ public final class ReportCalculator {
         public int streamOutOf;
         public Integer gradePosition;
         public int gradeOutOf;
+        /** Sum of subject points; null when no subject has points. */
+        public Integer totalPoints;
+        /** Band remarks for the overall level (online head/class remark). */
+        public String headRemark;
+        public String classRemark;
+        /** Per-exam positions aligned with exams (online byExam /
+         *  streamByExam / genderByExam); null entry = unranked or the
+         *  cohort completeness for that scope was not asserted. */
+        public final List<Integer> examPositions = new ArrayList<Integer>();
+        public int examOutOf;
+        public final List<Integer> streamExamPositions = new ArrayList<Integer>();
+        public int streamExamOutOf;
+        public final List<Integer> genderExamPositions = new ArrayList<Integer>();
+        public int genderExamOutOf;
         public String classTeacherNote;
         public String headTeacherNote;
     }
@@ -147,25 +177,55 @@ public final class ReportCalculator {
         }
     }
 
-    /** Seeded bands, used only when the device has no grading-band rows. */
+    /**
+     * Seeded bands (mukuyujs migration 0002), used only when the
+     * device has no grading-band rows. Points and remarks are the
+     * seeded online values so a card from seeded bands still matches
+     * a card from the seeded online database.
+     */
     public static List<Band> seededBands() {
         List<Band> bands = new ArrayList<Band>();
-        for (MarksCalculator.Band band : MarksCalculator.SEEDED_BANDS) {
-            bands.add(new Band(band.code, band.minScore, null));
-        }
+        bands.add(new Band("EE1", 90, "Exceptional; Exceeds expectations", 8,
+                "Excellent-you are on track", "Excellent"));
+        bands.add(new Band("EE2", 75, "Very strong performance", 7,
+                "Very good-keep up the momentum",
+                "Good performance-keep improving"));
+        bands.add(new Band("ME1", 58, "Solid understanding", 6,
+                "Good performance-keep improving", "Keep aiming higher"));
+        bands.add(new Band("ME2", 41, "Partial achievement", 5,
+                "Fair performance-good effort",
+                "You are capable of doing better"));
+        bands.add(new Band("AE1", 31, "Limited achievement", 4,
+                "Below your limits- put in more efforts", "Work harder"));
+        bands.add(new Band("AE2", 21, "Very limited", 3,
+                "Below average-focus on understanding concepts", "Aim higher"));
+        bands.add(new Band("BE1", 11, "Poor performance", 2,
+                "Minimal achievements-work on basics", "Aim higher"));
+        bands.add(new Band("BE2", 1, "Extremely weak", 1,
+                "Below average-focus on understanding concepts",
+                "Focus on the basics"));
         return bands;
     }
 
+    /** Web bandFor: highest band at or below the score, else the
+     *  lowest band (never null for a recorded score). */
     public static Band bandFor(Double score, List<Band> bands) {
-        if (score == null || bands == null) return null;
+        if (score == null || bands == null || bands.isEmpty()
+                || score.isNaN()) {
+            return null;
+        }
         Band best = null;
+        Band lowest = null;
         for (Band band : bands) {
+            if (lowest == null || band.minScore < lowest.minScore) {
+                lowest = band;
+            }
             if (score + 1e-9 >= band.minScore
                     && (best == null || band.minScore > best.minScore)) {
                 best = band;
             }
         }
-        return best;
+        return best != null ? best : lowest;
     }
 
     /**
@@ -283,12 +343,13 @@ public final class ReportCalculator {
                 result.average = count == 0 ? null : sum / count;
                 Band band = bandFor(result.average, bands);
                 result.level = band == null ? null : band.code;
-                String remark = subjectRemarks == null ? null
+                result.points = band == null ? null : band.points;
+                String custom = subjectRemarks == null ? null
                         : subjectRemarks.get(learner.id + "|" + subject.id);
-                if (remark == null || remark.trim().isEmpty()) {
-                    remark = band == null ? null : band.remark;
-                }
-                result.remark = remark;
+                result.autoRemark = band == null ? null : band.remark;
+                result.customRemark = custom;
+                result.remark = custom != null && !custom.trim().isEmpty()
+                        ? custom : result.autoRemark;
                 learnerReport.subjects.add(result);
                 if (result.average != null) {
                     learnerReport.avgTotal += result.average;
@@ -308,6 +369,16 @@ public final class ReportCalculator {
             Band overall = bandFor(learnerReport.avgMean, bands);
             learnerReport.overallLevel = overall == null ? null : overall.code;
             learnerReport.overallRemark = overall == null ? null : overall.remark;
+            learnerReport.headRemark = overall == null ? null : overall.headRemark;
+            learnerReport.classRemark = overall == null ? null : overall.classRemark;
+            Integer totalPoints = null;
+            for (SubjectResult subject : learnerReport.subjects) {
+                if (subject.points != null) {
+                    totalPoints = (totalPoints == null ? 0 : totalPoints)
+                            + subject.points;
+                }
+            }
+            learnerReport.totalPoints = totalPoints;
             String[] notes = termNotes == null ? null : termNotes.get(learner.id);
             if (notes != null) {
                 learnerReport.classTeacherNote = notes.length > 0 ? notes[0] : null;
@@ -373,6 +444,72 @@ public final class ReportCalculator {
                 }
             }
         }
+        // Per-exam positions (online decorate): grade by exam mean,
+        // stream by exam mean, gender (within the grade cohort) by
+        // exam mean. Competition ranking; outOf counts the whole
+        // group including unscored learners.
+        for (LearnerReport learnerReport : report.learners) {
+            for (int i = 0; i < exams.size(); i++) {
+                learnerReport.examPositions.add(null);
+                learnerReport.streamExamPositions.add(null);
+                learnerReport.genderExamPositions.add(null);
+            }
+        }
+        if (gradeCohortComplete) {
+            for (int i = 0; i < exams.size(); i++) {
+                Map<String, Integer> positions =
+                        competitionPositions(report.learners, null, i);
+                for (LearnerReport learnerReport : report.learners) {
+                    learnerReport.examPositions.set(i,
+                            positions.get(learnerReport.learner.id));
+                    learnerReport.examOutOf = report.learners.size();
+                }
+            }
+            Set<String> genders = new HashSet<String>();
+            for (LearnerReport learnerReport : report.learners) {
+                genders.add(learnerReport.learner.gender);
+            }
+            for (String gender : genders) {
+                List<LearnerReport> group = new ArrayList<LearnerReport>();
+                for (LearnerReport learnerReport : report.learners) {
+                    if (gender == null
+                            ? learnerReport.learner.gender == null
+                            : gender.equals(learnerReport.learner.gender)) {
+                        group.add(learnerReport);
+                    }
+                }
+                for (int i = 0; i < exams.size(); i++) {
+                    Map<String, Integer> positions =
+                            competitionPositions(group, null, i);
+                    for (LearnerReport learnerReport : group) {
+                        learnerReport.genderExamPositions.set(i,
+                                positions.get(learnerReport.learner.id));
+                        learnerReport.genderExamOutOf = group.size();
+                    }
+                }
+            }
+        }
+        if (streamCohortComplete) {
+            for (String streamId : streamIds) {
+                List<LearnerReport> inStream = new ArrayList<LearnerReport>();
+                for (LearnerReport learnerReport : report.learners) {
+                    if (streamId == null
+                            ? learnerReport.learner.streamId == null
+                            : streamId.equals(learnerReport.learner.streamId)) {
+                        inStream.add(learnerReport);
+                    }
+                }
+                for (int i = 0; i < exams.size(); i++) {
+                    Map<String, Integer> positions =
+                            competitionPositions(inStream, null, i);
+                    for (LearnerReport learnerReport : inStream) {
+                        learnerReport.streamExamPositions.set(i,
+                                positions.get(learnerReport.learner.id));
+                        learnerReport.streamExamOutOf = inStream.size();
+                    }
+                }
+            }
+        }
         return report;
     }
 
@@ -395,14 +532,20 @@ public final class ReportCalculator {
      */
     private static Map<String, Integer> competitionPositions(
             List<LearnerReport> learners, final Integer subjectIndex) {
+        return competitionPositions(learners, subjectIndex, -1);
+    }
+
+    private static Map<String, Integer> competitionPositions(
+            List<LearnerReport> learners, final Integer subjectIndex,
+            final int examIndex) {
         List<LearnerReport> ranked = new ArrayList<LearnerReport>();
         for (LearnerReport learner : learners) {
-            if (valueOf(learner, subjectIndex) != null) ranked.add(learner);
+            if (valueOf(learner, subjectIndex, examIndex) != null) ranked.add(learner);
         }
         Collections.sort(ranked, new Comparator<LearnerReport>() {
             @Override public int compare(LearnerReport a, LearnerReport b) {
                 int byValue = Double.compare(
-                        valueOf(b, subjectIndex), valueOf(a, subjectIndex));
+                        valueOf(b, subjectIndex, examIndex), valueOf(a, subjectIndex, examIndex));
                 // Tie display order: learner id lexicographic (parity).
                 return byValue != 0 ? byValue
                         : a.learner.id.compareTo(b.learner.id);
@@ -412,7 +555,7 @@ public final class ReportCalculator {
         int position = 0;
         Double previous = null;
         for (int i = 0; i < ranked.size(); i++) {
-            Double value = valueOf(ranked.get(i), subjectIndex);
+            Double value = valueOf(ranked.get(i), subjectIndex, examIndex);
             if (previous == null || Double.compare(value, previous) != 0) {
                 position = i + 1;
                 previous = value;
@@ -422,7 +565,9 @@ public final class ReportCalculator {
         return positions;
     }
 
-    private static Double valueOf(LearnerReport learner, Integer subjectIndex) {
+    private static Double valueOf(LearnerReport learner, Integer subjectIndex,
+                                  int examIndex) {
+        if (examIndex >= 0) return learner.examMeans.get(examIndex);
         return subjectIndex == null
                 ? learner.avgMean
                 : learner.subjects.get(subjectIndex).average;

@@ -84,8 +84,11 @@ public final class ReportCalculatorTest {
         assertEquals("AE2", ReportCalculator.bandFor(21.0, bands).code);
         assertEquals("BE1", ReportCalculator.bandFor(11.0, bands).code);
         assertEquals("BE2", ReportCalculator.bandFor(1.0, bands).code);
-        // Matches MarksCalculator: below the lowest band, no level.
-        assertNull(ReportCalculator.bandFor(0.0, bands));
+        // Matches the web bandFor: below the lowest band still gets
+        // the lowest band (level/points/remarks on the card).
+        assertEquals("BE2", ReportCalculator.bandFor(0.0, bands).code);
+        assertEquals(Integer.valueOf(1),
+                ReportCalculator.bandFor(0.0, bands).points);
         assertNull(ReportCalculator.bandFor(null, bands));
     }
 
@@ -201,5 +204,73 @@ public final class ReportCalculatorTest {
         ReportPeriod period = new ReportPeriod(
                 "y1", "t1", Arrays.asList("cat1", "cat1", "cat2"));
         assertEquals(2, period.examIds.size());
+    }
+
+    @Test
+    public void pointsAndBandRemarksMatchOnline() throws Exception {
+        ReportCalculator.ClassReport report = ReportCalculator.build(
+                subjects(), exams(), ReportCalculator.seededBands(),
+                Collections.singletonList(learner("l1", "Amina Test", "st1")),
+                Arrays.asList(
+                        mark("l1", "maths", "cat1", 80.0),
+                        mark("l1", "maths", "cat2", 60.0),
+                        mark("l1", "eng", "cat1", 90.0)),
+                null, null, true, true);
+        ReportCalculator.LearnerReport amina = report.forLearner("l1");
+        // Maths avg 70 -> EE2? No: 70 < 75, so ME1 = 6 pts. English
+        // avg 90 -> EE1 = 8 pts. Total points 14.
+        assertEquals(Integer.valueOf(6), amina.subjects.get(0).points);
+        assertEquals(Integer.valueOf(8), amina.subjects.get(1).points);
+        assertEquals(Integer.valueOf(14), amina.totalPoints);
+        // Overall mean 80 -> EE2 band remarks.
+        assertEquals("Very good-keep up the momentum", amina.headRemark);
+        assertEquals("Good performance-keep improving", amina.classRemark);
+        assertEquals("Very strong performance",
+                amina.subjects.get(0).autoRemark == null ? null
+                        : ReportCalculator.bandFor(80.0,
+                                ReportCalculator.seededBands()).remark);
+    }
+
+    @Test
+    public void perExamStreamGenderGradePositions() throws Exception {
+        ReportCalculator.Learner a = learner("a", "A Test", "st1");
+        a.gender = "FEMALE";
+        ReportCalculator.Learner b = learner("b", "B Test", "st1");
+        b.gender = "MALE";
+        ReportCalculator.Learner c = learner("c", "C Test", "st2");
+        c.gender = "FEMALE";
+        ReportCalculator.ClassReport report = ReportCalculator.build(
+                Collections.singletonList(subjects().get(0)), exams(),
+                ReportCalculator.seededBands(), Arrays.asList(a, b, c),
+                Arrays.asList(
+                        mark("a", "maths", "cat1", 90.0),
+                        mark("b", "maths", "cat1", 80.0),
+                        mark("c", "maths", "cat1", 80.0),
+                        mark("a", "maths", "cat2", 70.0),
+                        mark("b", "maths", "cat2", 90.0)),
+                null, null, true, true);
+        // CAT1 grade: a=1, b=2, c=2 (competition), outOf 3.
+        assertEquals(Integer.valueOf(1),
+                report.forLearner("a").examPositions.get(0));
+        assertEquals(Integer.valueOf(2),
+                report.forLearner("b").examPositions.get(0));
+        assertEquals(Integer.valueOf(2),
+                report.forLearner("c").examPositions.get(0));
+        assertEquals(3, report.forLearner("a").examOutOf);
+        // CAT1 stream st1: a=1, b=2, outOf 2; st2: c=1 outOf 1.
+        assertEquals(Integer.valueOf(2),
+                report.forLearner("b").streamExamPositions.get(0));
+        assertEquals(2, report.forLearner("b").streamExamOutOf);
+        assertEquals(Integer.valueOf(1),
+                report.forLearner("c").streamExamPositions.get(0));
+        // CAT1 gender: girls a=1 c=2 outOf 2; boys b=1 outOf 1.
+        assertEquals(Integer.valueOf(2),
+                report.forLearner("c").genderExamPositions.get(0));
+        assertEquals(2, report.forLearner("c").genderExamOutOf);
+        assertEquals(1, report.forLearner("b").genderExamOutOf);
+        // CAT2: c unscored -> no position, still counted in outOf.
+        assertNull(report.forLearner("c").examPositions.get(1));
+        assertEquals(Integer.valueOf(1),
+                report.forLearner("b").examPositions.get(1));
     }
 }
