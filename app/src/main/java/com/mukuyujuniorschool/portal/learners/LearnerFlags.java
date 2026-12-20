@@ -32,4 +32,11 @@ public final class LearnerFlags {
     }
 
     public boolean learnersCrudEnabled() { return learnersCrudEnabled; }
+
+    /** Turn native learners on after a verified READY first sync. */
+    public static void enableAfterSuccessfulEnrolment(Context context) {
+        context.getApplicationContext()
+                .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_LEARNERS_CRUD_ENABLED, true).apply();
+    }
 }

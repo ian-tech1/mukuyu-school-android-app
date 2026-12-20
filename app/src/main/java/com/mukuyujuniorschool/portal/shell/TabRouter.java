@@ -32,14 +32,29 @@ public final class TabRouter {
                 ? new HashMap<String, Mode>() : new HashMap<String, Mode>(modes);
     }
 
-    /** Default before any server flags arrive: WebView online, honest offline. */
+    /**
+     * Tabs with a real native surface in this build. They must route
+     * native by default: nothing ever wrote the server tab-route
+     * flags, so the old all-WebView default made Enter marks and
+     * Report cards demand internet inside the offline shell even
+     * after a verified READY enrolment (Ian, 2026-12-20). Server
+     * flags, when they arrive, still override per tab.
+     */
+    private static final java.util.Set<String> NATIVE_BY_DEFAULT =
+            new java.util.HashSet<String>(java.util.Arrays.asList(
+                    "home", "learners", "marks", "reports", "services",
+                    "settings"));
+
+    /** Default before any server flags arrive. */
     public static TabRouter defaults() {
         return new TabRouter(null);
     }
 
     public Mode modeFor(String routeKey) {
         Mode mode = modes.get(routeKey);
-        return mode == null ? Mode.WEBVIEW : mode;
+        if (mode != null) return mode;
+        return NATIVE_BY_DEFAULT.contains(routeKey)
+                ? Mode.NATIVE : Mode.WEBVIEW;
     }
 
     public Resolution resolve(String routeKey, boolean online) {
