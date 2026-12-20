@@ -16,11 +16,12 @@ import java.util.Map;
  * Known schema gaps vs A2 (documented, not hidden): term_notes
  * daysPresent/daysExpected/conduct, mark_controls detailed permission
  * flags, school_profile extras and learners roll/cohortYear have no A2
- * columns yet and are verified by hash but not column-stored;
- * admission_number_settings has no A2 table at all and is reported as
- * unmapped so READY verification (A7) can fail honestly with
- * PARTIAL_SCOPE instead of claiming completeness. role_access_policy
- * lands in permission_snapshot.capabilities_json.
+ * columns yet and are verified by hash but not column-stored.
+ * role_access_policy lands in permission_snapshot.capabilities_json.
+ * Every server registry entity (20) is mapped: guardian_contacts was
+ * missing here and admission_number_settings had no table until
+ * schema v2, so staff bootstrap rows for both were dropped and READY
+ * failed with PARTIAL_SCOPE on a complete download.
  */
 public final class SyncEntityRegistry {
     public static final int PROTOCOL_VERSION = 1;
@@ -167,15 +168,23 @@ public final class SyncEntityRegistry {
         add(map, "role_access_policy", "permission_snapshot", new String[]{"id"},
                 new String[]{"id", "policy"},
                 new String[]{"id"}, 10);
-        add(map, "admission_number_settings", null, new String[]{"id"},
+        add(map, "admission_number_settings", "admission_number_settings",
+                new String[]{"id"},
                 new String[]{"id", "prefix", "includeYear", "numberDigits"},
-                new String[0], 10);
+                new String[]{"id"}, 10);
         add(map, "staff_directory", "staff_directory", new String[]{"id"},
                 new String[]{"id", "fullName", "role", "initials", "active", "isDeputy"},
                 new String[]{"id"}, 15);
         add(map, "assignments", "assignments", new String[]{"id"},
                 new String[]{"id", "userId", "kind", "gradeId", "streamId", "subjectId"},
                 new String[]{"id"}, 16);
+        // Staff-only on the server (never parent/student). Stored as a
+        // guardians row plus phone/email contact rows, mirroring
+        // LearnerRepository's local split; rank after learners (FK).
+        add(map, "guardian_contacts", "guardian_contacts", new String[]{"id"},
+                new String[]{"id", "learnerId", "name", "relationship", "phone",
+                        "email", "preferredChannel", "notes"},
+                new String[]{"id"}, 21);
         return map;
     }
 

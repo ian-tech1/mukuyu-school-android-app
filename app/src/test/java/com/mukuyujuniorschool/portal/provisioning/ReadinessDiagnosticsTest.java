@@ -87,4 +87,23 @@ public final class ReadinessDiagnosticsTest {
         assertTrue(detail, detail.contains("Check again"));
         assertTrue(detail, detail.contains("2500 of 7618"));
     }
+
+    @Test
+    public void partialScopeDetailNamesMissingTypesWithCounts() {
+        ReadinessVerifier.Inputs in = complete();
+        in.countsAgree = false;
+        assertEquals("[partial_scope]", checks(in).toString());
+
+        ReadinessVerifier.ReadyReport report = new ReadinessVerifier.ReadyReport();
+        report.state = ReadinessVerifier.ReadyState.PARTIAL_SCOPE;
+        report.failedChecks.add("partial_scope");
+        report.scopeMismatches.add("guardian contacts 0 of 12");
+        report.scopeMismatches.add("admission number settings 0 of 1");
+        String detail = report.detail();
+        assertTrue(detail, detail.contains("guardian contacts 0 of 12"));
+        assertTrue(detail, detail.contains("admission number settings 0 of 1"));
+        assertTrue(detail, detail.contains("repair"));
+        assertFalse(detail, detail.contains("[["));
+        assertFalse(detail, detail.contains("partial_scope"));
+    }
 }

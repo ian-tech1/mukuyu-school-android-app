@@ -48,6 +48,8 @@ public final class ReadinessVerifier {
         public int blocked;
         public int expectedRows;
         public int localRows;
+        /** "guardian contacts 0 of 123" per short record type. */
+        public final List<String> scopeMismatches = new ArrayList<String>();
 
         public boolean isReady() {
             return state == ReadyState.READY
@@ -71,6 +73,17 @@ public final class ReadinessVerifier {
             for (String check : failedChecks) {
                 if (out.length() > 0) out.append(' ');
                 out.append(describeCheck(check));
+            }
+            if (!scopeMismatches.isEmpty()) {
+                if (out.length() > 0) out.append(' ');
+                out.append("Missing: ");
+                for (int i = 0; i < scopeMismatches.size(); i++) {
+                    if (i > 0) out.append(", ");
+                    out.append(scopeMismatches.get(i));
+                }
+                out.append(". Tap Check again while online to repair"
+                        + " the download; records and offline work on"
+                        + " this phone are kept.");
             }
             if (expectedRows > 0 && localRows < expectedRows) {
                 if (out.length() > 0) out.append(' ');
@@ -107,6 +120,14 @@ public final class ReadinessVerifier {
             if ("partial_scope".equals(check)) {
                 return "Some record types are missing or do not match the"
                         + " school system yet.";
+            }
+            if ("reference_data_missing".equals(check)) {
+                return "School reference data (grades, terms or subjects)"
+                        + " is missing. Tap Check again while online.";
+            }
+            if ("permission_snapshot_missing".equals(check)) {
+                return "Your offline permissions record is missing."
+                        + " Sign in again while online to rebuild it.";
             }
             if ("offline_verifier_not_enrolled".equals(check)) {
                 return "The offline PIN is not set up yet.";
@@ -172,7 +193,15 @@ public final class ReadinessVerifier {
         }
         if (!in.countsAgree || in.unmappedScopeRows || !in.referenceDataPresent
                 || !in.permissionSnapshotPresent) {
-            failedChecks.add("partial_scope");
+            if (!in.countsAgree || in.unmappedScopeRows) {
+                failedChecks.add("partial_scope");
+            }
+            if (!in.referenceDataPresent) {
+                failedChecks.add("reference_data_missing");
+            }
+            if (!in.permissionSnapshotPresent) {
+                failedChecks.add("permission_snapshot_missing");
+            }
             return ReadyState.PARTIAL_SCOPE;
         }
         if (!in.verifierEnrolled) {
@@ -252,14 +281,33 @@ public final class ReadinessVerifier {
                 for (Map.Entry<String, Integer> entry : manifest.counts.entrySet()) {
                     SyncEntityRegistry.EntityDef def =
                             SyncEntityRegistry.get(entry.getKey());
-                    if (def == null) continue;
-                    if (!def.isMapped()) {
-                        if (entry.getValue() > 0) in.unmappedScopeRows = true;
+                    if (def == null || !def.isMapped()) {
+                        // A record type this build cannot store. Name
+                        // it instead of looping on a download that can
+                        // never satisfy the manifest.
+                        if (entry.getValue() > 0) {
+                            in.unmappedScopeRows = true;
+                            report.scopeMismatches.add(friendlyName(entry.getKey())
+                                    + " 0 of " + entry.getValue()
+                                    + " (app update needed)");
+                        }
                         continue;
                     }
                     int local = applier.localCount(entry.getKey());
                     report.localRows += Math.max(0, local);
-                    if (local != entry.getValue()) in.countsAgree = false;
+                    // At-least, not exact: pending local inserts,
+                    // guardian phone/email split rows and delta
+                    // additions legitimately exceed the snapshot
+                    // count, and tombstoned rows still count as
+                    // downloaded (see RowApplier.localCount). Exact
+                    // equality made READY unreachable for staff
+                    // accounts (login snapshot + role policy rows).
+                    if (local < entry.getValue()) {
+                        in.countsAgree = false;
+                        report.scopeMismatches.add(friendlyName(entry.getKey())
+                                + " " + Math.max(0, local) + " of "
+                                + entry.getValue());
+                    }
                     if (isReferenceEntity(entry.getKey())
                             && entry.getValue() > 0 && local == 0) {
                         in.referenceDataPresent = false;
@@ -297,6 +345,11 @@ public final class ReadinessVerifier {
         }
         report.state = decide(in, report.failedChecks);
         return report;
+    }
+
+    /** Plain-language record-type name for the setup screen. */
+    static String friendlyName(String entity) {
+        return entity.replace('_', ' ');
     }
 
     private static boolean isReferenceEntity(String entity) {

@@ -26,6 +26,7 @@ public interface StructureDao {
     @Upsert void upsertGradingBands(List<GradingBandEntity> rows);
     @Upsert void upsertSchoolProfile(SchoolProfileEntity row);
     @Upsert void upsertMarkControls(List<MarkControlEntity> rows);
+    @Upsert void upsertAdmissionNumberSettings(AdmissionNumberSettingsEntity row);
 
     @Query("SELECT * FROM grades WHERE account_id = :accountId AND is_tombstone = 0 ORDER BY sort_order, name")
     List<GradeEntity> grades(String accountId);
@@ -48,6 +49,8 @@ public interface StructureDao {
     @Query("SELECT * FROM mark_controls WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND year_id = :yearId AND term_id = :termId AND exam_id = :examId LIMIT 1")
     MarkControlEntity markControl(String accountId, String yearId, String termId, String examId);
+    @Query("SELECT * FROM admission_number_settings WHERE account_id = :accountId AND is_tombstone = 0 LIMIT 1")
+    AdmissionNumberSettingsEntity admissionNumberSettings(String accountId);
     @Query("SELECT COUNT(*) FROM grades WHERE account_id = :accountId AND is_tombstone = 0")
     int gradeCount(String accountId);
 }

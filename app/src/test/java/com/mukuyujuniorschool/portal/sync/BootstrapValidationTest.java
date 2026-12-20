@@ -68,4 +68,19 @@ public final class BootstrapValidationTest {
         row.key = key;
         return row;
     }
+
+    @Test
+    public void everyServerRegistryEntityIsMappedLocally() {
+        // Server registry v1 has 20 entities; guardian_contacts was
+        // missing here and admission_number_settings unmapped, so a
+        // complete staff download still failed PARTIAL_SCOPE.
+        assertEquals(20, SyncEntityRegistry.all().size());
+        for (SyncEntityRegistry.EntityDef def
+                : SyncEntityRegistry.all().values()) {
+            assertTrue(def.entity + " must be mapped", def.isMapped());
+        }
+        assertTrue(SyncEntityRegistry.get("guardian_contacts") != null);
+        assertTrue(SyncEntityRegistry.get("admission_number_settings")
+                .isMapped());
+    }
 }
