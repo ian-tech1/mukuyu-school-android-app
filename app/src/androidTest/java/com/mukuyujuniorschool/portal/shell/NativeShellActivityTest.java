@@ -114,7 +114,7 @@ public final class NativeShellActivityTest {
         assertTrue(texts.contains("Notifications"));
         assertTrue(texts.contains("Newsletters"));
         assertTrue(texts.contains("OVERVIEW WORKSPACE"));
-        assertTrue(texts.contains("MUKUYU JUNIOR SCHOOL"));
+        assertTrue(texts.contains("Mukuyu JSS"));
         instrumentation.runOnMainSync(
                 () -> activity.selectTab(ShellRoutes.MORE, true));
         instrumentation.waitForIdleSync();
