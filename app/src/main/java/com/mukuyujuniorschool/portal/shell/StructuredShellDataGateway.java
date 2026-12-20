@@ -340,6 +340,28 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                 DashboardData out = new DashboardData();
                 out.learnerCount = database().learnerDao().learnerCount(accountId);
                 out.gradeCount = database().structureDao().gradeCount(accountId);
+                com.mukuyujuniorschool.portal.structured.AccountProfileEntity profile =
+                        database().accountDao().accountProfile(accountId);
+                if (profile != null) out.fullName = profile.fullName;
+                com.mukuyujuniorschool.portal.structured.SchoolProfileEntity school =
+                        database().structureDao().schoolProfile(accountId);
+                if (school != null) out.schoolName = school.name;
+                int unread = 0;
+                for (com.mukuyujuniorschool.portal.structured.NotificationEntity n
+                        : database().accountDao().notificationsPage(accountId, 500, 0)) {
+                    if (!n.isRead) unread++;
+                }
+                out.unreadNotifications = unread;
+                java.util.List<com.mukuyujuniorschool.portal.structured.TermEntity> terms =
+                        database().structureDao().terms(accountId);
+                java.util.List<com.mukuyujuniorschool.portal.structured.AcademicYearEntity> years =
+                        database().structureDao().years(accountId);
+                String term = terms.isEmpty() ? null : terms.get(terms.size() - 1).name;
+                String year = years.isEmpty() ? null : years.get(0).name;
+                if (term != null && year != null) {
+                    out.viewingLabel = "Viewing " + term + " \u00b7 " + year
+                            + " \u00b7 All grades \u00b7 All streams";
+                }
                 out.status = readStatus();
                 out.readiness = verifyReadiness();
                 return out;

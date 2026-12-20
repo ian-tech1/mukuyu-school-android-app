@@ -23,6 +23,8 @@ public final class ShellRoutes {
     public static final String FIRST_SYNC = "first-sync";
     /** Native attendance register (also reached from School Services). */
     public static final String ATTENDANCE = "attendance";
+    /** Portal-style full menu (More) page. */
+    public static final String MORE = "more";
 
     public static final String LEARNERS_MODULE_CLASS =
             "com.mukuyujuniorschool.portal.learners.LearnersModule";
@@ -33,7 +35,8 @@ public final class ShellRoutes {
 
     public static boolean isInternalRoute(String routeKey) {
         return SYNC_CENTRE.equals(routeKey) || CONFLICTS.equals(routeKey)
-                || FIRST_SYNC.equals(routeKey) || ATTENDANCE.equals(routeKey);
+                || FIRST_SYNC.equals(routeKey) || ATTENDANCE.equals(routeKey)
+                || MORE.equals(routeKey);
     }
 
     public static String titleFor(String routeKey) {
@@ -41,6 +44,7 @@ public final class ShellRoutes {
         if (CONFLICTS.equals(routeKey)) return "Conflicts";
         if (FIRST_SYNC.equals(routeKey)) return "Offline setup";
         if (ATTENDANCE.equals(routeKey)) return "Attendance";
+        if (MORE.equals(routeKey)) return "More";
         ShellTabs.Tab tab = ShellTabs.byRouteKey(routeKey);
         return tab == null ? "Mukuyu Junior School" : tab.title;
     }
