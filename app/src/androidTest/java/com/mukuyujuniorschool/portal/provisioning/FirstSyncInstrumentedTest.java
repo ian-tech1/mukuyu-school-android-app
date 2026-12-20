@@ -47,7 +47,7 @@ public final class FirstSyncInstrumentedTest {
             try {
                 if (path.endsWith("/capabilities")) {
                     return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
-                            + "\"registryVersion\":1,\"minAppVersionCode\":0,"
+                            + "\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + ",\"minAppVersionCode\":0,"
                             + "\"enrolment\":{\"teacher\":true},"
                             + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
                             + "\"pull\":true,\"push\":false},\"requestId\":\"req_c\","
@@ -70,7 +70,7 @@ public final class FirstSyncInstrumentedTest {
                             + "\"validUntil\":\"2099-01-01T00:00:00.000Z\","
                             + "\"windowDays\":30,\"signature\":\"fakesig\"},"
                             + "\"sync\":{\"epoch\":1,\"highWaterSeq\":10,"
-                            + "\"protocolVersion\":1,\"registryVersion\":1},"
+                            + "\"protocolVersion\":1,\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + "},"
                             + "\"requestId\":\"req_l\","
                             + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
                 }
@@ -159,7 +159,7 @@ public final class FirstSyncInstrumentedTest {
             page.put("epoch", 1);
             page.put("snapshotSeq", 10);
             page.put("dataScopeVersion", "scope1");
-            page.put("registryVersion", 1);
+            page.put("registryVersion", SyncEntityRegistry.REGISTRY_VERSION);
             page.put("rows", rows);
             page.put("nextCursor", JSONObject.NULL);
             page.put("complete", true);

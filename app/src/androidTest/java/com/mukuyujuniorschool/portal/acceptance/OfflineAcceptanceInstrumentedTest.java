@@ -92,7 +92,7 @@ public final class OfflineAcceptanceInstrumentedTest {
             try {
                 if (path.endsWith("/capabilities")) {
                     return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
-                            + "\"registryVersion\":1,\"minAppVersionCode\":0,"
+                            + "\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + ",\"minAppVersionCode\":0,"
                             + "\"enrolment\":{\"teacher\":true,\"parent\":true},"
                             + "\"enrolmentTestAccountsOnly\":"
                             + enrolmentTestAccountsOnly + ","
@@ -129,7 +129,7 @@ public final class OfflineAcceptanceInstrumentedTest {
                             + "\"validUntil\":\"2099-01-01T00:00:00.000Z\","
                             + "\"windowDays\":30,\"signature\":\"fakesig\"},"
                             + "\"sync\":{\"epoch\":1,\"highWaterSeq\":10,"
-                            + "\"protocolVersion\":1,\"registryVersion\":1},"
+                            + "\"protocolVersion\":1,\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + "},"
                             + "\"requestId\":\"req_l\","
                             + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
                 }
@@ -259,7 +259,7 @@ public final class OfflineAcceptanceInstrumentedTest {
             page.put("epoch", 1);
             page.put("snapshotSeq", 10);
             page.put("dataScopeVersion", "scope1");
-            page.put("registryVersion", 1);
+            page.put("registryVersion", SyncEntityRegistry.REGISTRY_VERSION);
             page.put("rows", rows);
             page.put("nextCursor", JSONObject.NULL);
             page.put("complete", true);
@@ -587,6 +587,16 @@ public final class OfflineAcceptanceInstrumentedTest {
         control.examId = "e1";
         control.entryOpen = true;
         control.editOpen = true;
+        control.adminsCanEnter = true;
+        control.subjectTeachersCanEnter = true;
+        control.classTeachersCanEnter = true;
+        control.classTeachersAllSubjects = false;
+        control.adminsCanViewMarks = true;
+        control.subjectTeachersCanViewMarks = true;
+        control.classTeachersCanViewMarks = true;
+        control.adminsCanEditLocked = false;
+        control.subjectTeachersCanEditLocked = false;
+        control.classTeachersCanEditLocked = false;
         meta(control);
         database.structureDao().upsertMarkControls(
                 Collections.singletonList(control));

@@ -19,7 +19,7 @@ import static org.junit.Assert.fail;
 
 /**
  * A2 DAO tests for the inert structured database. In-memory except the
- * v1 file-creation test. allowMainThreadQueries is used ONLY here so the
+ * file-creation test. allowMainThreadQueries is used ONLY here so the
  * instrumentation thread can drive DAOs synchronously; production factory
  * (NativeDatabaseFactory) does not allow it.
  */
@@ -159,14 +159,14 @@ public final class MukuyuNativeDatabaseTest {
     }
 
     @Test
-    public void v1FileDatabaseCreatesAndReopens() {
+    public void fileDatabaseCreatesAtCurrentVersionAndReopens() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
-        String name = "mukuyu_native_v1_test.db";
+        String name = "mukuyu_native_file_test.db";
         context.deleteDatabase(name);
         MukuyuNativeDatabase fileDb = Room.databaseBuilder(context, MukuyuNativeDatabase.class, name)
             .allowMainThreadQueries().build();
         try {
-            assertEquals(2, fileDb.getOpenHelper().getWritableDatabase().getVersion());
+            assertEquals(3, fileDb.getOpenHelper().getWritableDatabase().getVersion());
             assertNotNull(fileDb.learnerDao());
             fileDb.close();
             fileDb = Room.databaseBuilder(context, MukuyuNativeDatabase.class, name)

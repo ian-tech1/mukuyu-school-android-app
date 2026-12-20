@@ -95,6 +95,18 @@ public final class MarksRepositoryInstrumentedTest {
         MarkControlEntity control = new MarkControlEntity();
         control.yearId = "y1"; control.termId = "t1"; control.examId = "e1";
         control.entryOpen = entryOpen; control.editOpen = entryOpen;
+        // Detailed permission flags as a registry v2 row carries them,
+        // consistent with entryOpen/editOpen above.
+        control.adminsCanEnter = entryOpen;
+        control.subjectTeachersCanEnter = entryOpen;
+        control.classTeachersCanEnter = entryOpen;
+        control.classTeachersAllSubjects = false;
+        control.adminsCanViewMarks = true;
+        control.subjectTeachersCanViewMarks = true;
+        control.classTeachersCanViewMarks = true;
+        control.adminsCanEditLocked = false;
+        control.subjectTeachersCanEditLocked = false;
+        control.classTeachersCanEditLocked = false;
         meta(control);
         db.structureDao().upsertMarkControls(Collections.singletonList(control));
     }
