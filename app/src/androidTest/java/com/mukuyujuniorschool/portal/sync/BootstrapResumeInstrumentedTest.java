@@ -567,9 +567,14 @@ public final class BootstrapResumeInstrumentedTest {
         manifest.completedAt = null;
         manifest.pagesComplete = false;
         manifestStore.save(ACCOUNT, manifest);
-        // Local data no longer matches the manifest promise.
+        // Local data no longer matches the manifest promise. The row
+        // must be genuinely missing: a tombstoned row still counts as
+        // downloaded, so tombstoning alone is not a disagreement.
         db.getOpenHelper().getWritableDatabase().execSQL(
-                "UPDATE learners SET is_tombstone = 1 WHERE account_id = ?",
+                "DELETE FROM marks WHERE account_id = ?",
+                new Object[]{ACCOUNT});
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM learners WHERE account_id = ?",
                 new Object[]{ACCOUNT});
         int callsBefore = server.bootstrapCalls;
         SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
