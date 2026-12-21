@@ -78,9 +78,9 @@ import java.util.Map;
  * <p>The learner picker is filled from LearnerRepository.search
  * (role-scoped: staff see the replica, parents linked children,
  * students themselves), not the gateway's unscoped name search, so a
- * parent never sees other learners' names here. The stream picker
- * lists every stream labelled "Grade - Stream" because the view has
- * no grade-change callback; ReportRepository rejects a stream that is
+ * parent never sees other learners' names here. Stream options
+ * carry their grade id and the view offers only the selected
+ * grade's streams; ReportRepository still rejects a stream that is
  * not in the chosen grade.
  */
 public final class ReportsModule implements ShellTabModule {
@@ -138,6 +138,9 @@ public final class ReportsModule implements ShellTabModule {
         private boolean busy;
         private File generatedFile;
         private String generatedTitle;
+        private ReportRepository.Bundle previewBundle;
+        private String previewFileStem;
+        private String previewTitle;
 
         Session(ShellModuleContext shell, ReportCardView view,
                 ReportFlags flags) {
@@ -214,11 +217,13 @@ public final class ReportsModule implements ShellTabModule {
                                 if (rows != null) {
                                     for (ShellDataGateway.Option stream
                                             : rows) {
-                                        String label = grade.label + " - "
-                                                + stream.label;
                                         streams.add(new ReportCardView
-                                                .Option(stream.id, label));
-                                        streamLabels.put(stream.id, label);
+                                                .Option(stream.id,
+                                                        stream.label,
+                                                        grade.id));
+                                        streamLabels.put(stream.id,
+                                                grade.label + " - "
+                                                        + stream.label);
                                     }
                                 }
                                 if (--remaining[0] == 0) {
@@ -349,7 +354,9 @@ public final class ReportsModule implements ShellTabModule {
                     return repository.individual(period, learnerId,
                             options());
                 }
-            });
+            }, "report-card-" + label(learnerLabels, learnerId, "learner"),
+                    "Report card - "
+                            + label(learnerLabels, learnerId, "learner"));
         }
 
         @Override public void onPreviewWholeClass(
@@ -361,7 +368,9 @@ public final class ReportsModule implements ShellTabModule {
                     return repository.wholeClass(period, gradeId, streamId,
                             options(), order);
                 }
-            });
+            }, "report-cards-" + label(streamLabels, streamId, "class"),
+                    "Report cards - "
+                            + label(streamLabels, streamId, "class"));
         }
 
         /**
@@ -370,7 +379,8 @@ public final class ReportsModule implements ShellTabModule {
          * surfaces as the repository's honest message (no marks /
          * not synced), never a blank official-looking sheet.
          */
-        private void preview(final Work<ReportRepository.Bundle> build) {
+        private void preview(final Work<ReportRepository.Bundle> build,
+                             final String fileStem, final String title) {
             if (repository == null) {
                 view.showMessage("Report data is still loading. Try again "
                         + "in a moment.");
@@ -409,6 +419,9 @@ public final class ReportsModule implements ShellTabModule {
                                 + "sync, so figures may change after "
                                 + "syncing.");
                     }
+                    previewBundle = bundle;
+                    previewFileStem = fileStem;
+                    previewTitle = title + " - " + bundle.periodLabel;
                     view.showSheetPreview(bundle, logo, note.toString());
                     view.showMessage("Preview ready. Download writes "
                             + "this sheet as a PDF from the same records.");
@@ -522,6 +535,57 @@ public final class ReportsModule implements ShellTabModule {
             int learners;
             String periodLabel;
             boolean hasPendingChanges;
+        }
+
+        @Override public void onPreviewShare() {
+            previewAction(new Runnable() {
+                @Override public void run() { onShare(); }
+            });
+        }
+
+        @Override public void onPreviewPrint() {
+            previewAction(new Runnable() {
+                @Override public void run() { onPrint(); }
+            });
+        }
+
+        @Override public void onPreviewDownload() {
+            previewAction(new Runnable() {
+                @Override public void run() { onSaveToDownloads(); }
+            });
+        }
+
+        /**
+         * Share/Print/Download from the preview card: write the
+         * previewed bundle's PDF (same ops as the sheet on screen),
+         * then run the existing file action on it.
+         */
+        private void previewAction(final Runnable action) {
+            if (previewBundle == null) {
+                view.showMessage("Preview a sheet first, then share, "
+                        + "print or download it.");
+                return;
+            }
+            final ReportRepository.Bundle bundle = previewBundle;
+            final String fileStem = previewFileStem;
+            final String title = previewTitle;
+            view.showMessage("Preparing this sheet as a PDF...");
+            run(new Work<File>() {
+                @Override public File run() throws Exception {
+                    File file = ReportFileActions.reportFile(
+                            shell.context, fileStem + ".pdf");
+                    ReportPdfWriter.write(bundle, file, null,
+                            shell.context);
+                    return file;
+                }
+            }, new Done<File>() {
+                @Override public void onDone(File file) {
+                    generatedFile = file;
+                    generatedTitle = title;
+                    view.setReportReady(true);
+                    action.run();
+                }
+            });
         }
 
         @Override public void onSaveAttendance(

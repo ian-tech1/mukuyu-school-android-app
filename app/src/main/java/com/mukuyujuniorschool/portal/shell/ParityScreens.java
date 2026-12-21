@@ -3127,9 +3127,10 @@ final class ParityScreens {
             body.addView(sheet, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT));
-            final Button zoom = host.actionButton("Zoom in", null);
+            final Button zoom = host.actionButton(sheet.zoomLabel(), null);
             zoom.setOnClickListener(view ->
                     zoom.setText(sheet.cycleZoom()));
+            sheet.setOnZoomChangedListener(label -> zoom.setText(label));
             body.addView(zoom);
             if (data.bundle.hasPendingChanges) {
                 body.addView(host.bodyText("Some marks are still "

@@ -55,7 +55,6 @@ public final class OfflineDataActivity extends Activity {
     private static final long AUTHORIZED_WORKSPACE_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final int REQUEST_CREATE_BACKUP = 4104;
     private static final int REQUEST_OPEN_BACKUP = 4105;
-    private static final int REQUEST_CREATE_REPORT = 4106;
     private OfflineCacheStore store;
     private TextView databaseStatusView;
     private TextView savedAtView;
@@ -78,7 +77,6 @@ public final class OfflineDataActivity extends Activity {
     private int authorizedWorkspaceLoadGeneration;
     private ExecutorService backupExecutor;
     private ProgressDialog backupProgress;
-    private File pendingReportFile;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -112,7 +110,7 @@ public final class OfflineDataActivity extends Activity {
         findViewById(R.id.offline_database_health_button).setOnClickListener(view -> runDatabaseHealthCheck());
         findViewById(R.id.offline_help_button).setOnClickListener(view -> startActivity(new android.content.Intent(this, OfflineHelpActivity.class)));
         findViewById(R.id.offline_mark_entry_button).setOnClickListener(view -> openMarkEditor());
-        findViewById(R.id.offline_report_button).setOnClickListener(view -> createOfflineReport());
+        findViewById(R.id.offline_report_button).setOnClickListener(view -> openNativeReportCards());
         findViewById(R.id.offline_pending_review_button).setOnClickListener(view -> reviewPendingOperations());
         findViewById(R.id.offline_backup_button).setOnClickListener(view -> createBackupDocument());
         findViewById(R.id.offline_restore_button).setOnClickListener(view -> openBackupPicker());
@@ -189,7 +187,7 @@ public final class OfflineDataActivity extends Activity {
             notesPreview.setText("Cached term notes unavailable.");
             pendingStatusView.setText("Pending mark status is unavailable because the local database could not be opened. No local data was erased.");
             findViewById(R.id.offline_mark_entry_button).setEnabled(false);
-            findViewById(R.id.offline_report_button).setEnabled(false);
+            findViewById(R.id.offline_report_button).setEnabled(true);
             findViewById(R.id.offline_pending_review_button).setEnabled(false);
             return;
         }
@@ -233,7 +231,7 @@ public final class OfflineDataActivity extends Activity {
                 }
                 refreshPendingStatus();
                 findViewById(R.id.offline_mark_entry_button).setEnabled(false);
-                findViewById(R.id.offline_report_button).setEnabled(false);
+                findViewById(R.id.offline_report_button).setEnabled(true);
                 findViewById(R.id.offline_backup_button).setEnabled(true);
                 findViewById(R.id.offline_restore_button).setEnabled(true);
                 countsView.setText("Sign in online to prepare the encrypted, role-authorized portal cache. Enrolled mark editing requires the separate approved edit snapshot and server authorization.");
@@ -285,7 +283,7 @@ public final class OfflineDataActivity extends Activity {
             notesPreview.setText("Cached term notes unavailable.");
             pendingStatusView.setText("Pending mark status could not be opened securely. The saved queue was not cleared.");
             findViewById(R.id.offline_mark_entry_button).setEnabled(false);
-            findViewById(R.id.offline_report_button).setEnabled(false);
+            findViewById(R.id.offline_report_button).setEnabled(true);
             findViewById(R.id.offline_backup_button).setEnabled(true);
             findViewById(R.id.offline_restore_button).setEnabled(true);
         }
@@ -634,59 +632,36 @@ public final class OfflineDataActivity extends Activity {
         updateSelectedMark(scoreInput, currentMarkHint, learnerSpinner, subjectSpinner, examSpinner, yearSpinner, termSpinner);
     }
 
-    private void createOfflineReport() {
-        if (cachedSnapshot == null) {
-            Toast.makeText(this, "No cached academic records are available for a report PDF.", Toast.LENGTH_LONG).show();
+    /**
+     * Report cards live in the native reports module (the same
+     * sheet as the online portal). The old cached-snapshot plain
+     * PDF generator produced a different-looking sheet, so it was
+     * removed; this button opens the native Report cards tab.
+     */
+    private void openNativeReportCards() {
+        com.mukuyujuniorschool.portal.provisioning.ProvisioningState state =
+                new com.mukuyujuniorschool.portal.provisioning
+                        .ProvisioningState(this);
+        if (state.stage != com.mukuyujuniorschool.portal.provisioning
+                .ProvisioningState.Stage.READY
+                || state.accountId == null
+                || !com.mukuyujuniorschool.portal.shell.ShellFlags
+                        .fromContext(this).shellEnabled()) {
+            Toast.makeText(this,
+                    "Report cards are in the app's Report cards tab. "
+                            + "Finish offline setup first, then open "
+                            + "Report cards to preview, download, share "
+                            + "or print a sheet.",
+                    Toast.LENGTH_LONG).show();
             return;
         }
-        if (backupExecutor == null || backupExecutor.isShutdown()) return;
-        findViewById(R.id.offline_report_button).setEnabled(false);
-        backupExecutor.execute(() -> {
-            File generated = new File(getCacheDir(), "mukuyu-cached-report-cards.pdf");
-            String error = null;
-            try {
-                OfflineReportPdfGenerator.write(generated, cachedSnapshot);
-            } catch (Exception exception) {
-                error = exception.getMessage() == null ? "The cached report PDF could not be prepared." : exception.getMessage();
-            }
-            String finalError = error;
-            runOnUiThread(() -> {
-                findViewById(R.id.offline_report_button).setEnabled(true);
-                if (finalError != null) {
-                    Toast.makeText(this, finalError, Toast.LENGTH_LONG).show();
-                    return;
-                }
-                pendingReportFile = generated;
-                Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-                intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("application/pdf");
-                intent.putExtra(Intent.EXTRA_TITLE, "Mukuyu-cached-report-cards.pdf");
-                try {
-                    startActivityForResult(intent, REQUEST_CREATE_REPORT);
-                } catch (Exception exception) {
-                    generated.delete();
-                    pendingReportFile = null;
-                    Toast.makeText(this, "No file picker is available for the report PDF.", Toast.LENGTH_LONG).show();
-                }
-            });
-        });
-    }
-
-    private void savePendingReport(Uri target) {
-        File source = pendingReportFile;
-        pendingReportFile = null;
-        if (source == null || !source.exists()) return;
-        try (FileInputStream input = new FileInputStream(source); OutputStream output = getContentResolver().openOutputStream(target, "w")) {
-            if (output == null) throw new IOException("No output stream");
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = input.read(buffer)) != -1) output.write(buffer, 0, read);
-            output.flush();
-            source.delete();
-            Toast.makeText(this, "Cached report cards saved as a PDF.", Toast.LENGTH_LONG).show();
-        } catch (Exception exception) {
-            Toast.makeText(this, "The cached report PDF could not be saved.", Toast.LENGTH_LONG).show();
+        Intent shell = new Intent(this, NativeShellActivity.class);
+        shell.putExtra(NativeShellActivity.EXTRA_ACCOUNT_ID, state.accountId);
+        if (state.role != null) {
+            shell.putExtra(NativeShellActivity.EXTRA_ROLE, state.role);
         }
+        shell.putExtra(NativeShellActivity.EXTRA_ROUTE, "reports");
+        startActivity(shell);
     }
 
     private void updateSelectedMark(EditText scoreInput, TextView hint, Spinner learnerSpinner,
@@ -1249,13 +1224,7 @@ public final class OfflineDataActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQUEST_CREATE_REPORT) {
-            if (resultCode == RESULT_OK && data != null && data.getData() != null) savePendingReport(data.getData());
-            else {
-                if (pendingReportFile != null) pendingReportFile.delete();
-                pendingReportFile = null;
-            }
-        } else if (requestCode == REQUEST_CREATE_BACKUP) {
+        if (requestCode == REQUEST_CREATE_BACKUP) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) promptExportPassphrase(data.getData());
         } else if (requestCode == REQUEST_OPEN_BACKUP && resultCode == RESULT_OK && data != null && data.getData() != null) {
             promptRestorePassphrase(data.getData());
