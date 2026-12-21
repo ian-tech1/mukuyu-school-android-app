@@ -61,6 +61,17 @@ public final class OfflineEnrollmentDiagnosticsTest {
     }
 
     @Test
+    public void databaseCauseCategoryIsSafeAndSpecific() {
+        assertEquals("db-constraint", OfflineEnrollmentDiagnostics.categoryFor(
+            new IllegalStateException("SQLiteConstraintException: UNIQUE constraint failed: offline_state.id")));
+        assertEquals("db-schema", OfflineEnrollmentDiagnostics.categoryFor(
+            new IllegalStateException("no such table: local_first_operations")));
+        String diagnostic = OfflineEnrollmentDiagnostics.forException(new IllegalStateException(
+            "SQLiteConstraintException: UNIQUE constraint failed"));
+        assertTrue(diagnostic.contains("Diagnostic: db-constraint"));
+    }
+
+    @Test
     public void enrollmentTokenValidationIsStrictAndSharedWithStorageBoundary() {
         assertTrue(OfflineCacheStore.isValidOfflineSyncToken(
             "token-abcdefghijklmnopqrstuvwxyz-1234567890-ABCD"));

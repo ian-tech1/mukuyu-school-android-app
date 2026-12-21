@@ -174,9 +174,6 @@ public final class OfflineCacheStore {
                 if (!dao.saveTokenCipherForActor(encrypted, actorHash)) {
                     throw new GeneralSecurityException("The signed-in account changed while offline edits are pending. Synchronize or clear those edits before changing accounts.");
                 }
-                // Reuse the same authenticated ciphertext for a database retry;
-                // never re-encrypt the token solely because SQLite was busy.
-                dao.saveTokenCipher(encrypted, actorHash);
                 return;
             } catch (GeneralSecurityException failure) {
                 throw failure;
@@ -201,8 +198,11 @@ public final class OfflineCacheStore {
         while (current != null) {
             String type = current.getClass().getSimpleName().toLowerCase(Locale.ROOT);
             String message = current.getMessage() == null ? "" : current.getMessage().toLowerCase(Locale.ROOT);
-            if (type.contains("busy") || type.contains("locked")
-                || message.contains("database is locked") || message.contains("database busy")) return true;
+            if (type.contains("busy") || type.contains("locked") || type.contains("constraint")
+                || type.contains("readonly") || type.contains("ioexception")
+                || message.contains("database is locked") || message.contains("database busy")
+                || message.contains("unique constraint") || message.contains("readonly database")
+                || message.contains("disk i/o")) return true;
             current = current.getCause();
         }
         return false;
@@ -397,6 +397,16 @@ public final class OfflineCacheStore {
                         + preservationFailure.getClass().getSimpleName()
                         + "); the authenticated workspace was still saved.");
                 }
+            }
+            // Android CursorWindow (~2 MB) cannot read back an oversized
+            // single-row blob: preserved module caches must never make the
+            // authorization envelope unreadable. Module caches are
+            // re-fetchable GET snapshots; drop them before the core save.
+            if (workspace.toString().getBytes(StandardCharsets.UTF_8).length > 1_500_000
+                    && workspace.has("moduleCaches")) {
+                workspace.remove("moduleCaches");
+                workspace = AuthorizedWorkspaceValidator.validate(actorId, workspace.toString());
+                Log.w("OfflineCacheStore", "Dropped preserved module caches to keep the workspace envelope readable.");
             }
             String timestamp = currentTimestamp();
             byte[] encrypted = encrypt(workspace.toString());

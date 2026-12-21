@@ -20,6 +20,15 @@ public final class OverviewController {
         void onError(String message);
     }
 
+    /**
+     * If the gateway/database never calls back, surface an inline
+     * error (with Retry in the UI) instead of leaving the Overview
+     * sections on their loading placeholder forever. A result that
+     * still arrives after the timeout is delivered and replaces the
+     * error, so a merely slow device is not punished.
+     */
+    static final long LOAD_TIMEOUT_MS = 20_000L;
+
     private final ShellDataGateway gateway;
     private final String accountId;
     private final String schoolId;
@@ -38,6 +47,33 @@ public final class OverviewController {
                      final Callback callback) {
         final int loadToken = ++token;
         if (pending != null) main.removeCallbacks(pending);
+        // finished[0] flips once a real result/error is delivered;
+        // the timeout error deliberately does not set it, so a late
+        // result can still replace the timeout message.
+        final boolean[] finished = new boolean[1];
+        final Callback guarded = new Callback() {
+            @Override public void onResult(
+                    OverviewAnalytics.Result result) {
+                if (finished[0]) return;
+                finished[0] = true;
+                callback.onResult(result);
+            }
+
+            @Override public void onError(String message) {
+                if (finished[0]) return;
+                finished[0] = true;
+                callback.onError(message);
+            }
+        };
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (loadToken == token && !finished[0]) {
+                    callback.onError("loading the figures on this "
+                            + "device timed out. Tap Retry, or reopen "
+                            + "Overview if it keeps happening.");
+                }
+            }
+        }, LOAD_TIMEOUT_MS);
         pending = new Runnable() {
             @Override public void run() {
                 if (loadToken != token) return;
@@ -47,7 +83,7 @@ public final class OverviewController {
                                     final MukuyuNativeDatabase db) {
                                 if (loadToken != token) return;
                                 if (db == null) {
-                                    callback.onError("Overview figures are "
+                                    guarded.onError("Overview figures are "
                                             + "not available on this device "
                                             + "yet.");
                                     return;
@@ -65,19 +101,19 @@ public final class OverviewController {
                                             Boolean value) {
                                         if (loadToken != token) return;
                                         if (holder[0] == null) {
-                                            callback.onError("Overview "
+                                            guarded.onError("Overview "
                                                     + "figures could not be "
                                                     + "computed on this "
                                                     + "device.");
                                         } else {
-                                            callback.onResult(holder[0]);
+                                            guarded.onResult(holder[0]);
                                         }
                                     }
 
                                     @Override public void onError(
                                             String message) {
                                         if (loadToken == token) {
-                                            callback.onError(message);
+                                            guarded.onError(message);
                                         }
                                     }
                                 });
@@ -85,7 +121,7 @@ public final class OverviewController {
 
                             @Override public void onError(String message) {
                                 if (loadToken == token) {
-                                    callback.onError(message);
+                                    guarded.onError(message);
                                 }
                             }
                         });

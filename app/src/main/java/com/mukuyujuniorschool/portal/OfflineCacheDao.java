@@ -41,8 +41,8 @@ public interface OfflineCacheDao {
     @Query("DELETE FROM authorized_workspace_cache")
     void clearAuthorizedWorkspace();
 
-    @Insert(onConflict = OnConflictStrategy.ABORT)
-    void insertState(OfflineStateEntity state);
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    long insertState(OfflineStateEntity state);
 
     @Query("UPDATE offline_state SET token_cipher = :cipher, token_actor_hash = :actorHash WHERE id = 1")
     int updateToken(byte[] cipher, String actorHash);
@@ -53,7 +53,11 @@ public interface OfflineCacheDao {
     @Transaction
     default void saveTokenCipher(byte[] cipher, String actorHash) {
         if (updateToken(cipher, actorHash) == 0) {
+            // IGNORE + re-update: a concurrent first save (bridge + worker
+            // store instances) must not abort with a UNIQUE constraint and
+            // must never REPLACE/wipe snapshot fields on the existing row.
             insertState(new OfflineStateEntity(1, cipher, actorHash, null, null, null));
+            updateToken(cipher, actorHash);
         }
     }
 
@@ -72,6 +76,7 @@ public interface OfflineCacheDao {
     default void saveSnapshotCipher(byte[] cipher, String savedAt, String actorHash) {
         if (updateSnapshot(cipher, savedAt, actorHash) == 0) {
             insertState(new OfflineStateEntity(1, null, null, cipher, actorHash, savedAt));
+            updateSnapshot(cipher, savedAt, actorHash);
         }
     }
 
