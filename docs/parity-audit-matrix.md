@@ -260,3 +260,31 @@ report sheet preview/order, mail/class newsletters/timetable
 editing/fees online-only, report QR not synced. Exact parity and
 purely-offline remain unproven until Ian's device comparison and
 airplane-mode Gate 0 pass.
+
+### Live portal inventory corrections (2026-12-21, Ian logged in)
+
+Ground truth: drawer 17 items (Overview, Textbooks, Learners,
+Enter marks, Timetable, School Services, Documents, Parents
+Feedback, Notifications, Newsletters, Analysis, Report cards,
+Mark lists, Students progress, Staff, Mail log, Settings) —
+offline drawer matches exactly. Top bar centre TERM / Network /
+"Offline copy" / Notifications / Newsletters, right module label
++ Colour + Display — offline header now shows Offline copy pill
+and module label at wide width (hidden narrow, no clipping).
+NO bottom navigation online: app utility bar slimmed to 52dp
+clearly-app-chrome, identical online/offline. Floating Music
+pill overlaps content online — overlap bug not replicated.
+Known arrangement gaps vs inventory: Overview Interventions
+(21 tiles + 10 advanced insights online; offline subset),
+Learners Report code column + per-row actions (report code not
+synced), Mark lists offline merit table is an extra (online has
+no preview), Students progress downloads disabled online,
+Settings narrow left column online.
+
+Online errors needing Ian approval to fix on the website
+(mukuyujs merge deploys production): read-only-offline grouping
+while online; Room persistence warnings in School Services /
+Parents Feedback; duplicated NORTH/SOUTH streams + quick-select
+chips in Textbooks; stretched New pill in Parents Feedback;
+empty Timetable/Documents; Music pill overlap; login card low /
+heading wrap / yellow truncation / Browser tip overlap.

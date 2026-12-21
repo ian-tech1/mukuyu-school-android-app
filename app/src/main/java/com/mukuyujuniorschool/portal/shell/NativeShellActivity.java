@@ -94,6 +94,7 @@ public final class NativeShellActivity extends Activity {
     private SyncStatusView syncStatusView;
     private PortalBackground backdrop;
     private TextView headerTerm;
+    private TextView headerModule;
     private TextView headerNotifBadge;
     private TextView headerNewsBadge;
     String dashboardName;
@@ -182,14 +183,15 @@ public final class NativeShellActivity extends Activity {
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
-        // Identical to the online app bottom bar (activity_main.xml):
-        // 56dp brand-navy bar, 48dp navy-light buttons, 3dp side
-        // padding, 9sp paper labels: Back, Home, Refresh, Sync,
-        // Offline, Updates, Downloads. No divider (online has none).
+        // Slim app chrome, identical online/offline: the portal has
+        // NO bottom navigation bar online (2026-12-21 live tour), so
+        // this stays clearly app chrome — 52dp brand-navy, 44dp
+        // navy-light buttons, 9sp paper labels: Back, Home, Refresh,
+        // Sync, Offline, Updates, Downloads.
         bottomBar.setBackgroundColor(BrandTokens.NAVY);
         bottomBar.setPadding(dp(3), dp(4), dp(3), dp(4));
         root.addView(bottomBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
 
         setContentView(root);
         buildBottomBar();
@@ -275,6 +277,10 @@ public final class NativeShellActivity extends Activity {
         loadToken++;
         if (backdrop != null) backdrop.setRoute(routeKey);
         if (headerTerm != null) headerTerm.setText(headerTermLabel());
+        if (headerModule != null) {
+            ShellTabs.Tab tab = ShellTabs.byRouteKey(routeKey);
+            headerModule.setText(tab == null ? "" : tab.title);
+        }
         // Keep the backdrop (child 0); replace only the route view.
         while (content.getChildCount() > 1) content.removeViewAt(1);
         content.addView(routeContent(routeKey), new FrameLayout.LayoutParams(
@@ -1777,12 +1783,49 @@ public final class NativeShellActivity extends Activity {
         network.setPadding(dp(8), 0, dp(8), 0);
         header.addView(network, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)));
+        if (wide) {
+            // Live portal top bar centre: TERM, Network, "Offline
+            // copy", Notifications, Newsletters (2026-12-21 tour).
+            TextView offlineCopy = new TextView(this);
+            offlineCopy.setText("Offline copy");
+            offlineCopy.setTextSize(11);
+            offlineCopy.setTypeface(PortalUi.sans(this, 600));
+            offlineCopy.setTextColor(BrandTokens.WARN);
+            offlineCopy.setGravity(Gravity.CENTER);
+            offlineCopy.setSingleLine(true);
+            offlineCopy.setBackground(PortalUi.rounded(
+                    BrandTokens.withAlpha(BrandTokens.WARN, 18),
+                    BrandTokens.withAlpha(BrandTokens.WARN, 70), 999, this));
+            offlineCopy.setPadding(dp(8), 0, dp(8), 0);
+            LinearLayout.LayoutParams copyParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
+            copyParams.leftMargin = dp(6);
+            header.addView(offlineCopy, copyParams);
+        }
         headerNotifBadge = headerPill(header, "\uD83D\uDD14",
                 wide ? "Notifications" : null, "Notifications",
                 () -> selectRoute("notifications", true));
         headerNewsBadge = headerPill(header, "\uD83D\uDCF0",
                 wide ? "Newsletters" : null, "Newsletters",
                 () -> selectRoute("newsletters", true));
+        if (wide) {
+            // Live portal right side: current module label, then
+            // Colour and Display pills.
+            headerModule = new TextView(this);
+            ShellTabs.Tab current = ShellTabs.byRouteKey(selectedRouteKey);
+            headerModule.setText(current == null ? "" : current.title);
+            headerModule.setTextSize(12);
+            headerModule.setTypeface(PortalUi.sans(this, 600));
+            headerModule.setTextColor(BrandTokens.MUTED);
+            headerModule.setSingleLine(true);
+            LinearLayout.LayoutParams moduleParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            moduleParams.leftMargin = dp(10);
+            header.addView(headerModule, moduleParams);
+        }
         headerPill(header, "\uD83C\uDFA8", wide ? "Colour" : null,
                 "Colour settings", () -> selectRoute("settings", true));
         headerPill(header, "\u2699", wide ? "Display" : null,
@@ -1983,7 +2026,7 @@ public final class NativeShellActivity extends Activity {
         button.setSingleLine(true);
         button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setTypeface(PortalUi.sans(this, 400));
-        button.setMinHeight(dp(48));
+        button.setMinHeight(dp(44));
         button.setIncludeFontPadding(false);
         button.setTextColor(BrandTokens.ON_NAVY);
         button.setBackground(PortalUi.rounded(
