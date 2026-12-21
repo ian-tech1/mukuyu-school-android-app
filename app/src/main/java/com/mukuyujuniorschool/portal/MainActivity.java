@@ -892,6 +892,7 @@ public class MainActivity extends Activity {
             applyUserAgent(portalWebView.getSettings());
             portalWebView.reload();
         }
+        refreshConnectionStatus();
         Toast.makeText(this, desktop
             ? "Desktop view — exactly like a computer browser. Long-press full screen for phone view."
             : "Phone view — like the site in a phone browser. Long-press full screen for desktop view.",
@@ -2480,7 +2481,10 @@ public class MainActivity extends Activity {
         if (connectionStatus == null) return;
         boolean online = OfflineReadiness.isNetworkAvailable(this);
         String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
-        connectionStatus.setText(online ? "● Online" : "● Offline");
+        // Visible display-mode indicator: desktop is the default and
+        // the mode Ian asked for; phone view can never hide silently.
+        connectionStatus.setText((online ? "● Online" : "● Offline")
+            + (isDesktopMode() ? " · Desktop" : " · Phone"));
         connectionStatus.setTextColor(getColorCompat(online ? R.color.connection_online : R.color.connection_offline));
         connectionStatus.setContentDescription(readiness);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readiness);
