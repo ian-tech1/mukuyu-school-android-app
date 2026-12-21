@@ -183,6 +183,110 @@ public final class PortalUi {
         return value * context.getResources().getDisplayMetrics().density;
     }
 
+    /** Rounded fill whose disabled state is 50% (portal disabled:opacity-50). */
+    public static android.graphics.drawable.Drawable roundedState(int fill,
+            int stroke, float radiusDp, Context context) {
+        android.graphics.drawable.StateListDrawable states =
+                new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled},
+                rounded(BrandTokens.withAlpha(fill, 128),
+                        stroke == 0 ? 0 : BrandTokens.withAlpha(stroke, 128),
+                        radiusDp, context));
+        states.addState(new int[]{}, rounded(fill, stroke, radiusDp, context));
+        return states;
+    }
+
+    /** Input background: line border, info border on focus (portal focus:border-info). */
+    public static android.graphics.drawable.Drawable inputBackground(
+            Context context) {
+        android.graphics.drawable.StateListDrawable states =
+                new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[]{android.R.attr.state_focused},
+                rounded(BrandTokens.CARD, BrandTokens.INFO, RADIUS_MD, context));
+        states.addState(new int[]{},
+                rounded(BrandTokens.CARD, BrandTokens.LINE, RADIUS_MD, context));
+        return states;
+    }
+
+    /** 1dp bottom border over a fill (portal table row border-t line). */
+    public static android.graphics.drawable.Drawable bottomBorder(int fill,
+            int border, Context context) {
+        final int strokePx = Math.max(1, dp(context, 1));
+        return new android.graphics.drawable.Drawable() {
+            private final android.graphics.Paint paint =
+                    new android.graphics.Paint();
+            @Override public void draw(android.graphics.Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                paint.setColor(fill);
+                canvas.drawRect(b, paint);
+                paint.setColor(border);
+                canvas.drawRect(b.left, b.bottom - strokePx, b.right,
+                        b.bottom, paint);
+            }
+            @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+            @Override public void setColorFilter(
+                    android.graphics.ColorFilter filter) {
+                paint.setColorFilter(filter);
+            }
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.OPAQUE;
+            }
+        };
+    }
+
+    /**
+     * Pad a root view by the system-bar insets (status/navigation/
+     * cutout) on top of its existing padding. targetSdk 35 draws
+     * edge-to-edge on Android 15+, so without this titles sit under
+     * the status-bar clock (Ian's Updates screenshot). API 23 safe:
+     * getSystemWindowInset* exists since API 20.
+     */
+    public static void applySystemBarInsets(final View root) {
+        final int left = root.getPaddingLeft();
+        final int top = root.getPaddingTop();
+        final int right = root.getPaddingRight();
+        final int bottom = root.getPaddingBottom();
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public android.view.WindowInsets onApplyWindowInsets(
+                    View view, android.view.WindowInsets insets) {
+                view.setPadding(left + insets.getSystemWindowInsetLeft(),
+                        top + insets.getSystemWindowInsetTop(),
+                        right + insets.getSystemWindowInsetRight(),
+                        bottom + insets.getSystemWindowInsetBottom());
+                return insets;
+            }
+        });
+        root.requestApplyInsets();
+    }
+
+    /** Restyle an inflated/plain button as portal primary or ghost (h44, radius-md). */
+    public static void restyleButton(Button button, boolean primary) {
+        Context context = button.getContext();
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTypeface(sans(context, 600));
+        button.setTextColor(primary ? BrandTokens.PAPER : BrandTokens.INK);
+        button.setBackground(primary
+                ? roundedState(BrandTokens.NAVY, 0, RADIUS_MD, context)
+                : roundedState(BrandTokens.CARD, BrandTokens.LINE, RADIUS_MD, context));
+        button.setMinHeight(dp(context, CONTROL_HEIGHT_DP));
+        button.setPadding(dp(context, 16), dp(context, 8),
+                dp(context, 16), dp(context, 8));
+        button.setElevation(0);
+        button.setStateListAnimator(null);
+    }
+
+    /** Restyle an inflated/plain text view with portal type. */
+    public static void restyleText(TextView view, float sizeSp, int weight,
+            int colour, boolean serif) {
+        view.setTextSize(sizeSp);
+        view.setTextColor(colour);
+        view.setTypeface(serif ? serif(view.getContext(), weight)
+                : sans(view.getContext(), weight));
+        view.setLineSpacing(0, sizeSp >= 30 ? 1.2f : sizeSp >= 24 ? 1.33f
+                : sizeSp >= 20 ? 1.4f : 1.43f);
+    }
+
     public static GradientDrawable rounded(int fill, int stroke,
             float radiusDp, Context context) {
         GradientDrawable drawable = new GradientDrawable();
@@ -231,7 +335,7 @@ public final class PortalUi {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.topMargin = dp(context, 12);
+        params.topMargin = dp(context, 16);
         card.setLayoutParams(params);
         return card;
     }
@@ -261,6 +365,115 @@ public final class PortalUi {
                     }
                 });
         if (card.isAttachedToWindow()) animator.start();
+    }
+
+    /**
+     * Lucide-style stroke icon (portal header/drawer icons are
+     * 16dp, 2dp stroke, round caps, navy/paper — never emoji).
+     * Names: menu, x, bell, newspaper, palette, sliders.
+     */
+    public static android.widget.ImageView icon(Context context,
+            final String name, final int colour, int sizeDp) {
+        android.widget.ImageView view = new android.widget.ImageView(context);
+        final float density = context.getResources()
+                .getDisplayMetrics().density;
+        view.setImageDrawable(new android.graphics.drawable.Drawable() {
+            private final android.graphics.Paint paint =
+                    new android.graphics.Paint(
+                            android.graphics.Paint.ANTI_ALIAS_FLAG);
+            @Override public void draw(android.graphics.Canvas canvas) {
+                android.graphics.Rect b = getBounds();
+                float u = Math.min(b.width(), b.height()) / 24f;
+                float ox = b.centerX() - 12f * u;
+                float oy = b.centerY() - 12f * u;
+                paint.setColor(colour);
+                paint.setStyle(android.graphics.Paint.Style.STROKE);
+                paint.setStrokeWidth(2f * u);
+                paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+                paint.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+                android.graphics.Path path = new android.graphics.Path();
+                if ("menu".equals(name)) {
+                    line(canvas, ox, oy, u, 4, 6, 20, 6);
+                    line(canvas, ox, oy, u, 4, 12, 20, 12);
+                    line(canvas, ox, oy, u, 4, 18, 20, 18);
+                } else if ("x".equals(name)) {
+                    line(canvas, ox, oy, u, 18, 6, 6, 18);
+                    line(canvas, ox, oy, u, 6, 6, 18, 18);
+                } else if ("bell".equals(name)) {
+                    path.moveTo(ox + 6 * u, oy + 8 * u);
+                    path.cubicTo(ox + 6 * u, oy + 4.5f * u, ox + 8.7f * u,
+                            oy + 3 * u, ox + 12 * u, oy + 3 * u);
+                    path.cubicTo(ox + 15.3f * u, oy + 3 * u, ox + 18 * u,
+                            oy + 4.5f * u, ox + 18 * u, oy + 8 * u);
+                    path.lineTo(ox + 18 * u, oy + 16 * u);
+                    path.lineTo(ox + 19.5f * u, oy + 19 * u);
+                    path.lineTo(ox + 4.5f * u, oy + 19 * u);
+                    path.lineTo(ox + 6 * u, oy + 16 * u);
+                    path.close();
+                    canvas.drawPath(path, paint);
+                    path.reset();
+                    path.arcTo(new android.graphics.RectF(ox + 9.5f * u,
+                            oy + 18 * u, ox + 14.5f * u, oy + 23 * u),
+                            20, 140);
+                    canvas.drawPath(path, paint);
+                } else if ("newspaper".equals(name)) {
+                    canvas.drawRoundRect(new android.graphics.RectF(
+                            ox + 3 * u, oy + 5 * u, ox + 17 * u,
+                            oy + 19 * u), 2 * u, 2 * u, paint);
+                    path.moveTo(ox + 17 * u, oy + 8 * u);
+                    path.lineTo(ox + 20 * u, oy + 8 * u);
+                    path.lineTo(ox + 20 * u, oy + 17 * u);
+                    path.cubicTo(ox + 20 * u, oy + 19 * u, ox + 18.5f * u,
+                            oy + 20 * u, ox + 17 * u, oy + 19 * u);
+                    canvas.drawPath(path, paint);
+                    line(canvas, ox, oy, u, 7, 9, 13, 9);
+                    line(canvas, ox, oy, u, 7, 13, 13, 13);
+                    line(canvas, ox, oy, u, 7, 17, 11, 17);
+                } else if ("palette".equals(name)) {
+                    canvas.drawCircle(ox + 12 * u, oy + 12 * u, 9 * u, paint);
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    float[][] dots = {{8, 10}, {12, 7.5f}, {16, 10},
+                            {15.5f, 15}};
+                    for (float[] dot : dots) {
+                        canvas.drawCircle(ox + dot[0] * u, oy + dot[1] * u,
+                                1.1f * u, paint);
+                    }
+                } else if ("sliders".equals(name)) {
+                    line(canvas, ox, oy, u, 4, 7, 20, 7);
+                    line(canvas, ox, oy, u, 4, 12, 20, 12);
+                    line(canvas, ox, oy, u, 4, 17, 20, 17);
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    paint.setColor(BrandTokens.CARD);
+                    canvas.drawCircle(ox + 9 * u, oy + 7 * u, 2.2f * u, paint);
+                    canvas.drawCircle(ox + 15 * u, oy + 12 * u, 2.2f * u, paint);
+                    canvas.drawCircle(ox + 8 * u, oy + 17 * u, 2.2f * u, paint);
+                    paint.setStyle(android.graphics.Paint.Style.STROKE);
+                    paint.setColor(colour);
+                    canvas.drawCircle(ox + 9 * u, oy + 7 * u, 2.2f * u, paint);
+                    canvas.drawCircle(ox + 15 * u, oy + 12 * u, 2.2f * u, paint);
+                    canvas.drawCircle(ox + 8 * u, oy + 17 * u, 2.2f * u, paint);
+                }
+            }
+            private void line(android.graphics.Canvas canvas, float ox,
+                    float oy, float u, float x1, float y1, float x2,
+                    float y2) {
+                canvas.drawLine(ox + x1 * u, oy + y1 * u, ox + x2 * u,
+                        oy + y2 * u, paint);
+            }
+            @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); }
+            @Override public void setColorFilter(
+                    android.graphics.ColorFilter filter) {
+                paint.setColorFilter(filter);
+            }
+            @Override public int getOpacity() {
+                return android.graphics.PixelFormat.TRANSLUCENT;
+            }
+        });
+        view.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(context, sizeDp), dp(context, sizeDp)));
+        view.setImportantForAccessibility(
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return view;
     }
 
     /** 1dp line divider (header/drawer/table borders). */
@@ -299,7 +512,8 @@ public final class PortalUi {
         view.setTextColor(BrandTokens.NAVY_HEADING);
         view.setTextSize(sizeSp);
         view.setTypeface(serif(context, 600));
-        view.setLineSpacing(0, 1.08f);
+        view.setLineSpacing(0, sizeSp >= 30 ? 1.2f
+                : sizeSp >= 24 ? 1.33f : 1.4f);
         return view;
     }
 
@@ -315,7 +529,7 @@ public final class PortalUi {
         view.setTextColor(BrandTokens.INK);
         view.setTextSize(14);
         view.setTypeface(sans(context, 400));
-        view.setLineSpacing(0, 1.25f);
+        view.setLineSpacing(0, 1.43f);
         return view;
     }
 
@@ -363,7 +577,7 @@ public final class PortalUi {
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(textColour);
-        view.setTextSize(12);
+        view.setTextSize(14);
         view.setTypeface(sans(context, 700));
         view.setGravity(Gravity.CENTER);
         view.setBackground(rounded(fill, 0, 999, context));
@@ -381,7 +595,7 @@ public final class PortalUi {
     public static Button primaryButton(Context context, String label) {
         Button button = baseButton(context, label);
         button.setTextColor(BrandTokens.PAPER);
-        button.setBackground(rounded(BrandTokens.NAVY, 0, RADIUS_MD, context));
+        button.setBackground(roundedState(BrandTokens.NAVY, 0, RADIUS_MD, context));
         return button;
     }
 
@@ -389,7 +603,7 @@ public final class PortalUi {
     public static Button secondaryButton(Context context, String label) {
         Button button = baseButton(context, label);
         button.setTextColor(BrandTokens.INK);
-        button.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE,
+        button.setBackground(roundedState(BrandTokens.CARD, BrandTokens.LINE,
                 RADIUS_MD, context));
         return button;
     }
@@ -401,6 +615,7 @@ public final class PortalUi {
         button.setBackground(rounded(BrandTokens.NAVY, 0, RADIUS_LG, context));
         button.setPadding(dp(context, 12), dp(context, 8),
                 dp(context, 12), dp(context, 8));
+        button.setMinHeight(dp(context, 36));
         return button;
     }
 
@@ -411,6 +626,7 @@ public final class PortalUi {
                 RADIUS_LG, context));
         button.setPadding(dp(context, 12), dp(context, 8),
                 dp(context, 12), dp(context, 8));
+        button.setMinHeight(dp(context, 36));
         return button;
     }
 
@@ -419,7 +635,7 @@ public final class PortalUi {
             int fill) {
         Button button = baseButton(context, label);
         button.setTextColor(BrandTokens.WHITE);
-        button.setBackground(rounded(fill, 0, RADIUS_MD, context));
+        button.setBackground(roundedState(fill, 0, RADIUS_MD, context));
         return button;
     }
 
@@ -436,6 +652,8 @@ public final class PortalUi {
         button.setPadding(dp(context, 16), dp(context, 8),
                 dp(context, 16), dp(context, 8));
         button.setContentDescription(label);
+        button.setElevation(0);
+        button.setStateListAnimator(null);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -447,8 +665,7 @@ public final class PortalUi {
     /** Portal inputClass: h44, radius-md, line border, card, px-12. */
     public static void styleInput(EditText field) {
         Context context = field.getContext();
-        field.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE,
-                RADIUS_MD, context));
+        field.setBackground(inputBackground(context));
         field.setTextColor(BrandTokens.INK);
         field.setHintTextColor(BrandTokens.PLACEHOLDER);
         field.setTextSize(14);

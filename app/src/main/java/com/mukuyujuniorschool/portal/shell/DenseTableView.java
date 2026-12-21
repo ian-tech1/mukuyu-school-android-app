@@ -175,7 +175,7 @@ public final class DenseTableView extends LinearLayout {
             }
             tableRow.setContentDescription(description.toString());
             tableRow.setFocusable(true);
-            tableRow.setMinimumHeight(dp(compact ? 32 : 48));
+            tableRow.setMinimumHeight(dp(compact ? 32 : 37));
             bodyTable.addView(tableRow);
             index++;
         }
@@ -189,12 +189,16 @@ public final class DenseTableView extends LinearLayout {
         view.setTextSize((header ? 12f : compact ? 12f : 14f) * zoom);
         view.setTextColor(header ? BrandTokens.MUTED : BrandTokens.INK);
         view.setTypeface(PortalUi.sans(getContext(), header ? 600 : 400));
-        if (header) view.setLetterSpacing(0.05f);
+        if (header) view.setLetterSpacing(0.025f);
         view.setGravity(Gravity.CENTER_VERTICAL);
         int horizontal = dp(compact ? 8 : 12);
         int vertical = dp(compact ? 4 : 8);
         view.setPadding(horizontal, vertical, horizontal, vertical);
-        view.setMinHeight(dp(compact ? 32 : 48));
+        view.setMinHeight(dp(compact ? 32 : header ? 33 : 37));
+        // Portal rows: border-t line over card (head sits on paper).
+        view.setBackground(PortalUi.bottomBorder(
+                header ? BrandTokens.PAPER : BrandTokens.CARD,
+                BrandTokens.LINE, getContext()));
         view.setSingleLine(false);
         TableRow.LayoutParams params = new TableRow.LayoutParams(
                 widthPx, TableRow.LayoutParams.WRAP_CONTENT);

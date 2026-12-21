@@ -240,7 +240,10 @@ public final class ReportsModule implements ShellTabModule {
             List<ReportCardView.Option> options =
                     new ArrayList<ReportCardView.Option>();
             for (LearnerRepository.Summary summary : results) {
-                String label = summary.fullName
+                String label = (summary.roll == null
+                        || summary.roll.trim().isEmpty() ? ""
+                        : summary.roll.trim() + ". ")
+                        + summary.fullName
                         + (summary.provisionalAdmission
                                 ? ""
                                 : " (" + summary.admissionNumber + ")")
@@ -519,6 +522,25 @@ public final class ReportsModule implements ShellTabModule {
             int learners;
             String periodLabel;
             boolean hasPendingChanges;
+        }
+
+        @Override public void onSaveAttendance(
+                final String learnerId, final String yearId,
+                final String termId, final Integer daysPresent,
+                final Integer daysExpected, final String conduct,
+                final String comment) {
+            run(new Work<Boolean>() {
+                @Override public Boolean run() throws Exception {
+                    repository.saveAttendance(learnerId, yearId, termId,
+                            daysPresent, daysExpected, conduct, comment);
+                    return Boolean.TRUE;
+                }
+            }, new Done<Boolean>() {
+                @Override public void onDone(Boolean value) {
+                    view.showMessage("Attendance and conduct saved on "
+                            + "this device and queued to sync.");
+                }
+            });
         }
 
         @Override public void onPreview() {

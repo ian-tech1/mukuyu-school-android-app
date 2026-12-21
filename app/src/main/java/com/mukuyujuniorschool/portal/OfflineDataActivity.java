@@ -24,6 +24,9 @@ import android.widget.TextView;
 import android.text.Editable;
 import android.text.TextWatcher;
 
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.NativeShellActivity;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -81,6 +84,9 @@ public final class OfflineDataActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_offline_data);
+        PortalUi.applySystemBarInsets(findViewById(R.id.offline_root));
+        PortalUi.restyleText((TextView) findViewById(R.id.offline_heading), 20, 600, BrandTokens.NAVY_HEADING, true);
+        restyleTree(findViewById(R.id.offline_root));
         databaseStatusView = findViewById(R.id.offline_database_status);
         savedAtView = findViewById(R.id.offline_saved_at);
         countsView = findViewById(R.id.offline_counts);
@@ -121,6 +127,39 @@ public final class OfflineDataActivity extends Activity {
         });
         loadAuthorizedWorkspaceAsync();
         renderSnapshot();
+    }
+
+    /** Portal type/buttons for every inflated control on this screen. */
+    private void restyleTree(View view) {
+        if (view instanceof Button) {
+            Button button = (Button) view;
+            boolean destructive = button.getId() == R.id.offline_clear_button;
+            boolean primary = button.getId() == R.id.offline_mark_entry_button
+                    || button.getId() == R.id.offline_report_button;
+            PortalUi.restyleButton(button, primary);
+            if (destructive) {
+                button.setBackground(PortalUi.roundedState(BrandTokens.BAD, 0,
+                        PortalUi.RADIUS_MD, this));
+                button.setTextColor(BrandTokens.WHITE);
+            }
+        } else if (view instanceof EditText) {
+            PortalUi.styleInput((EditText) view);
+        } else if (view instanceof TextView
+                && view.getId() != R.id.offline_heading) {
+            TextView text = (TextView) view;
+            PortalUi.restyleText(text, 14, 400,
+                    text.getId() == R.id.offline_saved_at
+                            ? BrandTokens.NAVY_HEADING
+                            : BrandTokens.MUTED_IN_CARD,
+                    text.getId() == R.id.offline_saved_at);
+            if (text.getId() == R.id.offline_saved_at) text.setTextSize(20);
+        }
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                restyleTree(group.getChildAt(i));
+            }
+        }
     }
 
     private void runDatabaseHealthCheck() {
@@ -460,16 +499,12 @@ public final class OfflineDataActivity extends Activity {
     }
 
     private Spinner addRecordSpinner(LinearLayout form, String label, List<RecordChoice> choices) {
-        TextView title = new TextView(this);
-        title.setText(label);
-        title.setTextColor(0xff174b78);
-        title.setTextSize(14);
-        title.setPadding(0, dp(8), 0, 0);
+        TextView title = PortalUi.filterLabel(this, label);
+        title.setPadding(0, dp(12), 0, dp(4));
         form.addView(title);
         Spinner spinner = new Spinner(this);
-        ArrayAdapter<RecordChoice> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, choices);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
+        PortalUi.styleSpinner(spinner);
+        spinner.setAdapter(PortalUi.spinnerAdapter(this, choices));
         form.addView(spinner);
         return spinner;
     }
@@ -523,10 +558,13 @@ public final class OfflineDataActivity extends Activity {
         Spinner termSpinner = addRecordSpinner(form, "Term", terms);
         TextView help = new TextView(this);
         help.setText("Only numeric marks from 0 to 100 with status ‘recorded’ are entered here. The saved change is local and pending until the server confirms it.");
-        help.setTextColor(0xff5a4b26);
+        help.setTextColor(BrandTokens.MUTED_IN_CARD);
+        help.setTypeface(PortalUi.sans(this, 400));
+        help.setTextSize(14);
         help.setPadding(0, dp(10), 0, dp(6));
         form.addView(help);
         EditText scoreInput = new EditText(this);
+        PortalUi.styleInput(scoreInput);
         scoreInput.setSingleLine(true);
         scoreInput.setInputType(InputType.TYPE_CLASS_NUMBER);
         scoreInput.setHint("Mark (0–100)");
@@ -1166,6 +1204,7 @@ public final class OfflineDataActivity extends Activity {
 
     private EditText passwordField(String hint) {
         EditText input = new EditText(this);
+        PortalUi.styleInput(input);
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         input.setHint(hint);

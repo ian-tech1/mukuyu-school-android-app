@@ -36,22 +36,17 @@ public final class FirstSyncView extends LinearLayout {
         super(context);
         setOrientation(VERTICAL);
         setBackgroundColor(BrandTokens.PAPER);
-        int padding = dp(24);
-        setPadding(padding, padding, padding, padding);
-
-        banner = new TextView(context);
-        banner.setTextSize(24);
-        banner.setTypeface(PortalUi.serif(context, 600));
-        banner.setTextColor(BrandTokens.NAVY_HEADING);
-        banner.setGravity(Gravity.CENTER);
+        // Portal main: px-16 py-24, eyebrow + serif h1, then card.
+        setPadding(dp(16), dp(24), dp(16), dp(24));
+        addView(PortalUi.eyebrow(context, "OFFLINE SETUP"));
+        banner = PortalUi.serifHeading(context, "", 30);
+        PortalUi.topMargin(banner, 4);
         addView(banner);
-
-        detail = new TextView(context);
-        detail.setTextSize(14);
-        detail.setTypeface(PortalUi.sans(context, 400));
-        detail.setTextColor(BrandTokens.MUTED_IN_CARD);
-        detail.setGravity(Gravity.CENTER);
-        addView(detail);
+        LinearLayout card = PortalUi.shadowCard(context);
+        PortalUi.topMargin(card, 16);
+        addView(card);
+        detail = PortalUi.muted(context, "");
+        card.addView(detail);
 
         progress = new ProgressBar(context, null,
                 android.R.attr.progressBarStyleHorizontal);
@@ -60,7 +55,12 @@ public final class FirstSyncView extends LinearLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         progressParams.topMargin = dp(20);
         progress.setLayoutParams(progressParams);
-        addView(progress);
+        progress.setProgressTintList(android.content.res.ColorStateList
+                .valueOf(BrandTokens.INFO));
+        progress.setProgressBackgroundTintList(
+                android.content.res.ColorStateList
+                        .valueOf(BrandTokens.LINE));
+        card.addView(progress);
 
         modules = new TextView(context);
         modules.setTextSize(14);
@@ -70,13 +70,13 @@ public final class FirstSyncView extends LinearLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         moduleParams.topMargin = dp(16);
         modules.setLayoutParams(moduleParams);
-        addView(modules);
+        card.addView(modules);
 
         actionButton = PortalUi.primaryButton(context, "Continue");
         actionButton.setOnClickListener(view -> {
             if (listener != null) listener.onRetryOrResume();
         });
-        addView(actionButton);
+        card.addView(actionButton);
 
         testButton = PortalUi.secondaryButton(context,
                 "Test offline readiness");
@@ -85,7 +85,7 @@ public final class FirstSyncView extends LinearLayout {
         testButton.setOnClickListener(view -> {
             if (listener != null) listener.onTestReadiness();
         });
-        addView(testButton);
+        card.addView(testButton);
 
         showStage(ProvisioningState.Stage.NOT_STARTED, "Offline mode not set up");
     }

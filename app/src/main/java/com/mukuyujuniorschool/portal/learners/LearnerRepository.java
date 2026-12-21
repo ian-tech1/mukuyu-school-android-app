@@ -583,26 +583,237 @@ public final class LearnerRepository {
         requireEnabled();
         db.runInTransaction(new Runnable() {
             @Override public void run() {
-                final LearnerEntity row = requireLearner(learnerId);
+                archiveInTransaction(learnerId, false);
+            }
+        });
+    }
+
+    /** Archive one learner inside the caller's Room transaction. */
+    private void archiveInTransaction(String learnerId,
+                                      boolean superAdminOnly) {
+        final LearnerEntity row = requireLearner(learnerId);
+        LearnerPolicy.Actor actor = actor();
+        if (superAdminOnly && !"super_admin".equals(actor.role)) {
+            throw new SecurityException(
+                    "Archiving selected learners is for the Super Admin.");
+        }
+        if (!LearnerPolicy.canArchive(actor, row.streamId)) {
+            throw new SecurityException("You cannot remove this learner.");
+        }
+        Long baseVersion = row.serverVersion == 0 ? null : row.serverVersion;
+        String baseHash = row.baseHash;
+        OutboxWriter writer = new OutboxWriter(db, accountId, schoolId);
+        writer.enqueue("learners", OutboxWriter.KIND_DELETE,
+                SyncEntityRegistry.entityKey(new String[]{row.id}),
+                null, baseVersion, baseHash, null,
+                new Runnable() {
+                    @Override public void run() {
+                        row.status = "archived";
+                        row.isTombstone = true;
+                        row.syncState = "pending";
+                        row.localUpdatedAt = SyncTime.nowIso();
+                        db.learnerDao().upsertLearner(row);
+                    }
+                });
+    }
+
+    /**
+     * Portal bulk card, offline: archive every selected learner in
+     * ONE transaction (Super Admin, as online). Any refusal rolls
+     * the whole batch back; historical marks are retained.
+     */
+    public int bulkArchive(final List<String> learnerIds) {
+        requireEnabled();
+        final List<String> ids = cleanIds(learnerIds);
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                for (String id : ids) archiveInTransaction(id, true);
+            }
+        });
+        return ids.size();
+    }
+
+    /**
+     * Portal bulk move, offline edition: move every selected
+     * learner to the destination grade/stream as ordinary learner
+     * upserts in ONE transaction. The portal destination academic
+     * year (a separate year placement) has no offline entity, so
+     * this changes the current placement only; the view says so.
+     * Every learner must have a roll on this device and the actor
+     * must be able to edit both streams, or nothing moves.
+     */
+    public int bulkMove(final List<String> learnerIds,
+                        final String gradeId, final String streamId) {
+        requireEnabled();
+        final List<String> ids = cleanIds(learnerIds);
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                requireGradeStream(gradeId, streamId);
                 LearnerPolicy.Actor actor = actor();
-                if (!LearnerPolicy.canArchive(actor, row.streamId)) {
-                    throw new SecurityException("You cannot remove this learner.");
+                // Validate the whole batch before queueing anything.
+                List<LearnerEntity> rows = new ArrayList<LearnerEntity>();
+                for (String id : ids) {
+                    LearnerEntity row = requireLearner(id);
+                    if (!LearnerPolicy.canEdit(actor, row.streamId,
+                            streamId)) {
+                        throw new SecurityException(
+                                "Only an admin, or the class teacher of "
+                                        + "both streams, can move these "
+                                        + "learners. Nothing was moved.");
+                    }
+                    if (parseRoll(row.roll) == null) {
+                        throw new IllegalStateException(
+                                "A selected learner's roll number is not "
+                                        + "saved on this device yet. Open "
+                                        + "that learner, enter the roll "
+                                        + "number and save, then move "
+                                        + "them. Nothing was moved.");
+                    }
+                    rows.add(row);
                 }
-                Long baseVersion = row.serverVersion == 0 ? null : row.serverVersion;
-                String baseHash = row.baseHash;
-                OutboxWriter writer = new OutboxWriter(db, accountId, schoolId);
-                writer.enqueue("learners", OutboxWriter.KIND_DELETE,
-                        SyncEntityRegistry.entityKey(new String[]{row.id}),
-                        null, baseVersion, baseHash, null,
-                        new Runnable() {
-                            @Override public void run() {
-                                row.status = "archived";
-                                row.isTombstone = true;
-                                row.syncState = "pending";
-                                row.localUpdatedAt = SyncTime.nowIso();
-                                db.learnerDao().upsertLearner(row);
-                            }
-                        });
+                OutboxWriter writer = new OutboxWriter(db, accountId,
+                        schoolId);
+                for (final LearnerEntity row : rows) {
+                    LearnerInput valid = LearnerValidation.validateLearner(
+                            new LearnerInput(row.fullName,
+                                    parseRoll(row.roll), row.gender,
+                                    gradeId, streamId,
+                                    row.admissionNumber));
+                    String keptAdmission = row.admissionNumber;
+                    applyInput(row, valid);
+                    if (valid.admissionNumber == null) {
+                        row.admissionNumber = keptAdmission;
+                    }
+                    row.syncState = "pending";
+                    row.localUpdatedAt = SyncTime.nowIso();
+                    Long baseVersion = row.serverVersion == 0
+                            ? null : Long.valueOf(row.serverVersion);
+                    writer.enqueue("learners", OutboxWriter.KIND_UPSERT,
+                            SyncEntityRegistry.entityKey(
+                                    new String[]{row.id}),
+                            learnerPayload(row, valid), baseVersion,
+                            row.baseHash, null, new Runnable() {
+                                @Override public void run() {
+                                    db.learnerDao().upsertLearner(row);
+                                }
+                            });
+                }
+            }
+        });
+        return ids.size();
+    }
+
+    private static List<String> cleanIds(List<String> learnerIds) {
+        List<String> ids = new ArrayList<String>();
+        if (learnerIds != null) {
+            for (String id : learnerIds) {
+                if (id != null && !id.trim().isEmpty()
+                        && !ids.contains(id.trim())) {
+                    ids.add(id.trim());
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Select one or more learners first.");
+        }
+        return ids;
+    }
+
+    /**
+     * Archived learners saved on this device (Super Admin, as
+     * online), newest name order. Includes learners archived on
+     * this device whose archive has not synced yet.
+     */
+    public List<Summary> archivedLearners(String query) {
+        LearnerPolicy.Actor actor = actor();
+        if (!"super_admin".equals(actor.role)) {
+            throw new SecurityException(
+                    "Archived learners are for the Super Admin.");
+        }
+        String needle = query == null ? "" : query.trim();
+        String pattern = "%" + escapeLike(needle) + "%";
+        List<Summary> out = new ArrayList<Summary>();
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT * FROM learners WHERE account_id = ?"
+                        + " AND status = 'archived'"
+                        + " AND (full_name LIKE ? ESCAPE '\\'"
+                        + " OR admission_number LIKE ? ESCAPE '\\')"
+                        + " ORDER BY full_name LIMIT 200",
+                new Object[]{accountId, pattern, pattern});
+        try {
+            java.util.Map<String, String> gradeNames = gradeNames();
+            java.util.Map<String, String> streamNames = streamNames();
+            while (cursor.moveToNext()) {
+                out.add(summary(learnerFrom(cursor), gradeNames,
+                        streamNames));
+            }
+        } finally {
+            cursor.close();
+        }
+        return out;
+    }
+
+    /**
+     * Restore an archived learner where the entity permits it
+     * offline: only while the archive is still a pending/failed
+     * outbox delete on this device, which is cancelled and the row
+     * reactivated in the same transaction. Once the archive has
+     * synced, status cannot change in a learner upsert (the server
+     * rejects it), so restoring is honestly online-only.
+     */
+    public void restoreArchived(final String learnerId) {
+        requireEnabled();
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                LearnerPolicy.Actor actor = actor();
+                if (!"super_admin".equals(actor.role)) {
+                    throw new SecurityException(
+                            "Restoring archived learners is for the "
+                                    + "Super Admin.");
+                }
+                if (learnerId == null || learnerId.trim().isEmpty()) {
+                    throw new IllegalArgumentException("Choose a learner.");
+                }
+                LearnerEntity row = db.learnerDao().learner(accountId,
+                        learnerId.trim());
+                if (row == null || !"archived".equals(row.status)) {
+                    throw new IllegalArgumentException(
+                            "That archived learner is not saved on this "
+                                    + "device.");
+                }
+                String entityKey = SyncEntityRegistry.entityKey(
+                        new String[]{row.id});
+                String deleteOperationId = null;
+                Cursor cursor = db.getOpenHelper().getWritableDatabase()
+                        .query("SELECT operation_id FROM outbox_operations"
+                                + " WHERE account_id = ?"
+                                + " AND entity = 'learners'"
+                                + " AND entity_key = ? AND kind = 'delete'"
+                                + " AND state IN ('pending', 'failed')"
+                                + " ORDER BY seq LIMIT 1",
+                                new Object[]{accountId, entityKey});
+                try {
+                    if (cursor.moveToFirst()) {
+                        deleteOperationId = cursor.getString(0);
+                    }
+                } finally {
+                    cursor.close();
+                }
+                if (deleteOperationId == null) {
+                    throw new IllegalStateException(
+                            "This learner's archive has already synced, "
+                                    + "so restoring them is done in the "
+                                    + "online school portal. Nothing was "
+                                    + "changed on this device.");
+                }
+                db.syncDao().deleteOutbox(accountId, deleteOperationId);
+                row.status = "active";
+                row.isTombstone = false;
+                row.syncState = pendingLearnerOperation(row.id) == null
+                        ? "clean" : "pending";
+                row.localUpdatedAt = SyncTime.nowIso();
+                db.learnerDao().upsertLearner(row);
             }
         });
     }

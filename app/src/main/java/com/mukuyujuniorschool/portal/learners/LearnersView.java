@@ -45,6 +45,15 @@ public final class LearnersView extends ScrollView {
         void onMoveLearner(String learnerId, int direction);
         /** Paste-import into the chosen grade/stream. */
         void onImport(String pasteText, String gradeId, String streamId);
+        /** Portal bulk card: move selected to grade/stream. */
+        void onBulkMove(List<String> learnerIds, String gradeId,
+                        String streamId);
+        /** Portal bulk card: archive selected (Super Admin). */
+        void onBulkArchive(List<String> learnerIds);
+        /** Portal archived card: restore one learner. */
+        void onRestoreArchived(String learnerId);
+        /** Portal archived card: reload archived list from device. */
+        void onRefreshArchived(String query);
     }
 
     /** Honest online-only copy for logins/reset (never faked offline). */
@@ -89,6 +98,31 @@ public final class LearnersView extends ScrollView {
     private List<LearnerRepository.Summary> lastResults =
             new ArrayList<LearnerRepository.Summary>();
     private boolean bindingFilters;
+    private final Button autoCreateButton;
+    private final LinearLayout promoteCard;
+    private final LinearLayout deleteCard;
+    private final LinearLayout bulkCard;
+    private final Spinner bulkGradeSpinner;
+    private final Spinner bulkStreamSpinner;
+    private final List<Option> bulkGrades = new ArrayList<Option>();
+    private final List<Option> bulkStreams = new ArrayList<Option>();
+    private final Button bulkMoveButton;
+    private final Button bulkArchiveButton;
+    private final LinearLayout archivedCard;
+    private final EditText archivedSearchField;
+    private final TextView archivedCount;
+    private final LinearLayout archivedColumn;
+    private List<LearnerRepository.Summary> lastArchived =
+            new ArrayList<LearnerRepository.Summary>();
+    private final java.util.Set<String> selectedIds =
+            new java.util.LinkedHashSet<String>();
+    private final TextView readOnlyNote;
+    private final TextView importCount;
+    private EditText archivedSearch;
+    private TextView archivedCountView;
+    private LinearLayout archivedRows;
+    private boolean adminCards;
+    private boolean superAdminCards;
     private Listener listener;
     private String editingLearnerId;
     private String guardianContactId;
@@ -108,24 +142,26 @@ public final class LearnersView extends ScrollView {
                         + "view results.");
         PortalUi.topMargin(sub, 6);
         column.addView(sub);
+        // Portal header action (admin / can-edit): logins themselves
+        // stay online-only, so the tap explains that honestly.
+        autoCreateButton = PortalUi.primaryButton(context,
+                "Auto-create student logins");
+        autoCreateButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                showMessage(LOGINS_ONLINE_ONLY);
+            }
+        });
+        column.addView(autoCreateButton);
         message = PortalUi.muted(context, "");
         PortalUi.topMargin(message, 6);
         column.addView(message);
 
-        searchField = field(column, "Search name",
-                InputType.TYPE_CLASS_TEXT);
-        Button search = primaryButton(column, "Search");
-        search.setOnClickListener(new OnClickListener() {
-            @Override public void onClick(View v) {
-                if (listener != null) {
-                    listener.onSearch(searchField.getText().toString());
-                }
-            }
-        });
-        // Portal learners filters: grade + stream above the roster.
-        filterGradeSpinner = spinner(column, "Filter by grade",
+        // Portal header filters: Grade / Stream selects with no
+        // visible labels (content descriptions keep them accessible).
+        // The portal Year select has no offline year-placement data.
+        filterGradeSpinner = spinnerNoLabel(column, "Grade",
                 new String[]{"All grades"});
-        filterStreamSpinner = spinner(column, "Filter by stream",
+        filterStreamSpinner = spinnerNoLabel(column, "Stream",
                 new String[]{"All streams"});
         android.widget.AdapterView.OnItemSelectedListener filterListener =
                 new android.widget.AdapterView.OnItemSelectedListener() {
@@ -139,19 +175,101 @@ public final class LearnersView extends ScrollView {
                 };
         filterGradeSpinner.setOnItemSelectedListener(filterListener);
         filterStreamSpinner.setOnItemSelectedListener(filterListener);
+        // Portal role-gated cards, in portal order, before search:
+        // promote (admin), delete-all (super), bulk, archived (super).
+        promoteCard = buildPromoteCard(context);
+        column.addView(promoteCard);
+        deleteCard = buildDeleteCard(context);
+        column.addView(deleteCard);
+        bulkCard = new LinearLayout(context);
+        bulkCard.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bulkInner = PortalUi.card(context);
+        PortalUi.topMargin(bulkInner, 20);
+        bulkCard.addView(bulkInner);
+        bulkInner.addView(PortalUi.cardTitle(context,
+                "Bulk promotion / demotion / stream change"));
+        TextView bulkSub = PortalUi.muted(context,
+                "Choose the destination academic year as well as grade "
+                        + "and stream. Learners are placed only in that "
+                        + "year; historical year placements remain "
+                        + "separate.");
+        PortalUi.topMargin(bulkSub, 6);
+        bulkInner.addView(bulkSub);
+        TextView bulkSub2 = PortalUi.muted(context,
+                "Select several learners in the list below, then move "
+                        + "them to any grade and stream. Their historical "
+                        + "marks remain attached to their learner "
+                        + "records. Offline, the move changes the current "
+                        + "grade and stream; a destination-year placement "
+                        + "is done in the online portal.");
+        PortalUi.topMargin(bulkSub2, 6);
+        bulkInner.addView(bulkSub2);
+        bulkGradeSpinner = spinner(bulkInner, "Destination grade",
+                new String[]{"Destination grade"});
+        bulkStreamSpinner = spinner(bulkInner, "Destination stream",
+                new String[]{"Destination stream"});
+        bulkMoveButton = primaryButton(bulkInner, "Move 0 selected");
+        bulkMoveButton.setEnabled(false);
+        bulkMoveButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener == null || readOnly) return;
+                Option grade = selected(bulkGrades, bulkGradeSpinner);
+                Option stream = selected(bulkStreams, bulkStreamSpinner);
+                if (selectedIds.isEmpty()) {
+                    showMessage("Select one or more learners first.");
+                    return;
+                }
+                if (grade == null || stream == null) {
+                    showMessage("Choose a destination grade and stream.");
+                    return;
+                }
+                listener.onBulkMove(new ArrayList<String>(selectedIds),
+                        grade.id, stream.id);
+            }
+        });
+        bulkArchiveButton = PortalUi.secondaryButton(context,
+                "Archive selected");
+        bulkArchiveButton.setTextColor(BrandTokens.BAD);
+        bulkArchiveButton.setEnabled(false);
+        bulkArchiveButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null && !readOnly
+                        && !selectedIds.isEmpty()) {
+                    listener.onBulkArchive(
+                            new ArrayList<String>(selectedIds));
+                }
+            }
+        });
+        bulkInner.addView(bulkArchiveButton);
+        column.addView(bulkCard);
+        archivedCard = buildArchivedCard(context);
+        archivedSearchField = archivedSearch;
+        archivedCount = archivedCountView;
+        archivedColumn = archivedRows;
+        column.addView(archivedCard);
+        applyAdminCardVisibility();
+        searchField = field(column, "Search name",
+                InputType.TYPE_CLASS_TEXT);
+        Button search = primaryButton(column, "Search");
+        search.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null) {
+                    listener.onSearch(searchField.getText().toString());
+                }
+            }
+        });
         resultsColumn = new LinearLayout(context);
         resultsColumn.setOrientation(LinearLayout.VERTICAL);
 
         detailText = PortalUi.body(context, "");
         PortalUi.topMargin(detailText, 12);
 
-        // Portal order: search, roster table, then add/import below.
+        // Portal order: search, add form, import card, roster table.
+        // The native register/edit form (with guardian section) sits
+        // after the table it edits; import goes before the table.
         PortalUi.topMargin(resultsColumn, 20);
-        column.addView(resultsColumn);
-        column.addView(detailText);
         formColumn = PortalUi.card(context);
         PortalUi.topMargin(formColumn, 20);
-        column.addView(formColumn);
         TextView formHeading = PortalUi.cardTitle(context,
                 "Register / edit learner");
         formColumn.addView(formHeading);
@@ -159,7 +277,7 @@ public final class LearnersView extends ScrollView {
                 | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
         rollField = field(formColumn, "Roll number", InputType.TYPE_CLASS_NUMBER);
         genderSpinner = spinner(formColumn, "Gender",
-                new String[]{"Select gender", "MALE", "FEMALE"});
+                new String[]{"Select gender", "Female", "Male"});
         gradeSpinner = spinner(formColumn, "Grade", new String[]{"Select grade"});
         streamSpinner = spinner(formColumn, "Stream", new String[]{"Select stream"});
         admissionField = field(formColumn,
@@ -202,7 +320,7 @@ public final class LearnersView extends ScrollView {
         confirmDuplicateBox.setVisibility(View.GONE);
         formColumn.addView(confirmDuplicateBox);
 
-        saveButton = primaryButton(formColumn, "Save learner on this device");
+        saveButton = primaryButton(formColumn, "Add learner");
         saveButton.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) { submit(); }
         });
@@ -224,18 +342,25 @@ public final class LearnersView extends ScrollView {
         // copied from a spreadsheet (or CSV text) into one class.
         importColumn = PortalUi.card(context);
         PortalUi.topMargin(importColumn, 20);
-        column.addView(importColumn);
-        importColumn.addView(PortalUi.cardTitle(context,
-                "Import learners (paste)"));
+        importColumn.addView(PortalUi.eyebrow(context,
+                "ROSTER SPREADSHEET", BrandTokens.INFO));
+        TextView importTitle = PortalUi.cardTitle(context,
+                "Paste or upload learners");
+        PortalUi.topMargin(importTitle, 6);
+        importColumn.addView(importTitle);
+        TextView importPill = PortalUi.chip(context,
+                "Excel-ready \u00b7 preview first");
+        PortalUi.topMargin(importPill, 8);
+        importColumn.addView(importPill);
         TextView importHint = PortalUi.muted(context,
-                "Choose the grade and stream, then paste one learner per "
-                        + "line copied from a spreadsheet or CSV: Full "
-                        + "name, Gender (MALE/FEMALE), Admission number "
-                        + "(optional), Roll number (optional). A header "
-                        + "row is fine. If any line is wrong, nothing is "
-                        + "imported and the line is named. Imported "
-                        + "learners are saved on this device and queued "
-                        + "to sync; logins are not created by import.");
+                "Paste directly from Excel or upload .xlsx / CSV. "
+                        + "Columns: roll, learner name, gender and stream. "
+                        + "Review the preview before saving. On this "
+                        + "device, paste one learner per line: Full name, "
+                        + "Gender (MALE/FEMALE), Admission number "
+                        + "(optional), Roll number (optional). If any line "
+                        + "is wrong, nothing is imported and the line is "
+                        + "named. Logins are not created by import.");
         PortalUi.topMargin(importHint, 6);
         importColumn.addView(importHint);
         importGradeSpinner = spinner(importColumn, "Import into grade",
@@ -253,8 +378,28 @@ public final class LearnersView extends ScrollView {
         PortalUi.styleInput(importField);
         PortalUi.topMargin(importField, 12);
         importColumn.addView(importField);
+        importCount = PortalUi.bodySemibold(context,
+                "0 learner rows ready");
+        PortalUi.topMargin(importCount, 8);
+        importColumn.addView(importCount);
+        importField.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence s, int a, int b, int c) { }
+                    @Override public void onTextChanged(
+                            CharSequence s, int a, int b, int c) { }
+                    @Override public void afterTextChanged(
+                            android.text.Editable s) {
+                        int rows = 0;
+                        for (String line : s.toString().split("\n")) {
+                            if (!line.trim().isEmpty()) rows++;
+                        }
+                        importCount.setText(rows + " learner row"
+                                + (rows == 1 ? "" : "s") + " ready");
+                    }
+                });
         Button importButton = primaryButton(importColumn,
-                "Import learners on this device");
+                "Update the roll");
         importButton.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 if (listener == null || readOnly) return;
@@ -273,6 +418,16 @@ public final class LearnersView extends ScrollView {
         PortalUi.topMargin(loginsNote, 12);
         importColumn.addView(loginsNote);
 
+        column.addView(importColumn);
+        column.addView(resultsColumn);
+        column.addView(detailText);
+        column.addView(formColumn);
+        readOnlyNote = PortalUi.muted(context,
+                "You can view this stream. Adding learners is for the "
+                        + "admin or its class teacher.");
+        PortalUi.topMargin(readOnlyNote, 20);
+        readOnlyNote.setVisibility(View.GONE);
+        column.addView(readOnlyNote);
         addView(column);
     }
 
@@ -285,12 +440,197 @@ public final class LearnersView extends ScrollView {
         this.readOnly = readOnly;
         formColumn.setVisibility(readOnly ? View.GONE : View.VISIBLE);
         importColumn.setVisibility(readOnly ? View.GONE : View.VISIBLE);
+        readOnlyNote.setVisibility(readOnly ? View.VISIBLE : View.GONE);
+        autoCreateButton.setVisibility(readOnly ? View.GONE : View.VISIBLE);
+        applyAdminCardVisibility();
         renderResults();
+    }
+
+    /** Portal role-gated cards: promote (admin), delete/bulk/archived. */
+    public void setAdminCards(boolean admin, boolean superAdmin) {
+        adminCards = admin;
+        superAdminCards = superAdmin;
+        applyAdminCardVisibility();
+    }
+
+    private void applyAdminCardVisibility() {
+        promoteCard.setVisibility(adminCards && !readOnly
+                ? View.VISIBLE : View.GONE);
+        deleteCard.setVisibility(superAdminCards && !readOnly
+                ? View.VISIBLE : View.GONE);
+        bulkCard.setVisibility(superAdminCards && !readOnly
+                ? View.VISIBLE : View.GONE);
+        archivedCard.setVisibility(superAdminCards && !readOnly
+                ? View.VISIBLE : View.GONE);
+    }
+
+    private LinearLayout buildPromoteCard(Context context) {
+        LinearLayout card = PortalUi.card(context);
+        PortalUi.topMargin(card, 20);
+        card.addView(PortalUi.cardTitle(context,
+                "End of year \u2014 promote this class"));
+        TextView sub = PortalUi.muted(context,
+                "Choose the destination grade and see the destination "
+                        + "academic year before promoting. Example: Grade 7 "
+                        + "North in 2026 should progress to Grade 8 North "
+                        + "in 2027, then Grade 9 North in 2028; repeats "
+                        + "should be handled by an explicit placement "
+                        + "decision. Historical marks stay permanently.");
+        PortalUi.topMargin(sub, 6);
+        card.addView(sub);
+        Button promote = PortalUi.primaryButton(context, "Promote class");
+        promote.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                showMessage("Promoting a class into a destination "
+                        + "academic year is done in the online school "
+                        + "portal; year placements are not saved on this "
+                        + "device. Bulk move below changes grade and "
+                        + "stream for the current placement.");
+            }
+        });
+        card.addView(promote);
+        return card;
+    }
+
+    private LinearLayout buildDeleteCard(Context context) {
+        LinearLayout card = PortalUi.card(context);
+        PortalUi.topMargin(card, 20);
+        TextView title = PortalUi.cardTitle(context,
+                "Delete all learner details in a class");
+        title.setTextColor(BrandTokens.BAD);
+        card.addView(title);
+        TextView sub = PortalUi.muted(context,
+                "Super admin only. This permanently removes every learner "
+                        + "in the selected class together with their marks, "
+                        + "logins and parent links. A safety copy of the "
+                        + "whole school is saved first, and can be restored "
+                        + "from Settings.");
+        PortalUi.topMargin(sub, 6);
+        card.addView(sub);
+        Button delete = PortalUi.secondaryButton(context,
+                "Delete everything in this class");
+        delete.setTextColor(BrandTokens.BAD);
+        delete.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                showMessage("Deleting a whole class is done in the "
+                        + "online school portal, where the safety copy "
+                        + "is saved first. It cannot be done offline.");
+            }
+        });
+        card.addView(delete);
+        return card;
+    }
+
+    private LinearLayout buildArchivedCard(Context context) {
+        LinearLayout card = new LinearLayout(context);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(PortalUi.rounded(0xFFFFFBEB, 0xFFFDE68A,
+                PortalUi.RADIUS_2XL, context));
+        card.setPadding(dp(16), dp(16), dp(16), dp(16));
+        PortalUi.topMargin(card, 20);
+        card.addView(PortalUi.cardTitle(context,
+                "Archived learners \u00b7 restore"));
+        TextView sub = PortalUi.muted(context,
+                "Restore a learner archived from the active list. Their "
+                        + "admission number, marks, cohort, report code, "
+                        + "parent links and movement history remain "
+                        + "unchanged.");
+        PortalUi.topMargin(sub, 6);
+        card.addView(sub);
+        archivedCountView = PortalUi.chip(context, "0 archived");
+        PortalUi.topMargin(archivedCountView, 8);
+        card.addView(archivedCountView);
+        archivedSearch = new EditText(context);
+        archivedSearch.setHint(
+                "Search archived names or admission number");
+        archivedSearch.setSingleLine(true);
+        archivedSearch.setContentDescription(
+                "Search archived names or admission number");
+        PortalUi.styleInput(archivedSearch);
+        card.addView(archivedSearch);
+        Button refresh = PortalUi.secondaryButton(context,
+                "Refresh archived list");
+        refresh.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null) {
+                    listener.onRefreshArchived(
+                            archivedSearchField.getText().toString());
+                }
+            }
+        });
+        card.addView(refresh);
+        archivedRows = new LinearLayout(context);
+        archivedRows.setOrientation(LinearLayout.VERTICAL);
+        card.addView(archivedRows);
+        return card;
+    }
+
+    /** Archived learners on this device, with portal Restore rows. */
+    public void showArchived(List<LearnerRepository.Summary> archived) {
+        lastArchived = archived == null
+                ? new ArrayList<LearnerRepository.Summary>() : archived;
+        archivedCount.setText(lastArchived.size() + " archived");
+        archivedColumn.removeAllViews();
+        if (lastArchived.isEmpty()) {
+            TextView empty = PortalUi.muted(getContext(),
+                    "No archived learners found.");
+            PortalUi.topMargin(empty, 12);
+            archivedColumn.addView(empty);
+            return;
+        }
+        for (final LearnerRepository.Summary summary : lastArchived) {
+            LinearLayout row = new LinearLayout(getContext());
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(PortalUi.rounded(BrandTokens.WHITE,
+                    0xFFFDE68A, PortalUi.RADIUS_XL, getContext()));
+            row.setPadding(dp(12), dp(12), dp(12), dp(12));
+            PortalUi.topMargin(row, 8);
+            row.addView(PortalUi.bodySemibold(getContext(),
+                    summary.fullName));
+            String detail = (summary.gradeName == null ? ""
+                    : summary.gradeName)
+                    + (summary.streamName == null ? ""
+                            : " \u00b7 " + summary.streamName)
+                    + " \u00b7 Admission "
+                    + (summary.provisionalAdmission
+                            ? "not assigned" : summary.admissionNumber);
+            TextView detailView = PortalUi.muted(getContext(),
+                    detail.trim());
+            detailView.setTextSize(12);
+            row.addView(detailView);
+            Button restore = PortalUi.primaryButton(getContext(),
+                    "Restore learner");
+            restore.setContentDescription(
+                    "Restore learner " + summary.fullName);
+            restore.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (listener != null && !readOnly) {
+                        listener.onRestoreArchived(summary.id);
+                    }
+                }
+            });
+            row.addView(restore);
+            archivedColumn.addView(row);
+        }
+    }
+
+    /** Clear bulk selection after a bulk move/archive. */
+    public void clearSelection() {
+        selectedIds.clear();
+        updateBulkButtons();
+        renderResults();
+    }
+
+    private void updateBulkButtons() {
+        bulkMoveButton.setText("Move " + selectedIds.size() + " selected");
+        bulkMoveButton.setEnabled(!selectedIds.isEmpty());
+        bulkArchiveButton.setEnabled(!selectedIds.isEmpty());
     }
 
     public void setGrades(List<Option> options) {
         fill(grades, gradeSpinner, "Select grade", options);
         fill(importGrades, importGradeSpinner, "Select grade", options);
+        fill(bulkGrades, bulkGradeSpinner, "Destination grade", options);
         bindingFilters = true;
         fill(new ArrayList<Option>(), filterGradeSpinner, "All grades", options);
         bindingFilters = false;
@@ -299,6 +639,8 @@ public final class LearnersView extends ScrollView {
     public void setStreams(List<Option> options) {
         fill(streams, streamSpinner, "Select stream", options);
         fill(importStreams, importStreamSpinner, "Select stream", options);
+        fill(bulkStreams, bulkStreamSpinner, "Destination stream",
+                options);
         bindingFilters = true;
         fill(new ArrayList<Option>(), filterStreamSpinner, "All streams", options);
         bindingFilters = false;
@@ -346,11 +688,37 @@ public final class LearnersView extends ScrollView {
         LinearLayout header = PortalUi.row(getContext());
         header.setBackgroundColor(BrandTokens.PAPER);
         header.setPadding(dp(12), dp(8), dp(12), dp(8));
+        final List<LearnerRepository.Summary> shown = results;
+        CheckBox selectAll = new CheckBox(getContext());
+        selectAll.setContentDescription("Select all learners shown");
+        selectAll.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(40), LinearLayout.LayoutParams.WRAP_CONTENT));
+        boolean allSelected = !shown.isEmpty();
+        for (LearnerRepository.Summary summary : shown) {
+            if (!selectedIds.contains(summary.id)) allSelected = false;
+        }
+        selectAll.setChecked(allSelected);
+        selectAll.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (((CheckBox) v).isChecked()) {
+                    for (LearnerRepository.Summary summary : shown) {
+                        selectedIds.add(summary.id);
+                    }
+                } else {
+                    for (LearnerRepository.Summary summary : shown) {
+                        selectedIds.remove(summary.id);
+                    }
+                }
+                updateBulkButtons();
+                renderResults();
+            }
+        });
+        header.addView(selectAll);
         header.addView(tableHead("No.", 44));
         header.addView(tableHead("Name", 0));
-        header.addView(tableHead("Admission no.", 96));
-        header.addView(tableHead("Entry cohort", 84));
-        header.addView(tableHead("Gender", 64));
+        header.addView(tableHead("Admission no.", 112));
+        header.addView(tableHead("Entry cohort", 132));
+        header.addView(tableHead("Gender", 72));
         header.addView(tableHead("Report code", 92));
         // Portal table scrolls sideways on phone width instead of
         // squishing the Name column to nothing.
@@ -366,6 +734,22 @@ public final class LearnersView extends ScrollView {
             row.setPadding(dp(12), dp(8), dp(12), dp(8));
             row.setContentDescription("Open " + summary.fullName);
             LinearLayout cells = PortalUi.row(getContext());
+            CheckBox select = new CheckBox(getContext());
+            select.setContentDescription("Select " + summary.fullName);
+            select.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(40), LinearLayout.LayoutParams.WRAP_CONTENT));
+            select.setChecked(selectedIds.contains(summary.id));
+            select.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (((CheckBox) v).isChecked()) {
+                        selectedIds.add(summary.id);
+                    } else {
+                        selectedIds.remove(summary.id);
+                    }
+                    updateBulkButtons();
+                }
+            });
+            cells.addView(select);
             cells.addView(tableCell(summary.roll == null
                     || summary.roll.trim().isEmpty() ? "\u2014"
                     : summary.roll.trim(), 44));
@@ -387,12 +771,13 @@ public final class LearnersView extends ScrollView {
             }
             cells.addView(nameCell, PortalUi.weighted());
             cells.addView(tableCell(summary.provisionalAdmission
-                    ? "On sync" : summary.admissionNumber, 96));
+                    ? "On sync" : summary.admissionNumber, 112));
             cells.addView(tableCell(summary.cohortYear == null
                     || summary.cohortYear.trim().isEmpty() ? "\u2014"
-                    : summary.cohortYear.trim(), 84));
+                    : "Grade 7\u20139 entry "
+                            + summary.cohortYear.trim(), 132));
             cells.addView(tableCell(summary.gender == null ? "\u2014"
-                    : summary.gender, 64));
+                    : summary.gender, 72));
             cells.addView(tableCell("Online only", 92));
             row.addView(cells);
             row.setOnClickListener(new OnClickListener() {
@@ -409,7 +794,7 @@ public final class LearnersView extends ScrollView {
                 new android.widget.HorizontalScrollView(getContext());
         tableScroll.setHorizontalScrollBarEnabled(false);
         tableScroll.addView(tableColumn, new android.view.ViewGroup.LayoutParams(
-                dp(652), android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+                dp(696), android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         resultsColumn.addView(tableScroll);
         TextView count = PortalUi.muted(getContext(),
                 results.size() + (results.size() == 1 ? " learner" : " learners")
@@ -430,7 +815,7 @@ public final class LearnersView extends ScrollView {
     private View rowActions(final LearnerRepository.Summary summary) {
         LinearLayout actions = PortalUi.row(getContext());
         PortalUi.topMargin(actions, 4);
-        actions.addView(actionButton("Edit", summary.fullName,
+        actions.addView(actionButton("Edit", summary.fullName, false,
                 new OnClickListener() {
                     @Override public void onClick(View v) {
                         if (listener != null) {
@@ -438,7 +823,7 @@ public final class LearnersView extends ScrollView {
                         }
                     }
                 }));
-        actions.addView(actionButton("Move up", summary.fullName,
+        actions.addView(actionButton("Move up", summary.fullName, false,
                 new OnClickListener() {
                     @Override public void onClick(View v) {
                         if (listener != null) {
@@ -447,7 +832,7 @@ public final class LearnersView extends ScrollView {
                         }
                     }
                 }));
-        actions.addView(actionButton("Move back", summary.fullName,
+        actions.addView(actionButton("Move back", summary.fullName, false,
                 new OnClickListener() {
                     @Override public void onClick(View v) {
                         if (listener != null) {
@@ -456,24 +841,24 @@ public final class LearnersView extends ScrollView {
                         }
                     }
                 }));
-        actions.addView(actionButton("Archive", summary.fullName,
+        actions.addView(actionButton("Reset password", summary.fullName,
+                false, new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        showMessage(LOGINS_ONLINE_ONLY);
+                    }
+                }));
+        actions.addView(actionButton("Logins", summary.fullName, false,
+                new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        showMessage(LOGINS_ONLINE_ONLY);
+                    }
+                }));
+        actions.addView(actionButton("Archive", summary.fullName, true,
                 new OnClickListener() {
                     @Override public void onClick(View v) {
                         if (listener != null) {
                             listener.onArchive(summary.id);
                         }
-                    }
-                }));
-        actions.addView(actionButton("Logins", summary.fullName,
-                new OnClickListener() {
-                    @Override public void onClick(View v) {
-                        showMessage(LOGINS_ONLINE_ONLY);
-                    }
-                }));
-        actions.addView(actionButton("Reset password", summary.fullName,
-                new OnClickListener() {
-                    @Override public void onClick(View v) {
-                        showMessage(LOGINS_ONLINE_ONLY);
                     }
                 }));
         android.widget.HorizontalScrollView scroll =
@@ -483,11 +868,21 @@ public final class LearnersView extends ScrollView {
         return scroll;
     }
 
+    /** Portal row action: text-sm semibold info (Archive in bad). */
     private Button actionButton(String label, String learnerName,
+                                boolean destructive,
                                 OnClickListener click) {
-        Button button = PortalUi.smallGhostButton(getContext(), label);
-        button.setContentDescription(label + " " + learnerName);
+        Button button = new Button(getContext());
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTypeface(PortalUi.sans(getContext(), 600));
+        button.setTextColor(destructive
+                ? BrandTokens.BAD : BrandTokens.INFO);
+        button.setBackgroundColor(android.graphics.Color.TRANSPARENT);
+        button.setPadding(dp(8), dp(8), dp(8), dp(8));
         button.setMinHeight(dp(48));
+        button.setContentDescription(label + " " + learnerName);
         button.setOnClickListener(click);
         return button;
     }
@@ -558,7 +953,8 @@ public final class LearnersView extends ScrollView {
         if (!readOnly && detail.canEdit) {
             editingLearnerId = s.id;
             nameField.setText(s.fullName);
-            genderSpinner.setSelection("FEMALE".equals(s.gender) ? 2 : 1);
+            genderSpinner.setSelection("FEMALE".equals(s.gender) ? 1 : 2);
+            saveButton.setText("Save");
             selectOption(grades, gradeSpinner, s.gradeId);
             selectOption(streams, streamSpinner, s.streamId);
             admissionField.setText(s.provisionalAdmission ? "" : s.admissionNumber);
@@ -593,6 +989,7 @@ public final class LearnersView extends ScrollView {
 
     public void clearForm() {
         editingLearnerId = null;
+        saveButton.setText("Add learner");
         guardianContactId = null;
         nameField.setText("");
         rollField.setText("");
@@ -625,7 +1022,7 @@ public final class LearnersView extends ScrollView {
             return;
         }
         int genderIndex = genderSpinner.getSelectedItemPosition();
-        input.gender = genderIndex == 1 ? "MALE" : genderIndex == 2 ? "FEMALE" : null;
+        input.gender = genderIndex == 1 ? "FEMALE" : genderIndex == 2 ? "MALE" : null;
         Option grade = selected(grades, gradeSpinner);
         Option stream = selected(streams, streamSpinner);
         input.gradeId = grade == null ? null : grade.id;
@@ -675,6 +1072,19 @@ public final class LearnersView extends ScrollView {
         Spinner spinner = new Spinner(getContext());
         PortalUi.styleSpinner(spinner);
         PortalUi.topMargin(spinner, 4);
+        spinner.setContentDescription(label);
+        spinner.setAdapter(PortalUi.spinnerAdapter(getContext(),
+                java.util.Arrays.asList(values)));
+        column.addView(spinner);
+        return spinner;
+    }
+
+    /** Portal filter select: no visible label, accessible name kept. */
+    private Spinner spinnerNoLabel(LinearLayout column, String label,
+                                   String[] values) {
+        Spinner spinner = new Spinner(getContext());
+        PortalUi.styleSpinner(spinner);
+        PortalUi.topMargin(spinner, 8);
         spinner.setContentDescription(label);
         spinner.setAdapter(PortalUi.spinnerAdapter(getContext(),
                 java.util.Arrays.asList(values)));

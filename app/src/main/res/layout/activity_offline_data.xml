@@ -2,24 +2,28 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/surface_light"
+    android:background="@color/brand_paper"
+    android:id="@+id/offline_root"
     android:orientation="vertical">
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:background="@color/school_navy"
+        android:layout_height="wrap_content"
+        android:background="@color/brand_card"
         android:gravity="center_vertical"
         android:paddingStart="16dp"
-        android:paddingEnd="16dp">
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="12dp">
 
         <TextView
+            android:id="@+id/offline_heading"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="Offline school data"
-            android:textColor="@color/school_white"
-            android:textSize="18sp"
+            android:textColor="@color/brand_navy"
+            android:textSize="20sp"
             android:textStyle="bold" />
 
         <Button
@@ -40,14 +44,17 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:paddingStart="16dp"
+            android:paddingTop="24dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="24dp">
 
             <TextView
                 android:id="@+id/offline_saved_at"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="No offline snapshot saved"
-                android:textColor="@color/school_navy"
+                android:textColor="@color/brand_navy"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -56,10 +63,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:background="#E8F0F8"
+                android:background="@drawable/portal_card"
                 android:padding="10dp"
                 android:text="Initializing local Room/SQLite database…"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="12sp" />
 
             <Button
@@ -74,16 +81,16 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:background="#FFF3D7"
+                android:background="@drawable/portal_amber_panel"
                 android:padding="12dp"
                 android:text="After the first successful online sign-in, an active school administrator account enrolls this phone automatically; no authorized administrator manual code is required. The app saves an encrypted Workspace cache and refreshes it when online. The native offline screen includes only its supported record subset and can generate PDFs from cached report-card records; not every website tab or server-only action works offline. Day-by-day attendance and live-request tabs are not included. Enrolled administrators can enter numeric marks offline; changes stay encrypted and pending until the server accepts them, and conflicts require an explicit choice. Parent contacts, messaging and learner-support records are not included; this is not a full backup."
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <Button
                 android:id="@+id/offline_mark_entry_button"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="12dp"
                 android:text="Enter or edit an examination mark"
                 android:textAllCaps="false" />
@@ -91,7 +98,7 @@
             <Button
                 android:id="@+id/offline_report_button"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="8dp"
                 android:text="Download cached report cards (PDF)"
                 android:textAllCaps="false" />
@@ -101,16 +108,16 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:background="#FFF3D7"
+                android:background="@drawable/portal_amber_panel"
                 android:padding="12dp"
                 android:text="No local mark changes are pending."
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <Button
                 android:id="@+id/offline_pending_review_button"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="8dp"
                 android:text="Review pending mark changes"
                 android:textAllCaps="false" />
@@ -118,7 +125,7 @@
             <Button
                 android:id="@+id/offline_help_button"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="12dp"
                 android:text="How syncing works"
                 android:textAllCaps="false" />
@@ -126,7 +133,7 @@
             <Button
                 android:id="@+id/offline_backup_button"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="12dp"
                 android:text="Create encrypted offline backup"
                 android:textAllCaps="false" />
@@ -134,7 +141,7 @@
             <Button
                 android:id="@+id/offline_restore_button"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="8dp"
                 android:text="Restore offline backup"
                 android:textAllCaps="false" />
@@ -143,18 +150,18 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:background="#E8F0F8"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Backups contain only this app's supported offline snapshot. Choose a strong passphrase and keep it safe. Restore validates the encrypted file before replacing this phone's snapshot; the device authorization and website records are never included. Restored data keeps its original download time and may need an online refresh."
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <EditText
                 android:id="@+id/offline_search"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:contentDescription="Search saved academic setup, learners, marks, attendance, or term notes"
                 android:hint="Search saved offline records"
                 android:inputType="text"
@@ -162,7 +169,7 @@
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
                 android:singleLine="true"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="15sp" />
 
             <TextView
@@ -170,11 +177,11 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:fontFamily="monospace"
                 android:padding="12dp"
                 android:text="Cached record totals"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -182,10 +189,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached academic setup"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -193,10 +200,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached learners"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -204,10 +211,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached marks"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -215,10 +222,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached attendance"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -226,10 +233,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached learner term notes"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -237,10 +244,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached newsletters"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -248,10 +255,10 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached School Services"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <TextView
@@ -259,21 +266,21 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:background="@android:color/white"
+                android:background="@drawable/portal_card"
                 android:padding="12dp"
                 android:text="Cached parent feedback"
-                android:textColor="@color/text_dark"
+                android:textColor="#1C1915"
                 android:textSize="13sp" />
 
             <Button
                 android:id="@+id/offline_clear_button"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="44dp"
                 android:layout_marginTop="16dp"
-                android:backgroundTint="#9A2832"
+                android:background="@drawable/portal_button_bad"
                 android:text="Delete this phone's offline data and enrollment"
                 android:textAllCaps="false"
-                android:textColor="@color/school_white" />
+                android:textColor="@color/brand_on_navy" />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

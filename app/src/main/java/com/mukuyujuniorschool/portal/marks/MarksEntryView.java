@@ -45,9 +45,16 @@ public final class MarksEntryView extends ScrollView {
                     + "approval online.";
 
     private final LinearLayout column;
-    private final TextView heading;
+    private final EditText maximumField;
     private final TextView message;
-    private final TextView progressLabel;
+    private final TextView progressCount;
+    private final LinearLayout missingColumn;
+    private final List<TextView> levelViews =
+            new ArrayList<TextView>();
+    private final List<Boolean> dirtyFields = new ArrayList<Boolean>();
+    private List<MarksCalculator.Band> currentBands =
+            new ArrayList<MarksCalculator.Band>();
+    private boolean applyingProgrammatic;
     private final LinearLayout progressHolder;
     private final LinearLayout rowsColumn;
     private final LinearLayout remarksColumn;
@@ -66,20 +73,56 @@ public final class MarksEntryView extends ScrollView {
         column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(0, dp(16), 0, dp(16));
-        heading = PortalUi.cardTitle(context, "");
-        column.addView(heading);
+        // Portal out-of card (p-3): plain scores typed after setting
+        // a maximum are saved as obtained/maximum percentages;
+        // untouched stored percentages are never reinterpreted.
+        LinearLayout maximumCard = PortalUi.card(context);
+        maximumCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        column.addView(maximumCard);
+        TextView maximumLabel = PortalUi.bodySemibold(context,
+                "Marks for this subject are out of:");
+        maximumCard.addView(maximumLabel);
+        maximumField = new EditText(context);
+        maximumField.setText("100");
+        maximumField.setInputType(InputType.TYPE_CLASS_NUMBER);
+        maximumField.setContentDescription(
+                "Marks for this subject are out of");
+        PortalUi.styleInput(maximumField);
+        maximumField.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(128), LinearLayout.LayoutParams.WRAP_CONTENT));
+        maximumCard.addView(maximumField);
+        TextView maximumNote = PortalUi.muted(context,
+                "Enter marks normally (e.g. 34 out of 50); the system "
+                        + "saves the percentage. You can also enter 34/50 "
+                        + "directly.");
+        maximumNote.setTextSize(12);
+        PortalUi.topMargin(maximumNote, 6);
+        maximumCard.addView(maximumNote);
+        // Portal hint card: px-3 py-2, exact copy.
+        LinearLayout hintCard = PortalUi.card(context);
+        hintCard.setPadding(dp(12), dp(8), dp(12), dp(8));
+        PortalUi.topMargin(hintCard, 16);
+        column.addView(hintCard);
         TextView hint = PortalUi.muted(context,
                 "Enter a percentage (e.g. 43) or a score as "
-                        + "obtained/maximum (e.g. 30/70 or 45/80).");
-        PortalUi.topMargin(hint, 8);
-        column.addView(hint);
+                        + "obtained/maximum (e.g. 30/70 or 45/80). "
+                        + "Fraction scores are automatically converted "
+                        + "to a percentage for grading, analysis and "
+                        + "reports when saved.");
+        hintCard.addView(hint);
         message = PortalUi.muted(context, "");
         PortalUi.topMargin(message, 8);
         column.addView(message);
-        progressLabel = PortalUi.muted(context, "");
+        LinearLayout progressRow = PortalUi.row(context);
+        PortalUi.topMargin(progressRow, 16);
+        TextView progressLabel = PortalUi.muted(context, "This sheet");
         progressLabel.setTextSize(12);
-        PortalUi.topMargin(progressLabel, 12);
-        column.addView(progressLabel);
+        progressRow.addView(progressLabel, PortalUi.weighted());
+        progressCount = PortalUi.muted(context, "");
+        progressCount.setTextSize(12);
+        progressCount.setGravity(android.view.Gravity.END);
+        progressRow.addView(progressCount);
+        column.addView(progressRow);
         progressHolder = new LinearLayout(context);
         progressHolder.setOrientation(LinearLayout.VERTICAL);
         column.addView(progressHolder);
@@ -95,6 +138,17 @@ public final class MarksEntryView extends ScrollView {
         });
         column.addView(save);
 
+        // Portal Subject remarks card (host-wired; see RemarksListener).
+        remarksColumn = PortalUi.card(context);
+        PortalUi.topMargin(remarksColumn, 20);
+        remarksColumn.setVisibility(View.GONE);
+        column.addView(remarksColumn);
+        remarksNote = PortalUi.muted(context,
+                "Subject remarks are shown on report cards. Editing "
+                        + "remarks in the app is not available in this "
+                        + "build yet.");
+        PortalUi.topMargin(remarksNote, 16);
+        column.addView(remarksNote);
         // Portal spreadsheet import, offline edition: paste
         // admission-or-name + score lines for THIS class. Every line
         // is validated before anything is applied, then the whole
@@ -102,8 +156,12 @@ public final class MarksEntryView extends ScrollView {
         LinearLayout importCard = PortalUi.card(context);
         PortalUi.topMargin(importCard, 20);
         column.addView(importCard);
-        importCard.addView(PortalUi.cardTitle(context,
-                "Import marks (paste)"));
+        importCard.addView(PortalUi.eyebrow(context,
+                "SPREADSHEET IMPORT", BrandTokens.INFO));
+        TextView importTitle = PortalUi.cardTitle(context,
+                "Paste or upload marks");
+        PortalUi.topMargin(importTitle, 6);
+        importCard.addView(importTitle);
         TextView importHint = PortalUi.muted(context,
                 "Paste one learner per line copied from a spreadsheet "
                         + "or CSV: Admission number or full name, Score. "
@@ -126,26 +184,33 @@ public final class MarksEntryView extends ScrollView {
         PortalUi.topMargin(importField, 12);
         importCard.addView(importField);
         Button importButton = PortalUi.primaryButton(context,
-                "Import marks into this sheet");
+                "Validate and save uploaded marks");
         importButton.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) { importPastedMarks(); }
         });
         importCard.addView(importButton);
 
-        // Portal Subject remarks card (host-wired; see RemarksListener).
-        remarksColumn = PortalUi.card(context);
-        PortalUi.topMargin(remarksColumn, 20);
-        remarksColumn.setVisibility(View.GONE);
-        column.addView(remarksColumn);
-        remarksNote = PortalUi.muted(context,
-                "Subject remarks are shown on report cards. Editing "
-                        + "remarks in the app is not available in this "
-                        + "build yet.");
-        PortalUi.topMargin(remarksNote, 16);
-        column.addView(remarksNote);
+        // Portal Approve card; approval itself stays online-only.
+        LinearLayout approveCard = PortalUi.card(context);
+        PortalUi.topMargin(approveCard, 16);
+        column.addView(approveCard);
+        approveCard.addView(PortalUi.cardTitle(context,
+                "Approve recorded marks"));
+        TextView approveSub = PortalUi.muted(context,
+                "Approval applies to existing marks for the selected "
+                        + "academic year, term and grade/stream. Any "
+                        + "later edit or import changes the affected mark "
+                        + "back to Recorded so it must be reviewed again.");
+        PortalUi.topMargin(approveSub, 6);
+        approveCard.addView(approveSub);
         TextView approveNote = PortalUi.muted(context, APPROVE_ONLINE_ONLY);
-        PortalUi.topMargin(approveNote, 12);
-        column.addView(approveNote);
+        PortalUi.topMargin(approveNote, 6);
+        approveCard.addView(approveNote);
+        // Portal Missing marks card, computed for this sheet.
+        missingColumn = PortalUi.card(context);
+        PortalUi.topMargin(missingColumn, 16);
+        column.addView(missingColumn);
+        rebuildMissingCard();
         addView(column);
     }
 
@@ -186,10 +251,13 @@ public final class MarksEntryView extends ScrollView {
         for (MarksRepository.Entry entry : parsed.entries) {
             byLearner.put(entry.learnerId, entry.scoreText);
         }
+        applyingProgrammatic = true;
         for (int i = 0; i < learnerIds.size(); i++) {
             String score = byLearner.get(learnerIds.get(i));
             if (score != null) fields.get(i).setText(score);
         }
+        applyingProgrammatic = false;
+        refreshProgressAndMissing();
         importField.setText("");
         showMessage("Imported " + parsed.entries.size()
                 + (parsed.entries.size() == 1 ? " mark" : " marks")
@@ -214,11 +282,16 @@ public final class MarksEntryView extends ScrollView {
         }
         remarksColumn.setVisibility(View.VISIBLE);
         remarksColumn.addView(PortalUi.cardTitle(getContext(),
-                "Subject remarks"));
+                "Subject remarks for the report card"));
         TextView hint = PortalUi.muted(getContext(),
-                "A remark for each learner in this subject and term. "
-                        + "Saved on this device and queued to sync; "
-                        + "clearing a remark removes it on sync.");
+                "A remark written here replaces the automatic level "
+                        + "remark for this subject, this year and this "
+                        + "term \u2014 and only when that switch is on in "
+                        + "report layout. Clear a remark and save to go "
+                        + "back to the automatic one. Initials are not "
+                        + "typed here; they come from the subject "
+                        + "teacher's saved initials. Saved on this device "
+                        + "and queued to sync.");
         PortalUi.topMargin(hint, 6);
         remarksColumn.addView(hint);
         for (int i = 0; i < learnerIds.size(); i++) {
@@ -228,7 +301,9 @@ public final class MarksEntryView extends ScrollView {
             PortalUi.topMargin(label, 12);
             remarksColumn.addView(label);
             EditText field = new EditText(getContext());
-            field.setHint("Remark for " + name);
+            field.setHint("Leave blank to use the automatic remark");
+            field.setFilters(new android.text.InputFilter[]{
+                    new android.text.InputFilter.LengthFilter(80)});
             field.setContentDescription("Subject remark for " + name);
             field.setInputType(InputType.TYPE_CLASS_TEXT
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -262,36 +337,33 @@ public final class MarksEntryView extends ScrollView {
 
     public void showSheet(String title, List<ClassSheetRow> rows,
                           List<MarksCalculator.Band> bands) {
-        heading.setText(title);
+        // Portal has no sheet title; the filters identify the sheet.
+        setContentDescription(title);
+        currentBands = bands == null
+                ? new ArrayList<MarksCalculator.Band>() : bands;
         rowsColumn.removeAllViews();
-        int filled = 0;
-        for (ClassSheetRow row : rows) if (row.score != null) filled++;
-        progressLabel.setText("This sheet \u00b7 " + filled + " of "
-                + rows.size() + " entered ("
-                + (rows.isEmpty() ? 0 : Math.round(100f * filled / rows.size()))
-                + "%)");
-        progressHolder.removeAllViews();
-        progressHolder.addView(PortalUi.progressBar(getContext(),
-                rows.isEmpty() ? 0f : (float) filled / rows.size()));
         learnerIds.clear();
         fields.clear();
+        levelViews.clear();
+        dirtyFields.clear();
         roster.clear();
         for (ClassSheetRow row : rows) {
             roster.add(new MarksImportParser.RosterEntry(
                     row.learnerId, row.fullName, row.admissionNumber));
         }
+        // Portal table: min-w 512, horizontal scroll on phone.
+        LinearLayout tableColumn = new LinearLayout(getContext());
+        tableColumn.setOrientation(LinearLayout.VERTICAL);
+        tableColumn.setBackgroundColor(BrandTokens.CARD);
         // Portal table header: No. | Learner | Score | Level
         LinearLayout header = PortalUi.row(getContext());
         header.setBackgroundColor(BrandTokens.PAPER);
         header.setPadding(dp(12), dp(8), dp(12), dp(8));
-        header.addView(headCell("No.", 44));
-        TextView learnerHead = headCell("Learner", 0);
-        learnerHead.setLayoutParams(new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        header.addView(learnerHead);
+        header.addView(headCell("No.", 40));
+        header.addView(headCell("Learner", 228));
         header.addView(headCell("Score", 108));
-        header.addView(headCell("Level", 60));
-        rowsColumn.addView(header);
+        header.addView(headCell("Level", 112));
+        tableColumn.addView(header);
         int roll = 0;
         for (ClassSheetRow row : rows) {
             roll++;
@@ -301,12 +373,12 @@ public final class MarksEntryView extends ScrollView {
             line.setGravity(android.view.Gravity.CENTER_VERTICAL);
             line.setBackgroundColor(BrandTokens.CARD);
             line.setPadding(dp(12), dp(8), dp(12), dp(8));
-            rowsColumn.addView(PortalUi.divider(getContext(),
+            tableColumn.addView(PortalUi.divider(getContext(),
                     BrandTokens.LINE));
             TextView rollView = PortalUi.body(getContext(),
                     Integer.toString(roll));
             rollView.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(44), LinearLayout.LayoutParams.WRAP_CONTENT));
+                    dp(40), LinearLayout.LayoutParams.WRAP_CONTENT));
             line.addView(rollView);
             LinearLayout names = new LinearLayout(getContext());
             names.setOrientation(LinearLayout.VERTICAL);
@@ -322,7 +394,7 @@ public final class MarksEntryView extends ScrollView {
                 names.addView(metaView);
             }
             names.setLayoutParams(new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    dp(228), LinearLayout.LayoutParams.WRAP_CONTENT));
             line.addView(names);
             EditText field = new EditText(getContext());
             // Text input so the portal obtained/maximum form (30/70)
@@ -339,7 +411,6 @@ public final class MarksEntryView extends ScrollView {
             fieldParams.topMargin = 0;
             fieldParams.leftMargin = dp(12);
             field.setLayoutParams(fieldParams);
-            field.setHint("0-100");
             field.setContentDescription("Mark for " + row.fullName
                     + ". Leave blank if missing.");
             if (row.score != null) {
@@ -352,7 +423,7 @@ public final class MarksEntryView extends ScrollView {
             level.setTextColor(levelColour(grade));
             level.setGravity(android.view.Gravity.CENTER);
             LinearLayout.LayoutParams levelParams =
-                    new LinearLayout.LayoutParams(dp(52),
+                    new LinearLayout.LayoutParams(dp(104),
                             LinearLayout.LayoutParams.WRAP_CONTENT);
             levelParams.leftMargin = dp(8);
             level.setLayoutParams(levelParams);
@@ -360,10 +431,37 @@ public final class MarksEntryView extends ScrollView {
                     ? "No level yet for " + row.fullName
                     : "Level " + grade + " for " + row.fullName);
             line.addView(level);
-            rowsColumn.addView(line);
+            tableColumn.addView(line);
+            final int index = learnerIds.size();
             learnerIds.add(row.learnerId);
             fields.add(field);
+            levelViews.add(level);
+            dirtyFields.add(Boolean.FALSE);
+            field.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s,
+                        int a, int b, int c) { }
+                @Override public void onTextChanged(CharSequence s,
+                        int a, int b, int c) { }
+                @Override public void afterTextChanged(
+                        android.text.Editable s) {
+                    if (!applyingProgrammatic
+                            && index < dirtyFields.size()) {
+                        dirtyFields.set(index, Boolean.TRUE);
+                    }
+                    refreshLevel(index);
+                    refreshProgressAndMissing();
+                }
+            });
         }
+        android.widget.HorizontalScrollView tableScroll =
+                new android.widget.HorizontalScrollView(getContext());
+        tableScroll.setHorizontalScrollBarEnabled(false);
+        PortalUi.topMargin(tableScroll, 12);
+        tableScroll.addView(tableColumn,
+                new android.view.ViewGroup.LayoutParams(dp(512),
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        rowsColumn.addView(tableScroll);
+        refreshProgressAndMissing();
         if (rows.isEmpty()) {
             message.setText("No learners in this class on this device yet.");
         }
@@ -389,11 +487,161 @@ public final class MarksEntryView extends ScrollView {
 
     public List<MarksRepository.Entry> entries() {
         List<MarksRepository.Entry> entries = new ArrayList<MarksRepository.Entry>();
+        int maximum = subjectMaximum();
         for (int i = 0; i < learnerIds.size(); i++) {
-            entries.add(new MarksRepository.Entry(
-                    learnerIds.get(i), fields.get(i).getText().toString()));
+            String text = fields.get(i).getText().toString().trim();
+            // Portal out-of: a plain score typed while a maximum
+            // other than 100 is set means obtained/maximum. Stored
+            // percentages the teacher did not touch stay percentages.
+            if (maximum != 100 && i < dirtyFields.size()
+                    && dirtyFields.get(i).booleanValue()
+                    && !text.isEmpty() && text.indexOf('/') < 0) {
+                text = text + "/" + maximum;
+            }
+            entries.add(new MarksRepository.Entry(learnerIds.get(i), text));
         }
         return entries;
+    }
+
+    private int subjectMaximum() {
+        try {
+            int value = Integer.parseInt(
+                    maximumField.getText().toString().trim());
+            return value >= 1 && value <= 1000 ? value : 100;
+        } catch (Exception e) {
+            return 100;
+        }
+    }
+
+    /** Live level for one row from the typed score (portal behaviour). */
+    private void refreshLevel(int index) {
+        if (index < 0 || index >= fields.size()
+                || index >= levelViews.size()) {
+            return;
+        }
+        String text = fields.get(index).getText().toString().trim();
+        Double score = null;
+        if (!text.isEmpty()) {
+            try {
+                String effective = text;
+                int maximum = subjectMaximum();
+                if (maximum != 100 && text.indexOf('/') < 0
+                        && index < dirtyFields.size()
+                        && dirtyFields.get(index).booleanValue()) {
+                    effective = text + "/" + maximum;
+                }
+                score = MarksCalculator.parseScore(effective);
+            } catch (IllegalArgumentException ignored) {
+                score = null;
+            }
+        }
+        String grade = MarksCalculator.gradeFor(score, currentBands);
+        TextView level = levelViews.get(index);
+        level.setText(grade == null ? "\u2014" : grade);
+        level.setTextColor(levelColour(grade));
+    }
+
+    private void refreshProgressAndMissing() {
+        int filled = 0;
+        for (EditText field : fields) {
+            if (!field.getText().toString().trim().isEmpty()) filled++;
+        }
+        int total = fields.size();
+        progressCount.setText(filled + " of " + total + " entered ("
+                + (total == 0 ? 0 : Math.round(100f * filled / total))
+                + "%)");
+        progressHolder.removeAllViews();
+        progressHolder.addView(PortalUi.progressBar(getContext(),
+                total == 0 ? 0f : (float) filled / total));
+        rebuildMissingCard();
+    }
+
+    /**
+     * Portal "Missing marks and teacher follow-up", computed for
+     * this subject/CAT sheet on this device. The all-subjects,
+     * all-CATs scope and teacher-assignment list need data this
+     * view is not given; the card says so instead of inventing it.
+     */
+    private void rebuildMissingCard() {
+        if (missingColumn == null) return;
+        missingColumn.removeAllViews();
+        missingColumn.addView(PortalUi.cardTitle(getContext(),
+                "Missing marks and teacher follow-up"));
+        TextView sub = PortalUi.muted(getContext(),
+                "Checks the selected grade/stream for the selected year "
+                        + "and term. Only CATs enabled for that term are "
+                        + "counted when a term CAT list has been "
+                        + "configured. On this device the list below "
+                        + "covers this subject and CAT sheet; the full "
+                        + "all-subjects list and teacher follow-up are "
+                        + "in the online portal.");
+        PortalUi.topMargin(sub, 6);
+        missingColumn.addView(sub);
+        List<String> missing = new ArrayList<String>();
+        for (int i = 0; i < fields.size() && i < roster.size(); i++) {
+            if (fields.get(i).getText().toString().trim().isEmpty()) {
+                MarksImportParser.RosterEntry entry = roster.get(i);
+                missing.add((entry.admissionNumber == null
+                        || entry.admissionNumber.trim().isEmpty()
+                        ? "No admission" : entry.admissionNumber)
+                        + " \u00b7 " + entry.fullName);
+            }
+        }
+        LinearLayout stats = PortalUi.row(getContext());
+        PortalUi.topMargin(stats, 12);
+        missingColumn.addView(stats);
+        statBox(stats, "Missing mark cells",
+                Integer.toString(missing.size()));
+        statBox(stats, "Learners affected",
+                Integer.toString(missing.size()));
+        if (missing.isEmpty()) {
+            TextView none = PortalUi.muted(getContext(), fields.isEmpty()
+                    ? "Choose a class and load its sheet to check for "
+                            + "missing marks."
+                    : "No missing mark cells for the selected period "
+                            + "and roster.");
+            if (!fields.isEmpty()) {
+                none.setTextColor(BrandTokens.GOOD);
+            }
+            PortalUi.topMargin(none, 12);
+            missingColumn.addView(none);
+            return;
+        }
+        TextView first = PortalUi.bodySemibold(getContext(),
+                "First missing marks");
+        PortalUi.topMargin(first, 12);
+        missingColumn.addView(first);
+        int shown = Math.min(50, missing.size());
+        for (int i = 0; i < shown; i++) {
+            TextView line = PortalUi.body(getContext(), missing.get(i));
+            PortalUi.topMargin(line, 4);
+            missingColumn.addView(line);
+        }
+        if (missing.size() > shown) {
+            TextView more = PortalUi.muted(getContext(),
+                    "and " + (missing.size() - shown) + " more on this "
+                            + "sheet.");
+            PortalUi.topMargin(more, 4);
+            missingColumn.addView(more);
+        }
+    }
+
+    private void statBox(LinearLayout row, String label, String value) {
+        LinearLayout box = new LinearLayout(getContext());
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(PortalUi.rounded(BrandTokens.PAPER, 0, 4,
+                getContext()));
+        box.setPadding(dp(12), dp(12), dp(12), dp(12));
+        TextView labelView = PortalUi.muted(getContext(), label);
+        labelView.setTextSize(12);
+        box.addView(labelView);
+        TextView valueView = PortalUi.bodySemibold(getContext(), value);
+        valueView.setTextSize(24);
+        box.addView(valueView);
+        LinearLayout.LayoutParams params = PortalUi.weighted();
+        params.topMargin = 0;
+        if (row.getChildCount() > 0) params.leftMargin = dp(8);
+        row.addView(box, params);
     }
 
     public void showMessage(String text) { message.setText(text); }
@@ -405,6 +653,7 @@ public final class MarksEntryView extends ScrollView {
      */
     public int fillBlanks(java.util.Map<String, Double> previousScores) {
         int copied = 0;
+        applyingProgrammatic = true;
         for (int i = 0; i < learnerIds.size(); i++) {
             if (!fields.get(i).getText().toString().trim().isEmpty()) continue;
             Double score = previousScores.get(learnerIds.get(i));
@@ -412,6 +661,8 @@ public final class MarksEntryView extends ScrollView {
             fields.get(i).setText(formatScore(score));
             copied++;
         }
+        applyingProgrammatic = false;
+        refreshProgressAndMissing();
         return copied;
     }
 

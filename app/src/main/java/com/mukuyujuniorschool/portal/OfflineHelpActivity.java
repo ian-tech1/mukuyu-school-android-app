@@ -5,6 +5,8 @@ import android.os.Bundle;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.TextView;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 
 /** Illustrated, offline-first instructions for offline authorization and refreshing school data. */
 public final class OfflineHelpActivity extends Activity {
@@ -39,9 +41,12 @@ public final class OfflineHelpActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(getResources().getColor(R.color.school_navy));
-        getWindow().setNavigationBarColor(getResources().getColor(R.color.school_navy));
+        getWindow().setStatusBarColor(BrandTokens.NAVY);
+        getWindow().setNavigationBarColor(BrandTokens.NAVY);
         setContentView(R.layout.activity_offline_help);
+        PortalUi.applySystemBarInsets(findViewById(R.id.help_root));
+        PortalUi.restyleText((TextView) findViewById(R.id.help_eyebrow), 12, 700, BrandTokens.BRASS, false);
+        PortalUi.restyleText((TextView) findViewById(R.id.help_heading), 30, 600, BrandTokens.NAVY_HEADING, true);
         illustration = findViewById(R.id.help_illustration);
         titleView = findViewById(R.id.help_title);
         descriptionView = findViewById(R.id.help_description);
@@ -50,6 +55,12 @@ public final class OfflineHelpActivity extends Activity {
         nextButton = findViewById(R.id.help_next_button);
         step = savedInstanceState == null ? 0 : savedInstanceState.getInt(STATE_STEP, 0);
         if (step < 0 || step >= images.length) step = 0;
+        PortalUi.restyleText(stepView, 12, 700, BrandTokens.BRASS, false);
+        PortalUi.restyleText(titleView, 24, 600, BrandTokens.NAVY_HEADING, true);
+        PortalUi.restyleText(descriptionView, 14, 400, BrandTokens.MUTED_IN_CARD, false);
+        PortalUi.restyleButton(previousButton, false);
+        PortalUi.restyleButton(nextButton, true);
+        PortalUi.restyleButton((Button) findViewById(R.id.help_close_button), false);
         previousButton.setOnClickListener(view -> showStep(step - 1));
         nextButton.setOnClickListener(view -> showStep(step + 1));
         findViewById(R.id.help_close_button).setOnClickListener(view -> finish());
@@ -63,7 +74,7 @@ public final class OfflineHelpActivity extends Activity {
         illustration.setContentDescription(titles[step] + " illustration");
         titleView.setText(titles[step]);
         descriptionView.setText(descriptions[step]);
-        stepView.setText("Step " + (step + 1) + " of " + images.length);
+        stepView.setText("STEP " + (step + 1) + " OF " + images.length);
         previousButton.setEnabled(step > 0);
         nextButton.setEnabled(step < images.length - 1);
         nextButton.setText(step == images.length - 1 ? "Done" : "Next");

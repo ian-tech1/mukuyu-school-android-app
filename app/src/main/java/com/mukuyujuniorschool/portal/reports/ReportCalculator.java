@@ -84,6 +84,8 @@ public final class ReportCalculator {
         public String gradeName;
         public String streamId;
         public String streamName;
+        /** Roll number as synced (may be null); ordering only. */
+        public String roll;
     }
 
     public static final class Mark {

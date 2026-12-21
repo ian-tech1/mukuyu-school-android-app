@@ -74,6 +74,21 @@ public final class AttendanceRegisterView extends ScrollView {
         heading.setText(title);
         rowsColumn.removeAllViews();
         statuses.clear();
+        // Portal register table header: Learner | Roll | Status
+        // (12sp uppercase muted, p-8, border-b line).
+        LinearLayout header = new LinearLayout(getContext());
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setPadding(dp(8), dp(8), dp(8), dp(8));
+        header.addView(headerCell("Learner", 0, 1f));
+        header.addView(headerCell("Roll", dp(44), 0f));
+        TextView statusHead = headerCell("Status", dp(128), 0f);
+        LinearLayout.LayoutParams statusHeadParams =
+                (LinearLayout.LayoutParams) statusHead.getLayoutParams();
+        statusHeadParams.leftMargin = dp(8);
+        header.addView(statusHead);
+        rowsColumn.addView(header);
+        rowsColumn.addView(PortalUi.divider(getContext(),
+                BrandTokens.LINE));
         for (final AttendanceRepository.RegisterRow row : rows) {
             statuses.put(row.learnerId, row.status);
             // Portal register table row: border-b line/70, p-8.
@@ -84,10 +99,8 @@ public final class AttendanceRegisterView extends ScrollView {
             LinearLayout names = new LinearLayout(getContext());
             names.setOrientation(LinearLayout.VERTICAL);
             names.addView(PortalUi.bodySemibold(getContext(), row.fullName));
-            String meta = (row.admissionNumber == null ? ""
-                    : row.admissionNumber)
-                    + ("pending".equals(row.syncState)
-                            ? "  \u00b7 waiting to send" : "");
+            String meta = "pending".equals(row.syncState)
+                    ? "waiting to send" : "";
             if (!meta.trim().isEmpty()) {
                 TextView metaView = PortalUi.muted(getContext(), meta.trim());
                 metaView.setTextSize(12);
@@ -96,6 +109,11 @@ public final class AttendanceRegisterView extends ScrollView {
             names.setLayoutParams(new LinearLayout.LayoutParams(
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             line.addView(names);
+            TextView roll = PortalUi.muted(getContext(),
+                    row.roll == null ? "" : row.roll);
+            roll.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(44), LinearLayout.LayoutParams.WRAP_CONTENT));
+            line.addView(roll);
             Button status = PortalUi.secondaryButton(getContext(), "");
             status.setMinWidth(dp(104));
             status.setPadding(dp(8), dp(8), dp(8), dp(8));
@@ -163,9 +181,22 @@ public final class AttendanceRegisterView extends ScrollView {
         }
         AttendanceCalculator.Summary summary =
                 AttendanceCalculator.summarise(marked);
-        this.summary.setText(summary.fractionLine() + " \u00b7 "
-                + summary.breakdownLine()
+        this.summary.setText(summary.present + " present \u00b7 "
+                + summary.absent + " absent \u00b7 " + summary.late
+                + " late \u00b7 " + summary.excused
+                + " excused (visible classes) \u00b7 "
+                + summary.fractionLine()
                 + (unmarked > 0 ? " \u00b7 " + unmarked + " not marked" : ""));
+    }
+
+    private TextView headerCell(String text, int width, float weight) {
+        TextView cell = PortalUi.muted(getContext(), text);
+        cell.setTextSize(12);
+        cell.setTypeface(PortalUi.sans(getContext(), 600));
+        cell.setLetterSpacing(0.05f);
+        cell.setLayoutParams(new LinearLayout.LayoutParams(
+                width, LinearLayout.LayoutParams.WRAP_CONTENT, weight));
+        return cell;
     }
 
     public static int statusTint(String status) {

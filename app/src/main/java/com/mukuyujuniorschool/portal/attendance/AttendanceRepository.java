@@ -30,6 +30,8 @@ public final class AttendanceRepository {
         public String learnerId;
         public String fullName;
         public String admissionNumber;
+        /** Portal register Roll column (learners.roll). */
+        public String roll;
         /** Supported status or null when unmarked. */
         public String status;
         public String syncState;
@@ -55,13 +57,13 @@ public final class AttendanceRepository {
     public List<RegisterRow> register(String gradeId, String streamId, String date) {
         List<RegisterRow> rows = new ArrayList<RegisterRow>();
         Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
-                "SELECT l.id, l.full_name, l.admission_number, a.status, a.sync_state"
+                "SELECT l.id, l.full_name, l.admission_number, a.status, a.sync_state, l.roll"
                         + " FROM learners l LEFT JOIN daily_attendance a"
                         + " ON a.learner_id = l.id AND a.attendance_date = ?"
                         + " AND a.account_id = ? AND a.is_tombstone = 0"
                         + " WHERE l.account_id = ? AND l.is_tombstone = 0"
                         + " AND l.grade_id = ? AND l.stream_id = ?"
-                        + " ORDER BY l.full_name",
+                        + " ORDER BY CAST(l.roll AS INTEGER), l.full_name",
                 new Object[]{date, accountId, accountId, gradeId, streamId});
         try {
             while (cursor.moveToNext()) {
@@ -71,6 +73,7 @@ public final class AttendanceRepository {
                 row.admissionNumber = cursor.getString(2);
                 row.status = cursor.getString(3);
                 row.syncState = cursor.getString(4);
+                row.roll = cursor.getString(5);
                 rows.add(row);
             }
         } finally {

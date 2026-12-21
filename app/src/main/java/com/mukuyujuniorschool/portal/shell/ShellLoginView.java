@@ -33,47 +33,73 @@ public final class ShellLoginView extends FrameLayout {
         setBackgroundColor(BrandTokens.NAVY);
 
         ScrollView scroll = new ScrollView(context);
+        scroll.setFillViewport(true);
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setGravity(Gravity.CENTER_HORIZONTAL);
-        int padding = dp(24);
-        column.setPadding(padding, padding, padding, padding);
+        column.setGravity(Gravity.CENTER);
+        // Portal sign-in/offline-access page: px-16 py-40, card
+        // max-w-lg centred vertically (never stranded at the top
+        // of a tall empty panel).
+        column.setPadding(dp(16), dp(40), dp(16), dp(40));
+
+        android.widget.ImageView logo =
+                new android.widget.ImageView(context);
+        logo.setImageResource(
+                com.mukuyujuniorschool.portal.R.drawable.mukuyu_school_brand);
+        logo.setContentDescription("Mukuyu Junior School");
+        logo.setBackground(PortalUi.rounded(BrandTokens.WHITE, 0, 999, context));
+        logo.setPadding(dp(2), dp(2), dp(2), dp(2));
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(
+                dp(80), dp(80));
+        logoParams.gravity = Gravity.CENTER_HORIZONTAL;
+        column.addView(logo, logoParams);
 
         TextView title = new TextView(context);
-        title.setText("MUKUYU JUNIOR SCHOOL");
+        title.setText("Mukuyu Junior School");
         title.setTextColor(BrandTokens.ON_NAVY);
-        title.setTextSize(24);
+        title.setTextSize(30);
         title.setTypeface(PortalUi.serif(context, 600));
         title.setGravity(Gravity.CENTER);
-        column.addView(title);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        titleParams.topMargin = dp(16);
+        column.addView(title, titleParams);
 
         TextView tagline = new TextView(context);
-        tagline.setText("Learning · Character · Excellence");
+        tagline.setText("Learn with purpose. Grow with confidence.");
         tagline.setTextColor(BrandTokens.BRASS_SOFT);
-        tagline.setTextSize(14);
-        tagline.setTypeface(PortalUi.sans(context, 400));
+        tagline.setTextSize(16);
+        tagline.setTypeface(PortalUi.sans(context, 600));
         tagline.setGravity(Gravity.CENTER);
-        column.addView(tagline);
+        LinearLayout.LayoutParams taglineParams =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        taglineParams.topMargin = dp(8);
+        column.addView(tagline, taglineParams);
 
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(PortalUi.rounded(BrandTokens.CARD,
                 BrandTokens.LINE, PortalUi.RADIUS_2XL, context));
         card.setElevation(dp(3));
-        int cardPadding = dp(20);
+        int cardPadding = dp(24);
         card.setPadding(cardPadding, cardPadding, cardPadding, cardPadding);
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        cardParams.topMargin = dp(28);
+        cardParams.topMargin = dp(24);
+        cardParams.width = Math.min(dp(512),
+                getResources().getDisplayMetrics().widthPixels - dp(32));
+        cardParams.gravity = Gravity.CENTER_HORIZONTAL;
         card.setLayoutParams(cardParams);
 
-        TextView heading = new TextView(context);
-        heading.setText("Sign in");
-        heading.setTextColor(BrandTokens.INK);
-        heading.setTextSize(20);
-        heading.setTextColor(BrandTokens.NAVY_HEADING);
-        heading.setTypeface(PortalUi.serif(context, 600));
+        card.addView(PortalUi.eyebrow(context,
+                "MUKUYU JUNIOR SCHOOL · OFFLINE ACCESS",
+                BrandTokens.INFO));
+        TextView heading = PortalUi.serifHeading(context, "Sign in", 30);
+        PortalUi.topMargin(heading, 8);
         card.addView(heading);
 
         // Informational banner (e.g. test-accounts-only warning). Kept
@@ -93,6 +119,7 @@ public final class ShellLoginView extends FrameLayout {
         noticeLine.setLayoutParams(noticeParams);
         card.addView(noticeLine);
 
+        card.addView(fieldLabel(context, "Email"));
         emailField = new EditText(context);
         emailField.setHint("Email");
         emailField.setContentDescription("Email address");
@@ -101,6 +128,7 @@ public final class ShellLoginView extends FrameLayout {
         PortalUi.styleInput(emailField);
         card.addView(emailField);
 
+        card.addView(fieldLabel(context, "Password"));
         passwordField = new EditText(context);
         passwordField.setHint("Password");
         passwordField.setContentDescription("Password");
@@ -152,6 +180,21 @@ public final class ShellLoginView extends FrameLayout {
 
     public void clearPassword() {
         passwordField.setText("");
+    }
+
+    private TextView fieldLabel(Context context, String text) {
+        TextView label = new TextView(context);
+        label.setText(text);
+        label.setTextSize(14);
+        label.setTextColor(BrandTokens.INK);
+        label.setTypeface(PortalUi.sans(context, 500));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(12);
+        params.bottomMargin = dp(-4);
+        label.setLayoutParams(params);
+        return label;
     }
 
     private int dp(int value) {

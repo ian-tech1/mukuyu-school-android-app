@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Portal btnClass: navy, radius-md, disabled 50%. -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_enabled="false">
+        <shape android:shape="rectangle">
+            <corners android:radius="14.4dp" />
+            <solid android:color="#800E2A4A" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="14.4dp" />
+            <solid android:color="#0E2A4A" />
+        </shape>
+    </item>
+</selector>
