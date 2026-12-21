@@ -4,6 +4,7 @@ import android.content.Context;
 import android.view.View;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -54,6 +55,7 @@ public final class ReportCardView extends ScrollView {
     private final List<Option> grades = new ArrayList<Option>();
     private final List<Option> streams = new ArrayList<Option>();
     private final List<Option> learners = new ArrayList<Option>();
+    private final List<Option> allLearners = new ArrayList<Option>();
     private final List<Option> exams = new ArrayList<Option>();
     private final List<CheckBox> examBoxes = new ArrayList<CheckBox>();
     private final LinearLayout actionsColumn;
@@ -133,7 +135,39 @@ public final class ReportCardView extends ScrollView {
 
         gradeSpinner = addSpinner(column, "Grade");
         streamSpinner = addSpinner(column, "Stream");
+        // Portal report search: filter the learner list by name.
+        TextView searchLabel = PortalUi.filterLabel(context,
+                "Search learner");
+        PortalUi.topMargin(searchLabel, 12);
+        column.addView(searchLabel);
+        final EditText learnerSearch = new EditText(context);
+        learnerSearch.setHint("Type a learner name");
+        learnerSearch.setSingleLine(true);
+        PortalUi.styleInput(learnerSearch);
+        PortalUi.topMargin(learnerSearch, 4);
+        column.addView(learnerSearch);
         learnerSpinner = addSpinner(column, "Learner (individual report)");
+        learnerSearch.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence t, int a,
+                    int b, int c) { }
+            @Override public void onTextChanged(CharSequence t, int a,
+                    int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable t) {
+                String query = t.toString().trim().toLowerCase(
+                        java.util.Locale.UK);
+                List<Option> filtered = new ArrayList<Option>();
+                for (Option option : allLearners) {
+                    if (query.isEmpty() || option.label.toLowerCase(
+                            java.util.Locale.UK).contains(query)) {
+                        filtered.add(option);
+                    }
+                }
+                fill(learners, learnerSpinner, "Select learner", filtered);
+                if (!query.isEmpty() && filtered.size() == 1) {
+                    learnerSpinner.setSelection(1);
+                }
+            }
+        });
 
         actionsColumn = new LinearLayout(context);
         actionsColumn.setOrientation(LinearLayout.VERTICAL);
@@ -199,6 +233,8 @@ public final class ReportCardView extends ScrollView {
     }
 
     public void setLearners(List<Option> options) {
+        allLearners.clear();
+        if (options != null) allLearners.addAll(options);
         fill(learners, learnerSpinner, "Select learner", options);
     }
 

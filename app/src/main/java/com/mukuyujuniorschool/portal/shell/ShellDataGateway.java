@@ -103,6 +103,16 @@ public interface ShellDataGateway {
     void searchLearners(String query, Callback<List<Option>> callback);
 
     void loadMarksSheet(ShellSelection selection, Callback<MarksSheet> callback);
+
+    /** Previous CAT scores for fill-blanks (portal marks-view). */
+    final class PreviousCat {
+        public String examName;
+        public java.util.Map<String, Double> scores =
+                new java.util.HashMap<String, Double>();
+    }
+
+    void loadPreviousCat(ShellSelection selection,
+                         Callback<PreviousCat> callback);
     void saveMarks(ShellSelection selection, List<MarksRepository.Entry> entries,
                    Callback<MarksRepository.SaveResult> callback);
     void loadMerit(ShellSelection selection,
@@ -115,7 +125,11 @@ public interface ShellDataGateway {
 
     void loadSyncStatus(Callback<SyncStatus> callback);
     void loadSyncCentre(Callback<SyncCentreData> callback);
-    /** Re-queue failed operations; result is how many moved. */
+    /**
+     * Prepare waiting + failed operations to send now (backoff
+     * cleared); result is how many are ready to send. The caller
+     * triggers the sync run.
+     */
     void retryFailed(Callback<Integer> callback);
     void resolveConflict(ConflictEntity conflict, boolean keepMine,
                          Callback<Boolean> callback);

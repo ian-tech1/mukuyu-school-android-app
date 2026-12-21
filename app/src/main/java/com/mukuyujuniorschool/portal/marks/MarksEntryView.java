@@ -203,6 +203,23 @@ public final class MarksEntryView extends ScrollView {
 
     public void showMessage(String text) { message.setText(text); }
 
+    /**
+     * Portal "Fill blanks from the previous CAT": copy the previous
+     * exam's score into blank fields only. Nothing is saved until
+     * "Save this subject" is tapped. Returns how many were filled.
+     */
+    public int fillBlanks(java.util.Map<String, Double> previousScores) {
+        int copied = 0;
+        for (int i = 0; i < learnerIds.size(); i++) {
+            if (!fields.get(i).getText().toString().trim().isEmpty()) continue;
+            Double score = previousScores.get(learnerIds.get(i));
+            if (score == null) continue;
+            fields.get(i).setText(formatScore(score));
+            copied++;
+        }
+        return copied;
+    }
+
     public void showMerit(List<MarksCalculator.LearnerResult> merit) {
         StringBuilder text = new StringBuilder("Merit list\n");
         for (MarksCalculator.LearnerResult result : merit) {

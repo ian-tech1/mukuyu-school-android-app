@@ -12,12 +12,12 @@
 
     <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">@color/school_cyan</item>
-        <item name="android:statusBarColor">@color/school_navy</item>
-        <item name="android:navigationBarColor">@color/school_navy</item>
+        <item name="android:colorAccent">@color/brand_brass</item>
+        <item name="android:statusBarColor">@color/brand_navy</item>
+        <item name="android:navigationBarColor">@color/brand_navy</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
-        <item name="android:windowBackground">@color/school_navy</item>
+        <item name="android:windowBackground">@color/brand_navy</item>
     </style>
 
     <!-- Splash/login background fix: the window background behind the
@@ -28,7 +28,7 @@
          existing screens keep their current colours. -->
     <style name="SplashTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">@color/school_cyan</item>
+        <item name="android:colorAccent">@color/brand_brass</item>
         <item name="android:statusBarColor">@color/brand_navy</item>
         <item name="android:navigationBarColor">@color/brand_navy</item>
         <item name="android:windowLightStatusBar">false</item>

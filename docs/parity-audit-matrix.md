@@ -219,3 +219,44 @@ progress are lists, not tables; mail, class-parent notices,
 class newsletters, timetable editing and fees remain online-only
 (fees does not exist online); report QR not synced. Exact parity
 is not claimed until Ian compares side by side on his Redmi 14C.
+
+## 2026-12-21 device-feedback tranche (after 2.0.213.1)
+
+Ian's Redmi screenshot: header pills clipped (Display cut off, term
+invisible), duplicated sync banner text on the Sync screen, plain
+un-carded Sync screen, and "Retry sending now" refusing a waiting
+change. Root causes and fixes:
+
+- Header forced every pill label visible; the portal hides
+  Notifications/Newsletters/Colour/Display labels below sm (640px).
+  Native header now uses exact portal measurements (px-16/8 py-12,
+  menu 40, term truncate, network h-8 11px good/warn, h-10 pills)
+  and icon-only pills below 640dp. Nothing clips at 360dp.
+- Sync centre is portal cards (status card + conflicts card); the
+  amber banner is hidden on the Sync route (no duplication); the
+  last sync error reason shows in the status card.
+- Retry only re-queued FAILED operations and never ran sync.
+  `prepareSendNow()` clears backoff for waiting + failed, the shell
+  triggers a sync run, foreground-online auto-syncs, and SyncEngine
+  pushes even when pull fails (pull error still surfaces) so a
+  waiting change can no longer starve silently.
+- Bottom bar identical online/offline: 56dp brand-navy, 48dp
+  navy-light buttons, 9sp paper labels, no divider.
+- Online login desktop: 1280px canvas fitted by overview mode (no
+  initial-scale fight), viewport pinned at page-start and across SPA
+  navigations, sign-in popups included, silently persisted phone
+  mode reset (desktop_mode_v2), portal-navy backgrounds everywhere
+  pre-load (no white/grey flash), loading overlay hides at first
+  paint, configChanges covers uiMode/density/fontScale.
+- Gap closings: Overview year/term/grade/stream scope selects;
+  Learners grade/stream filters + horizontally scrolling roster
+  table; Enter marks "Fill blanks from the previous CAT"; Report
+  cards learner search; Timetable per-day grid tables; Staff / My
+  results / Students progress tables.
+
+Still open: Overview awards/command/Interventions depth, Learners
+import/logins, marks subject-remarks editor + import/approve,
+report sheet preview/order, mail/class newsletters/timetable
+editing/fees online-only, report QR not synced. Exact parity and
+purely-offline remain unproven until Ian's device comparison and
+airplane-mode Gate 0 pass.

@@ -33,6 +33,14 @@ public final class V2Repository {
         public String value;
         public String secondaryId;
         public boolean pending;
+        // Timetable grid fields (portal timetable table columns).
+        public String day = "";
+        public String period = "";
+        public String time = "";
+        public String subject = "";
+        public String classLabel = "";
+        public String teacher = "";
+        public String room = "";
     }
 
     public static final class Counts {
@@ -129,6 +137,13 @@ public final class V2Repository {
                     e.room == null || e.room.isEmpty() ? null : "Room " + e.room,
                     e.notes);
             row.value = e.blockLength > 1 ? e.blockLength + " periods" : null;
+            row.day = dayName(e.dayOfWeek);
+            row.period = p == null || p.label == null ? "" : p.label;
+            row.time = p == null ? "" : join(p.startTime, p.endTime).replace(" \u00b7 ", "\u2013");
+            row.subject = name(subjects, e.subjectId, "Subject");
+            row.classLabel = join(name(grades, e.gradeId, null), name(streams, e.streamId, null));
+            row.teacher = name(staff, e.teacherUserId, "");
+            row.room = e.room == null ? "" : e.room;
             out.add(row);
         }
         // Breaks/period times with no lesson still show the bell schedule.

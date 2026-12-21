@@ -86,6 +86,10 @@ public final class ShellWiringInstrumentedTest {
             callback.onResult(options("l1", "Amina Test (MKS-1)"));
         }
 
+        @Override public void loadPreviousCat(ShellSelection selection,
+                                              Callback<PreviousCat> callback) {
+            callback.onResult(new PreviousCat());
+        }
         @Override public void loadMarksSheet(ShellSelection selection,
                                              Callback<MarksSheet> callback) {
             MarksSheet sheet = new MarksSheet();

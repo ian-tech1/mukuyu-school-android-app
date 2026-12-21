@@ -82,7 +82,9 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = PortalOriginPolicy.PRIMARY_PORTAL_URL;
     private static final String DISPLAY_PREFS = "mukuyu_display_mode";
-    private static final String KEY_DESKTOP_MODE = "desktop_mode";
+    // v2: resets any silently persisted phone mode from the hidden
+    // long-press toggle; desktop is the default Ian asked for.
+    private static final String KEY_DESKTOP_MODE = "desktop_mode_v2";
     private static final int REQUEST_OFFLINE_DEVICE_UNLOCK = 4107;
     private static final int REQUEST_PICK_FILES = 4101;
     private static final int REQUEST_SAVE_FILE = 4102;
@@ -449,11 +451,14 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         settings.setTextZoom(100);
+        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        view.setInitialScale(0);
         applyUserAgent(settings);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
-        view.setBackgroundColor(0xFFFFFFFF);
+        // Portal backdrop navy, never white flash before the page paints.
+        view.setBackgroundColor(0xFF0E2A4A);
         view.setWebViewClient(new PortalWebViewClient());
         view.setWebChromeClient(createChromeClient(mainWindow));
         if (mainWindow) {
@@ -673,6 +678,10 @@ public class MainActivity extends Activity {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            // Desktop canvas from first paint: waiting for
+            // onPageFinished laid login out at phone width first,
+            // then reflowed (mobile-looking login, clipped form).
+            if (isTrustedUrl(url)) applyResponsiveViewport(view);
             if (view == portalWebView) {
                 portalBridgePageUrl = url;
                 downloadBridgeCapability = null;
@@ -696,7 +705,18 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public void onPageCommitVisible(WebView view, String url) {
+            // First paint reached: drop the loading overlay now, not
+            // after every subresource (onPageFinished).
+            if (view == portalWebView) loadingOverlay.setVisibility(View.GONE);
+        }
+
+        @Override
         public void onPageFinished(WebView view, String url) {
+            if (view != portalWebView && isTrustedUrl(url)) {
+                // Sign-in popups get the same desktop canvas.
+                applyResponsiveViewport(view);
+            }
             if (view == portalWebView && isTrustedUrl(url) && isTrustedUrl(view.getUrl())) {
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
@@ -872,6 +892,7 @@ public class MainActivity extends Activity {
             applyUserAgent(portalWebView.getSettings());
             portalWebView.reload();
         }
+        refreshConnectionStatus();
         Toast.makeText(this, desktop
             ? "Desktop view — exactly like a computer browser. Long-press full screen for phone view."
             : "Phone view — like the site in a phone browser. Long-press full screen for desktop view.",
@@ -1378,14 +1399,27 @@ public class MainActivity extends Activity {
 
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
-        // Desktop mode pins the 1024px desktop canvas (pinch to read);
-        // phone mode leaves the site's own responsive viewport alone
-        // apart from allowing zoom the page may have disabled.
+        // Desktop mode pins the full 1280px desktop canvas (xl
+        // breakpoint, like a computer browser) fitted to the screen
+        // by overview mode - no initial-scale fighting the fit, and
+        // minimum-scale low enough to fit 1280 on a 320dp phone.
+        // Pinch zoom reads it. Phone mode leaves the site's own
+        // responsive viewport apart from allowing zoom.
         String content = isDesktopMode()
-            ? "width=1024, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes"
+            ? "width=1280, minimum-scale=0.1, maximum-scale=5, user-scalable=yes"
             : "width=device-width, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes";
-        String script = "(function(){var m=document.querySelector('meta[name=\"viewport\"]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m);}m.content='"
-            + content + "';window.dispatchEvent(new Event('resize'));})();";
+        String script = "(function(){var c='" + content + "';"
+            + "function apply(){var m=document.querySelector('meta[name=\"viewport\"]');"
+            + "if(!m){m=document.createElement('meta');m.name='viewport';"
+            + "(document.head||document.documentElement).appendChild(m);}"
+            + "if(m.content!==c){m.content=c;window.dispatchEvent(new Event('resize'));}}"
+            + "apply();"
+            // SPA navigations can reset the meta without a page load;
+            // keep the desktop canvas pinned.
+            + "if(window.MutationObserver&&document.head&&!window.__mukuyuViewportGuard){"
+            + "window.__mukuyuViewportGuard=true;"
+            + "new MutationObserver(apply).observe(document.head,"
+            + "{childList:true,attributes:true,attributeFilter:['content']});}})();";
         view.evaluateJavascript(script, null);
     }
 
@@ -2447,7 +2481,10 @@ public class MainActivity extends Activity {
         if (connectionStatus == null) return;
         boolean online = OfflineReadiness.isNetworkAvailable(this);
         String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
-        connectionStatus.setText(online ? "● Online" : "● Offline");
+        // Visible display-mode indicator: desktop is the default and
+        // the mode Ian asked for; phone view can never hide silently.
+        connectionStatus.setText((online ? "● Online" : "● Offline")
+            + (isDesktopMode() ? " · Desktop" : " · Phone"));
         connectionStatus.setTextColor(getColorCompat(online ? R.color.connection_online : R.color.connection_offline));
         connectionStatus.setContentDescription(readiness);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readiness);

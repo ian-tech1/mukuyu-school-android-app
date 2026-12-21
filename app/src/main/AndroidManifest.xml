@@ -55,7 +55,7 @@
              the page (login form, scroll, SPA state). -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
             android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="unspecified"
