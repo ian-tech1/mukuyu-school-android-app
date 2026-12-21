@@ -71,6 +71,10 @@ import java.util.Map;
  *       exists in the registry).</li>
  * </ul>
  *
+ * <p>Sheet preview renders the same bundle/layout ops as the PDF
+ * in-app before any download; class-set page order (best to
+ * lowest / admission number / name) reorders pages only.
+ *
  * <p>The learner picker is filled from LearnerRepository.search
  * (role-scoped: staff see the replica, parents linked children,
  * students themselves), not the gateway's unscoped name search, so a
@@ -161,6 +165,7 @@ public final class ReportsModule implements ShellTabModule {
             shell.gateway.loadDatabase(
                     new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
                         @Override public void onResult(MukuyuNativeDatabase db) {
+                            database = db;
                             repository = new ReportRepository(db,
                                     shell.accountId, flags);
                             // Read-only, role-scoped learner listing only;
@@ -230,6 +235,26 @@ public final class ReportsModule implements ShellTabModule {
             }
         }
 
+        private List<ReportCardView.Option> learnerOptions(
+                List<LearnerRepository.Summary> results) {
+            List<ReportCardView.Option> options =
+                    new ArrayList<ReportCardView.Option>();
+            for (LearnerRepository.Summary summary : results) {
+                String label = summary.fullName
+                        + (summary.provisionalAdmission
+                                ? ""
+                                : " (" + summary.admissionNumber + ")")
+                        + (summary.gradeName == null
+                                ? "" : " - " + summary.gradeName
+                                        + (summary.streamName == null
+                                                ? ""
+                                                : " " + summary.streamName));
+                options.add(new ReportCardView.Option(summary.id, label));
+                learnerLabels.put(summary.id, summary.fullName);
+            }
+            return options;
+        }
+
         private void loadLearners() {
             run(new Work<List<LearnerRepository.Summary>>() {
                 @Override public List<LearnerRepository.Summary> run() {
@@ -239,23 +264,7 @@ public final class ReportsModule implements ShellTabModule {
                 @Override public void onDone(
                         List<LearnerRepository.Summary> results) {
                     List<ReportCardView.Option> options =
-                            new ArrayList<ReportCardView.Option>();
-                    for (LearnerRepository.Summary summary : results) {
-                        String label = summary.fullName
-                                + (summary.provisionalAdmission
-                                        ? ""
-                                        : " (" + summary.admissionNumber + ")")
-                                + (summary.gradeName == null
-                                        ? "" : " - " + summary.gradeName
-                                                + (summary.streamName == null
-                                                        ? ""
-                                                        : " "
-                                                                + summary
-                                                                        .streamName));
-                        options.add(new ReportCardView.Option(
-                                summary.id, label));
-                        learnerLabels.put(summary.id, summary.fullName);
-                    }
+                            learnerOptions(results);
                     view.setLearners(options);
                     if (options.isEmpty()) {
                         view.showMessage("No learners are saved on this "
@@ -263,6 +272,40 @@ public final class ReportsModule implements ShellTabModule {
                                 + "report cards.");
                     }
                 }
+            });
+        }
+
+        private int searchSequence;
+
+        /**
+         * Search the local database by name/admission (role-scoped
+         * in LearnerRepository), so a learner beyond the first 500
+         * loaded is still findable. Stale results are dropped by
+         * sequence and again by the view's query check.
+         */
+        @Override public void onLearnerSearch(final String query) {
+            if (learnerSearch == null) return;
+            final int sequence = ++searchSequence;
+            final List<LearnerRepository.Summary>[] holder =
+                    new List[1];
+            shell.gateway.runBackground(new Runnable() {
+                @Override public void run() {
+                    try {
+                        holder[0] = learnerSearch.search(
+                                query == null ? "" : query, 100, 0);
+                    } catch (Exception ignored) {
+                        holder[0] = null;
+                    }
+                }
+            }, new ShellDataGateway.Callback<Boolean>() {
+                @Override public void onResult(Boolean ignored) {
+                    if (sequence != searchSequence || holder[0] == null) {
+                        return;
+                    }
+                    view.applyLearnerSearch(query,
+                            learnerOptions(holder[0]));
+                }
+                @Override public void onError(String message) { }
             });
         }
 
@@ -283,16 +326,91 @@ public final class ReportsModule implements ShellTabModule {
 
         @Override public void onGenerateWholeClass(
                 final ReportPeriod period, final String gradeId,
-                final String streamId) {
+                final String streamId, final ReportOrder order) {
             generate(new Work<ReportRepository.Bundle>() {
                 @Override public ReportRepository.Bundle run()
                         throws Exception {
                     return repository.wholeClass(period, gradeId, streamId,
-                            options());
+                            options(), order);
                 }
             }, "report-cards-" + label(streamLabels, streamId, "class"),
                     "Report cards - "
                             + label(streamLabels, streamId, "class"));
+        }
+
+        @Override public void onPreviewIndividual(
+                final ReportPeriod period, final String learnerId) {
+            preview(new Work<ReportRepository.Bundle>() {
+                @Override public ReportRepository.Bundle run()
+                        throws Exception {
+                    return repository.individual(period, learnerId,
+                            options());
+                }
+            });
+        }
+
+        @Override public void onPreviewWholeClass(
+                final ReportPeriod period, final String gradeId,
+                final String streamId, final ReportOrder order) {
+            preview(new Work<ReportRepository.Bundle>() {
+                @Override public ReportRepository.Bundle run()
+                        throws Exception {
+                    return repository.wholeClass(period, gradeId, streamId,
+                            options(), order);
+                }
+            });
+        }
+
+        /**
+         * In-app sheet preview before any download: builds the same
+         * bundle the PDF writer uses, writes no file. Missing data
+         * surfaces as the repository's honest message (no marks /
+         * not synced), never a blank official-looking sheet.
+         */
+        private void preview(final Work<ReportRepository.Bundle> build) {
+            if (repository == null) {
+                view.showMessage("Report data is still loading. Try again "
+                        + "in a moment.");
+                return;
+            }
+            view.showMessage("Building sheet preview from records saved "
+                    + "on this device...");
+            run(new Work<ReportRepository.Bundle>() {
+                @Override public ReportRepository.Bundle run()
+                        throws Exception {
+                    return build.run();
+                }
+            }, new Done<ReportRepository.Bundle>() {
+                @Override public void onDone(
+                        ReportRepository.Bundle bundle) {
+                    android.graphics.Bitmap logo = null;
+                    try {
+                        logo = android.graphics.BitmapFactory.decodeResource(
+                                shell.context.getResources(),
+                                com.mukuyujuniorschool.portal.R.drawable
+                                        .mukuyu_school_brand);
+                    } catch (Exception ignored) {
+                        logo = null;
+                    }
+                    StringBuilder note = new StringBuilder();
+                    note.append(bundle.periodLabel)
+                            .append(". QR report links are not available "
+                                    + "offline yet, so no QR box is shown.");
+                    if (!positionsShown) {
+                        note.append(" Class positions are not shown: "
+                                + "this device cannot prove the whole "
+                                + "class is saved on it.");
+                    }
+                    if (bundle.hasPendingChanges) {
+                        note.append(" Some marks are still waiting to "
+                                + "sync, so figures may change after "
+                                + "syncing.");
+                    }
+                    view.showSheetPreview(bundle, logo, note.toString());
+                    view.showMessage("Preview ready. Download writes "
+                            + "this sheet as a PDF from the same records.");
+                }
+            });
         }
 
         /**

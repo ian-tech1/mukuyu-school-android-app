@@ -177,8 +177,8 @@ final class ParityScreens {
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
         column.addView(picker("analysis", () -> loadAnalysis(status, body),
-                ShellSelectionView.Field.GRADE, ShellSelectionView.Field.YEAR,
-                ShellSelectionView.Field.TERM, ShellSelectionView.Field.EXAM));
+                ShellSelectionView.Field.YEAR, ShellSelectionView.Field.TERM,
+                ShellSelectionView.Field.GRADE, ShellSelectionView.Field.EXAM));
         column.addView(status);
         column.addView(body);
         loadAnalysis(status, body);
@@ -282,8 +282,8 @@ final class ParityScreens {
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
         column.addView(picker("marklists", () -> loadMarkList(status, body),
-                ShellSelectionView.Field.GRADE, ShellSelectionView.Field.STREAM,
                 ShellSelectionView.Field.YEAR, ShellSelectionView.Field.TERM,
+                ShellSelectionView.Field.GRADE, ShellSelectionView.Field.STREAM,
                 ShellSelectionView.Field.EXAM));
         column.addView(status);
         column.addView(body);
@@ -339,7 +339,9 @@ final class ParityScreens {
                             "Best to lowest",
                             "Totals and averages cover recorded marks only.");
                     tableCard.addView(table, new LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT, host.dp(420)));
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            host.dp(Math.min(420,
+                                    72 + rows.size() * 48))));
                     body.addView(tableCard);
 
                     LinearLayout subjects = sectionCard("SUBJECT MEANS",
@@ -525,6 +527,17 @@ final class ParityScreens {
         final TextView status = host.bodyText("");
         column.addView(host.actionButton("Search", () ->
                 loadStaff(status, body, search.getText().toString())));
+        search.setImeOptions(android.view.inputmethod.EditorInfo
+                .IME_ACTION_SEARCH);
+        search.setOnEditorActionListener(
+                new TextView.OnEditorActionListener() {
+                    @Override public boolean onEditorAction(TextView view,
+                            int actionId, android.view.KeyEvent event) {
+                        loadStaff(status, body,
+                                search.getText().toString());
+                        return true;
+                    }
+                });
         column.addView(status);
         column.addView(body);
         loadStaff(status, body, "");
@@ -970,6 +983,16 @@ final class ParityScreens {
                 "Tasks and learner progress from records on this device. "
                         + "Changes save offline and sync when online.",
                 body, status);
+        if (host.isStaff()) {
+            // New-task needs grade/subject/period: choose them here
+            // instead of sending staff to another tab first.
+            column.addView(picker(ShellRoutes.HOMEWORK, () -> { },
+                    ShellSelectionView.Field.YEAR,
+                    ShellSelectionView.Field.TERM,
+                    ShellSelectionView.Field.GRADE,
+                    ShellSelectionView.Field.STREAM,
+                    ShellSelectionView.Field.SUBJECT), 3);
+        }
         loadV2(status, repository -> repository.homework(), rows -> {
             LinearLayout card = sectionCard("HOMEWORK TRACKER",
                     rows.size() + (rows.size() == 1 ? " task" : " tasks"),
@@ -1037,14 +1060,14 @@ final class ParityScreens {
         ShellSelection selection = host.selection;
         if (selection.gradeId == null || selection.subjectId == null
                 || selection.yearId == null || selection.termId == null) {
-            host.showMessage("Choose grade, subject, year and term first "
-                    + "(Enter marks selection), then add homework.");
+            host.showMessage("Choose year, term, grade and subject "
+                    + "above, then add homework.");
             return;
         }
         final EditText title = dialogField("Title");
         final EditText instructions = dialogField("Instructions");
         final EditText due = dialogField("Due date (yyyy-MM-dd)");
-        LinearLayout column = dialogColumn(title, instructions, due);
+        View column = dialogColumn(title, instructions, due);
         new android.app.AlertDialog.Builder(host)
                 .setTitle("New homework task")
                 .setView(column)
@@ -1081,7 +1104,7 @@ final class ParityScreens {
             addRows(card, rows, "No school events are on this device yet.");
             for (final V2Repository.Row row : rows) {
                 if (host.isStaff()) {
-                    card.addView(host.actionButton("Delete: " + row.title, () ->
+                    card.addView(rowAction("Delete", "Delete " + row.title, () ->
                             confirmDialog("Delete event?",
                                     "The event is removed when this syncs.",
                                     () -> writeV2(status, repository ->
@@ -1130,13 +1153,19 @@ final class ParityScreens {
         LinearLayout column = v2Page("MUKUYU JUNIOR SCHOOL", "Textbooks",
                 "Textbook assignments from records on this device.",
                 body, status);
+        if (host.isStaff()) {
+            column.addView(picker(ShellRoutes.TEXTBOOKS, () -> { },
+                    ShellSelectionView.Field.GRADE,
+                    ShellSelectionView.Field.STREAM,
+                    ShellSelectionView.Field.LEARNER), 3);
+        }
         loadV2(status, repository -> repository.textbooks(), rows -> {
             LinearLayout card = sectionCard("TEXTBOOK ASSIGNMENTS",
                     rows.size() + (rows.size() == 1 ? " book" : " books"), "");
             addRows(card, rows, "No textbook assignments are on this device yet.");
             for (final V2Repository.Row row : rows) {
                 if (host.isStaff()) {
-                    card.addView(host.actionButton("Remove: " + row.title, () ->
+                    card.addView(rowAction("Remove", "Remove " + row.title, () ->
                             confirmDialog("Remove textbook assignment?",
                                     "To change it, remove and reassign.",
                                     () -> writeV2(status, repository ->
@@ -1157,8 +1186,8 @@ final class ParityScreens {
     private void newTextbookDialog(final TextView status) {
         final String learnerId = host.selection.learnerId;
         if (learnerId == null) {
-            host.showMessage("Choose a learner first (Students progress "
-                    + "selection), then assign a textbook.");
+            host.showMessage("Choose class, stream and learner above, "
+                    + "then assign a textbook.");
             return;
         }
         final EditText title = dialogField("Book title");
@@ -1191,13 +1220,19 @@ final class ParityScreens {
         LinearLayout column = v2Page("MEETINGS", "Meeting requests",
                 "Parent–teacher meeting requests from records on this device.",
                 body, status);
+        if ("parent".equals(host.role)) {
+            column.addView(picker(ShellRoutes.MEETINGS, () -> { },
+                    ShellSelectionView.Field.GRADE,
+                    ShellSelectionView.Field.STREAM,
+                    ShellSelectionView.Field.LEARNER), 3);
+        }
         loadV2(status, repository -> repository.meetings(), rows -> {
             LinearLayout card = sectionCard("MEETING REQUESTS",
                     rows.size() + (rows.size() == 1 ? " request" : " requests"), "");
             addRows(card, rows, "No meeting requests are on this device yet.");
             for (final V2Repository.Row row : rows) {
                 if (host.isStaff() && "pending".equals(row.value)) {
-                    card.addView(host.actionButton("Respond: " + row.title, () ->
+                    card.addView(rowAction("Respond", "Respond to " + row.title, () ->
                             respondMeetingDialog(status, row)));
                 }
             }
@@ -1213,7 +1248,8 @@ final class ParityScreens {
     private void newMeetingDialog(final TextView status) {
         final String learnerId = host.selection.learnerId;
         if (learnerId == null) {
-            host.showMessage("Choose your learner first, then request a meeting.");
+            host.showMessage("Choose class, stream and learner above, "
+                    + "then request a meeting.");
             return;
         }
         final EditText topic = dialogField("Topic");
@@ -1273,7 +1309,7 @@ final class ParityScreens {
                     rows.size() + (rows.size() == 1 ? " message" : " messages"), "");
             addRows(card, rows, "No parent feedback is on this device yet.");
             for (final V2Repository.Row row : rows) {
-                card.addView(host.actionButton("Reply: " + row.title, () ->
+                card.addView(rowAction("Reply", "Reply to " + row.title, () ->
                         replyFeedbackDialog(status, row)));
             }
             body.addView(card);
@@ -1312,12 +1348,57 @@ final class ParityScreens {
                         + "documents open offline; uploads queue and send "
                         + "when online.",
                 body, status);
-        loadV2(status, repository -> repository.documents(), docs -> {
+        final EditText search = new EditText(host);
+        search.setHint("Search documents");
+        search.setSingleLine(true);
+        search.setContentDescription("Search documents by title or file name");
+        PortalUi.styleInput(search);
+        column.addView(search, 3);
+        column.addView(host.actionButton("Search", () ->
+                loadDocuments(status, body,
+                        search.getText().toString())), 4);
+        search.setImeOptions(android.view.inputmethod.EditorInfo
+                .IME_ACTION_SEARCH);
+        search.setOnEditorActionListener(
+                new TextView.OnEditorActionListener() {
+                    @Override public boolean onEditorAction(TextView view,
+                            int actionId, android.view.KeyEvent event) {
+                        loadDocuments(status, body,
+                                search.getText().toString());
+                        return true;
+                    }
+                });
+        loadDocuments(status, body, "");
+        return host.scroll(column);
+    }
+
+    private void loadDocuments(final TextView status,
+                               final LinearLayout body,
+                               final String query) {
+        final String needle = query == null ? ""
+                : query.trim().toLowerCase(java.util.Locale.UK);
+        loadV2(status, repository -> repository.documents(), allDocs -> {
+            body.removeAllViews();
+            java.util.List<com.mukuyujuniorschool.portal.structured
+                    .DocumentEntity> docs =
+                    new java.util.ArrayList<com.mukuyujuniorschool.portal
+                            .structured.DocumentEntity>();
+            for (com.mukuyujuniorschool.portal.structured.DocumentEntity doc
+                    : allDocs) {
+                String haystack = ((doc.title == null ? "" : doc.title)
+                        + " " + (doc.filename == null ? "" : doc.filename))
+                        .toLowerCase(java.util.Locale.UK);
+                if (needle.isEmpty() || haystack.contains(needle)) {
+                    docs.add(doc);
+                }
+            }
             LinearLayout card = sectionCard("DOCUMENTS",
                     docs.size() + (docs.size() == 1 ? " document" : " documents"),
                     "PDF, Word, Excel, PowerPoint, images, text and CSV.");
             if (docs.isEmpty()) {
-                card.addView(host.bodyText("No documents are on this device yet."));
+                card.addView(host.bodyText(needle.isEmpty()
+                        ? "No documents are on this device yet."
+                        : "No documents on this device match that search."));
             }
             for (final com.mukuyujuniorschool.portal.structured.DocumentEntity doc : docs) {
                 boolean cached = doc.localPath != null
@@ -1355,7 +1436,6 @@ final class ParityScreens {
             body.addView(card);
             loadUploadQueue(status, body);
         });
-        return host.scroll(column);
     }
 
     private void loadUploadQueue(final TextView status, final LinearLayout body) {
@@ -1598,6 +1678,14 @@ final class ParityScreens {
                 .show();
     }
 
+    /** Short visible label; the row above names the record. */
+    private Button rowAction(String label, String description,
+                             Runnable action) {
+        Button button = host.actionButton(label, action);
+        button.setContentDescription(description);
+        return button;
+    }
+
     // ---- dialog helpers ---------------------------------------------------
 
     private EditText dialogField(String hint) {
@@ -1605,16 +1693,28 @@ final class ParityScreens {
         field.setHint(hint);
         field.setContentDescription(hint);
         PortalUi.styleInput(field);
+        String lower = hint.toLowerCase(java.util.Locale.UK);
+        if (lower.contains("message") || lower.contains("instruction")
+                || lower.contains("response") || lower.contains("reply")
+                || lower.contains("detail")) {
+            field.setSingleLine(false);
+            field.setMinLines(3);
+            field.setGravity(Gravity.TOP | Gravity.START);
+        } else {
+            field.setSingleLine(true);
+        }
         return field;
     }
 
-    private LinearLayout dialogColumn(EditText... fields) {
+    /** Scrollable so fields never clip behind the keyboard/small
+     *  heights at 360dp. */
+    private View dialogColumn(EditText... fields) {
         LinearLayout column = new LinearLayout(host);
         column.setOrientation(LinearLayout.VERTICAL);
         int pad = host.dp(16);
         column.setPadding(pad, pad, pad, pad);
         for (EditText field : fields) column.addView(field);
-        return column;
+        return scrollWrap(column);
     }
 
     private android.widget.ScrollView scrollWrap(View child) {
@@ -1749,7 +1849,15 @@ final class ParityScreens {
             TextView valueView = PortalUi.body(host, value);
             valueView.setTypeface(PortalUi.sans(host, 700));
             valueView.setGravity(Gravity.END);
-            row.addView(valueView);
+            // Cap the value so a long status/date wraps instead of
+            // squeezing the title to nothing at 360dp.
+            valueView.setMaxWidth(host.dp(132));
+            LinearLayout.LayoutParams valueParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            valueParams.leftMargin = host.dp(8);
+            row.addView(valueView, valueParams);
         }
         return row;
     }
@@ -1771,7 +1879,14 @@ final class ParityScreens {
                                 : " \u00b7 " + mean.recorded + " marks"));
         value.setTextColor(BrandTokens.MUTED);
         value.setTextSize(13);
-        row.addView(value);
+        value.setGravity(Gravity.END);
+        value.setMaxWidth(host.dp(132));
+        LinearLayout.LayoutParams valueParams =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        valueParams.leftMargin = host.dp(8);
+        row.addView(value, valueParams);
         block.addView(row);
         block.addView(progressBar(mean.mean));
         return block;
@@ -1810,11 +1925,12 @@ final class ParityScreens {
         TextView labelView = PortalUi.muted(host, label);
         labelView.setTextSize(12);
         tile.addView(labelView);
-        TextView valueView = PortalUi.serifHeading(host, value, 24);
+        TextView valueView = PortalUi.serifHeading(host, value,
+                value != null && value.length() > 7 ? 18 : 24);
         PortalUi.topMargin(valueView, 6);
         tile.addView(valueView);
         LinearLayout.LayoutParams params = PortalUi.weighted();
-        params.rightMargin = host.dp(6);
+        if (row.getChildCount() > 0) params.leftMargin = host.dp(8);
         row.addView(tile, params);
         return valueView;
     }

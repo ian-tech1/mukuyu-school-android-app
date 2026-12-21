@@ -53,6 +53,9 @@ public final class DenseTableView extends LinearLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         ScrollView vertical = new ScrollView(context);
+        // Tables sit inside a scrolling page; nested scrolling lets
+        // the table body scroll instead of fighting the page.
+        vertical.setNestedScrollingEnabled(true);
         HorizontalScrollView bodyScroll = new HorizontalScrollView(context);
         bodyTable = new TableLayout(context);
         bodyScroll.addView(bodyTable);
@@ -92,13 +95,57 @@ public final class DenseTableView extends LinearLayout {
 
     public float zoom() { return zoom; }
 
+    /**
+     * One width per column shared by header and body. Header and
+     * body are separate TableLayouts (sticky header), so without
+     * this they size independently and columns misalign. Widths fit
+     * content up to a cap; longer text wraps inside the cap instead
+     * of forcing endless horizontal scroll at 360dp.
+     */
+    private int[] columnWidths() {
+        int columns = headers.length;
+        if (rows != null) {
+            for (String[] row : rows) {
+                columns = Math.max(columns, row.length);
+            }
+        }
+        int[] widths = new int[columns];
+        android.graphics.Paint paint = new android.graphics.Paint();
+        for (int i = 0; i < columns; i++) {
+            int width = dp(56);
+            if (i < headers.length && headers[i] != null) {
+                paint.setTypeface(PortalUi.sans(getContext(), 600));
+                paint.setTextSize(12f * zoom
+                        * getResources().getDisplayMetrics().scaledDensity);
+                width = Math.max(width, Math.round(paint.measureText(
+                        headers[i].toUpperCase(java.util.Locale.US)))
+                        + dp(compact ? 16 : 24) + dp(6));
+            }
+            if (rows != null) {
+                paint.setTypeface(PortalUi.sans(getContext(), 400));
+                paint.setTextSize((compact ? 12f : 14f) * zoom
+                        * getResources().getDisplayMetrics().scaledDensity);
+                for (String[] row : rows) {
+                    if (i < row.length && row[i] != null) {
+                        width = Math.max(width, Math.round(
+                                paint.measureText(row[i]))
+                                + dp(compact ? 16 : 24));
+                    }
+                }
+            }
+            widths[i] = Math.min(width, dp(208));
+        }
+        return widths;
+    }
+
     private void render() {
         headerTable.removeAllViews();
         bodyTable.removeAllViews();
+        int[] widths = columnWidths();
         TableRow headerRow = new TableRow(getContext());
         StringBuilder headerDescription = new StringBuilder("Columns: ");
         for (int i = 0; i < headers.length; i++) {
-            headerRow.addView(cell(headers[i], true));
+            headerRow.addView(cell(headers[i], true, widths[i]));
             if (i > 0) headerDescription.append(", ");
             headerDescription.append(headers[i]);
         }
@@ -114,7 +161,8 @@ public final class DenseTableView extends LinearLayout {
             description.append("Row ").append(index + 1).append(" of ")
                     .append(rows.size()).append(". ");
             for (int i = 0; i < row.length; i++) {
-                TextView cell = cell(row[i], false);
+                TextView cell = cell(row[i], false,
+                        i < widths.length ? widths[i] : dp(72));
                 // Row speaks as one unit; cells are not separate stops.
                 cell.setImportantForAccessibility(
                         View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -133,7 +181,7 @@ public final class DenseTableView extends LinearLayout {
         }
     }
 
-    private TextView cell(String text, boolean header) {
+    private TextView cell(String text, boolean header, int widthPx) {
         TextView view = new TextView(getContext());
         view.setText(header && text != null
                 ? text.toUpperCase(java.util.Locale.US)
@@ -147,7 +195,10 @@ public final class DenseTableView extends LinearLayout {
         int vertical = dp(compact ? 4 : 8);
         view.setPadding(horizontal, vertical, horizontal, vertical);
         view.setMinHeight(dp(compact ? 32 : 48));
-        view.setMinWidth(dp(72));
+        view.setSingleLine(false);
+        TableRow.LayoutParams params = new TableRow.LayoutParams(
+                widthPx, TableRow.LayoutParams.WRAP_CONTENT);
+        view.setLayoutParams(params);
         return view;
     }
 

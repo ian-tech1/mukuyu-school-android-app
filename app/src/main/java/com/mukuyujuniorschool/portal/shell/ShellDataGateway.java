@@ -115,6 +115,11 @@ public interface ShellDataGateway {
                          Callback<PreviousCat> callback);
     void saveMarks(ShellSelection selection, List<MarksRepository.Entry> entries,
                    Callback<MarksRepository.SaveResult> callback);
+    void loadRemarks(ShellSelection selection,
+                     Callback<java.util.Map<String, String>> callback);
+    void saveRemarks(ShellSelection selection,
+                     java.util.Map<String, String> remarks,
+                     Callback<MarksRepository.RemarkResult> callback);
     void loadMerit(ShellSelection selection,
                    Callback<List<MarksCalculator.LearnerResult>> callback);
 

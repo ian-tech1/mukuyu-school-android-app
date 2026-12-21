@@ -274,6 +274,89 @@ public final class LearnersModule implements ShellTabModule {
                     .show();
         }
 
+        @Override public void onMoveLearner(final String learnerId,
+                                            final int direction) {
+            if (!requireWrites()) return;
+            // Moving changes the learner's class; confirm first, the
+            // repository then queues one outbox upsert atomically.
+            new AlertDialog.Builder(shell.context)
+                    .setTitle(direction == LearnerMovePolicy.UP
+                            ? "Move learner up" : "Move learner back")
+                    .setMessage(direction == LearnerMovePolicy.UP
+                            ? "Move this learner to the next grade, keeping "
+                                    + "the same stream name? The move is "
+                                    + "saved on this device and sent when "
+                                    + "it syncs."
+                            : "Move this learner back to the previous "
+                                    + "grade, keeping the same stream "
+                                    + "name? The move is saved on this "
+                                    + "device and sent when it syncs.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton(direction == LearnerMovePolicy.UP
+                                    ? "Move up" : "Move back",
+                            new DialogInterface.OnClickListener() {
+                                @Override public void onClick(
+                                        DialogInterface dialog, int which) {
+                                    moveConfirmed(learnerId, direction);
+                                }
+                            })
+                    .show();
+        }
+
+        private void moveConfirmed(final String learnerId,
+                                   final int direction) {
+            run(new Work<LearnerRepository.MoveResult>() {
+                @Override public LearnerRepository.MoveResult run() {
+                    return repository.moveLearner(learnerId, direction);
+                }
+            }, new Done<LearnerRepository.MoveResult>() {
+                @Override public void onDone(
+                        LearnerRepository.MoveResult result) {
+                    view.showMessage("Learner moved to "
+                            + (result.gradeName == null
+                                    ? "the new grade" : result.gradeName)
+                            + (result.streamName == null
+                                    ? "" : " " + result.streamName)
+                            + " on this device and queued to sync.");
+                    searchThenOpen(result.learnerId);
+                }
+            });
+        }
+
+        @Override public void onImport(final String pasteText,
+                                       final String gradeId,
+                                       final String streamId) {
+            if (!requireWrites()) return;
+            run(new Work<LearnerRepository.ImportResult>() {
+                @Override public LearnerRepository.ImportResult run() {
+                    LearnerImportParser.Result parsed =
+                            LearnerImportParser.parse(pasteText);
+                    return repository.importLearners(gradeId, streamId,
+                            parsed);
+                }
+            }, new Done<LearnerRepository.ImportResult>() {
+                @Override public void onDone(
+                        LearnerRepository.ImportResult result) {
+                    view.clearImport();
+                    view.showMessage("Imported " + result.imported
+                            + (result.imported == 1 ? " learner" : " learners")
+                            + " into "
+                            + (result.gradeName == null
+                                    ? "the chosen grade" : result.gradeName)
+                            + (result.streamName == null
+                                    ? "" : " " + result.streamName)
+                            + " on this device, queued to sync."
+                            + (result.admissionAssignedOnSync > 0
+                                    ? " Admission numbers for "
+                                            + result.admissionAssignedOnSync
+                                            + " will be assigned when it "
+                                            + "syncs."
+                                    : ""));
+                    search(lastQuery);
+                }
+            });
+        }
+
         private void archiveConfirmed(final String learnerId) {
             run(new Work<Boolean>() {
                 @Override public Boolean run() {

@@ -134,11 +134,12 @@ public final class ShellSelectionView extends LinearLayout {
     }
 
     private void addLearnerPicker() {
-        learnerSpinner = addSpinner("Learner");
+        // Search first, then the learner list it filters.
         LinearLayout searchRow = new LinearLayout(getContext());
         searchRow.setOrientation(HORIZONTAL);
         final EditText query = new EditText(getContext());
-        query.setHint("Search name or admission number");
+        query.setHint("Search learner");
+        query.setSingleLine(true);
         query.setContentDescription("Search learner by name or admission number");
         PortalUi.styleInput(query);
         LayoutParams queryParams = new LayoutParams(0,
@@ -147,13 +148,18 @@ public final class ShellSelectionView extends LinearLayout {
         query.setLayoutParams(queryParams);
         searchRow.addView(query);
         Button search = PortalUi.primaryButton(getContext(), "Search");
-        LayoutParams searchParams = new LayoutParams(dp(104),
+        LayoutParams searchParams = new LayoutParams(dp(88),
                 LayoutParams.WRAP_CONTENT);
         searchParams.topMargin = 0;
         searchParams.leftMargin = dp(10);
         search.setLayoutParams(searchParams);
         search.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View view) {
+                if (gateway == null) {
+                    status.setText(
+                            "Offline mode is not set up on this device yet.");
+                    return;
+                }
                 String text = query.getText().toString().trim();
                 if (text.isEmpty()) {
                     loadLearners();
@@ -176,7 +182,11 @@ public final class ShellSelectionView extends LinearLayout {
             }
         });
         searchRow.addView(search);
-        addView(searchRow);
+        LayoutParams rowParams = new LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        rowParams.topMargin = dp(12);
+        addView(searchRow, rowParams);
+        learnerSpinner = addSpinner("Learner");
     }
 
     private void wire() {
@@ -282,6 +292,10 @@ public final class ShellSelectionView extends LinearLayout {
     }
 
     private void loadStructure() {
+        if (gateway == null) {
+            status.setText("Offline mode is not set up on this device yet.");
+            return;
+        }
         status.setText("Loading classes from this device…");
         gateway.loadStructure(new ShellDataGateway.Callback<ShellDataGateway.Structure>() {
             @Override public void onResult(ShellDataGateway.Structure value) {
@@ -372,6 +386,7 @@ public final class ShellSelectionView extends LinearLayout {
     }
 
     private void loadStreams() {
+        if (gateway == null) return;
         if (streamSpinner == null) {
             loadLearners();
             return;
@@ -396,7 +411,7 @@ public final class ShellSelectionView extends LinearLayout {
     }
 
     private void loadLearners() {
-        if (learnerSpinner == null) return;
+        if (gateway == null || learnerSpinner == null) return;
         gateway.loadLearners(selection.gradeId, selection.streamId,
                 new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                     @Override public void onResult(List<ShellDataGateway.Option> value) {

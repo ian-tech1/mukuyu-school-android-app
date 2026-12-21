@@ -370,6 +370,10 @@ public final class PortalUi {
         view.setPadding(dp(context, 12), dp(context, 4),
                 dp(context, 12), dp(context, 4));
         view.setMinHeight(dp(context, 28));
+        // A long pill wraps inside a cap instead of squeezing the
+        // weighted title beside it to nothing at 360dp.
+        view.setSingleLine(false);
+        view.setMaxWidth(dp(context, 168));
         return view;
     }
 
@@ -426,7 +430,11 @@ public final class PortalUi {
         button.setTextSize(14);
         button.setTypeface(sans(context, 600));
         button.setMinHeight(dp(context, CONTROL_HEIGHT_DP));
-        button.setPadding(dp(context, 16), 0, dp(context, 16), 0);
+        // Long labels wrap at 360dp / large font; vertical padding
+        // keeps the wrapped lines inside the button background.
+        button.setSingleLine(false);
+        button.setPadding(dp(context, 16), dp(context, 8),
+                dp(context, 16), dp(context, 8));
         button.setContentDescription(label);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -459,9 +467,57 @@ public final class PortalUi {
     public static void styleSpinner(Spinner spinner) {
         Context context = spinner.getContext();
         spinner.setMinimumHeight(dp(context, CONTROL_HEIGHT_DP));
-        spinner.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE,
-                RADIUS_MD, context));
-        spinner.setPadding(dp(context, 12), 0, dp(context, 12), 0);
+        // Keep a visible chevron: replacing the platform background
+        // otherwise makes the select look like a plain text box.
+        android.graphics.drawable.LayerDrawable layers =
+                new android.graphics.drawable.LayerDrawable(
+                        new android.graphics.drawable.Drawable[]{
+                                rounded(BrandTokens.CARD, BrandTokens.LINE,
+                                        RADIUS_MD, context),
+                                new ChevronDrawable(context)});
+        spinner.setBackground(layers);
+        spinner.setPadding(dp(context, 12), 0, dp(context, 36), 0);
+    }
+
+    /** Down chevron drawn at the right edge of a select box. */
+    private static final class ChevronDrawable
+            extends android.graphics.drawable.Drawable {
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final float density;
+
+        ChevronDrawable(Context context) {
+            density = context.getResources().getDisplayMetrics().density;
+            paint.setColor(BrandTokens.MUTED);
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(2f * density);
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+        }
+
+        @Override public void draw(android.graphics.Canvas canvas) {
+            android.graphics.Rect bounds = getBounds();
+            float cx = bounds.right - 20f * density;
+            float cy = bounds.centerY();
+            float half = 5f * density;
+            canvas.drawLine(cx - half, cy - half / 2, cx, cy + half / 2,
+                    paint);
+            canvas.drawLine(cx, cy + half / 2, cx + half, cy - half / 2,
+                    paint);
+        }
+
+        @Override public void setAlpha(int alpha) {
+            paint.setAlpha(alpha);
+        }
+
+        @Override public void setColorFilter(
+                android.graphics.ColorFilter colorFilter) {
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
     }
 
     /**
@@ -494,6 +550,11 @@ public final class PortalUi {
                 view.setGravity(Gravity.CENTER_VERTICAL);
                 view.setPadding(dp(context, dropdown ? 16 : 0), 0,
                         dp(context, 8), 0);
+                // Selected value ellipsizes in the closed box (the
+                // full text is in the dropdown, where it wraps).
+                view.setSingleLine(!dropdown);
+                view.setEllipsize(dropdown ? null
+                        : android.text.TextUtils.TruncateAt.END);
                 if (dropdown) view.setBackgroundColor(BrandTokens.CARD);
             }
         };

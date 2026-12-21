@@ -34,7 +34,14 @@ public final class ReportCardView extends ScrollView {
 
     public interface Listener {
         void onGenerateIndividual(ReportPeriod period, String learnerId);
-        void onGenerateWholeClass(ReportPeriod period, String gradeId, String streamId);
+        void onGenerateWholeClass(ReportPeriod period, String gradeId,
+                                  String streamId, ReportOrder order);
+        /** In-app sheet preview from local data; no file written. */
+        void onPreviewIndividual(ReportPeriod period, String learnerId);
+        void onPreviewWholeClass(ReportPeriod period, String gradeId,
+                                 String streamId, ReportOrder order);
+        /** Learner search against the local database (name/admission). */
+        void onLearnerSearch(String query);
         void onPreview();
         void onOpen();
         void onShare();
@@ -59,7 +66,17 @@ public final class ReportCardView extends ScrollView {
     private final List<Option> exams = new ArrayList<Option>();
     private final List<CheckBox> examBoxes = new ArrayList<CheckBox>();
     private final LinearLayout actionsColumn;
+    private final Spinner orderSpinner;
+    private final LinearLayout previewCard;
+    private final ReportSheetPreviewView sheetPreview;
+    private final TextView previewPageLabel;
+    private final TextView previewNote;
+    private final Button previewPrevious;
+    private final Button previewNext;
+    private final Button previewZoom;
     private Listener listener;
+    private boolean binding;
+    private String currentSearch = "";
 
     public ReportCardView(Context context) {
         super(context);
@@ -69,9 +86,10 @@ public final class ReportCardView extends ScrollView {
         TextView heading = PortalUi.serifHeading(context, "Report cards", 30);
         column.addView(heading);
         TextView sub = PortalUi.muted(context,
-                "Print the year and term you choose. Each card carries "
-                        + "the school logo and a QR code that opens that "
-                        + "learner's report.");
+                "Preview or print the year and term you choose, from "
+                        + "records on this device. Each card carries the "
+                        + "school logo; QR report links are not available "
+                        + "offline yet.");
         PortalUi.topMargin(sub, 6);
         column.addView(sub);
         message = PortalUi.muted(context, "");
@@ -95,6 +113,23 @@ public final class ReportCardView extends ScrollView {
         examColumn.setOrientation(LinearLayout.VERTICAL);
         optionsCard.addView(examColumn);
 
+        TextView orderLabel = PortalUi.filterLabel(context,
+                "Class set order");
+        PortalUi.topMargin(orderLabel, 12);
+        optionsCard.addView(orderLabel);
+        orderSpinner = new Spinner(context);
+        PortalUi.styleSpinner(orderSpinner);
+        PortalUi.topMargin(orderSpinner, 4);
+        orderSpinner.setContentDescription("Class set order");
+        List<Option> orderOptions = new ArrayList<Option>();
+        for (ReportOrder order : ReportOrder.values()) {
+            orderOptions.add(new Option(order.name(), order.label));
+        }
+        orderSpinner.setAdapter(
+                PortalUi.spinnerAdapter(context, orderOptions));
+        orderSpinner.setSelection(0);
+        optionsCard.addView(orderSpinner);
+
         // Portal download colours: blue single PDF, rose whole set.
         Button individual = PortalUi.downloadButton(context,
                 "Download this PDF", BrandTokens.DOWNLOAD_BLUE);
@@ -113,7 +148,7 @@ public final class ReportCardView extends ScrollView {
                 }
             }
         });
-        Button wholeClass = PortalUi.downloadButton(context,
+        final Button wholeClass = PortalUi.downloadButton(context,
                 "Download all, best to lowest",
                 BrandTokens.DOWNLOAD_ROSE);
         optionsCard.addView(wholeClass);
@@ -128,7 +163,46 @@ public final class ReportCardView extends ScrollView {
                     return;
                 }
                 if (listener != null) {
-                    listener.onGenerateWholeClass(period, grade.id, stream.id);
+                    listener.onGenerateWholeClass(period, grade.id,
+                            stream.id, selectedOrder());
+                }
+            }
+        });
+
+        Button previewIndividual = PortalUi.secondaryButton(context,
+                "Preview this sheet");
+        optionsCard.addView(previewIndividual);
+        previewIndividual.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                ReportPeriod period = selectedPeriod();
+                Option learner = selected(learners, learnerSpinner);
+                if (period == null) return;
+                if (learner == null) {
+                    showMessage("Choose a learner to preview the sheet.");
+                    return;
+                }
+                if (listener != null) {
+                    listener.onPreviewIndividual(period, learner.id);
+                }
+            }
+        });
+        Button previewClass = PortalUi.secondaryButton(context,
+                "Preview class set");
+        optionsCard.addView(previewClass);
+        previewClass.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                ReportPeriod period = selectedPeriod();
+                Option grade = selected(grades, gradeSpinner);
+                Option stream = selected(streams, streamSpinner);
+                if (period == null) return;
+                if (grade == null || stream == null) {
+                    showMessage("Choose a grade and stream to preview "
+                            + "the class set.");
+                    return;
+                }
+                if (listener != null) {
+                    listener.onPreviewWholeClass(period, grade.id,
+                            stream.id, selectedOrder());
                 }
             }
         });
@@ -153,8 +227,16 @@ public final class ReportCardView extends ScrollView {
             @Override public void onTextChanged(CharSequence t, int a,
                     int b, int c) { }
             @Override public void afterTextChanged(android.text.Editable t) {
-                String query = t.toString().trim().toLowerCase(
+                currentSearch = t.toString().trim();
+                String query = currentSearch.toLowerCase(
                         java.util.Locale.UK);
+                invalidateStale();
+                // Local filter is instant; the module also searches
+                // the database so learners beyond the first page
+                // loaded are still findable by name/admission.
+                if (listener != null) {
+                    listener.onLearnerSearch(currentSearch);
+                }
                 List<Option> filtered = new ArrayList<Option>();
                 for (Option option : allLearners) {
                     if (query.isEmpty() || option.label.toLowerCase(
@@ -169,11 +251,61 @@ public final class ReportCardView extends ScrollView {
             }
         });
 
+        previewCard = PortalUi.card(context);
+        PortalUi.topMargin(previewCard, 16);
+        previewCard.setVisibility(View.GONE);
+        previewCard.addView(PortalUi.cardTitle(context, "Sheet preview"));
+        previewPageLabel = PortalUi.muted(context, "");
+        PortalUi.topMargin(previewPageLabel, 4);
+        previewCard.addView(previewPageLabel);
+        sheetPreview = new ReportSheetPreviewView(context);
+        LinearLayout.LayoutParams sheetParams =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        sheetParams.topMargin = dp(10);
+        previewCard.addView(sheetPreview, sheetParams);
+        LinearLayout previewNav = PortalUi.row(context);
+        PortalUi.topMargin(previewNav, 10);
+        previewPrevious = PortalUi.secondaryButton(context, "Previous");
+        previewPrevious.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                sheetPreview.showPage(sheetPreview.pageIndex() - 1);
+                refreshPreviewNav();
+            }
+        });
+        LinearLayout.LayoutParams prevParams = PortalUi.weighted();
+        prevParams.topMargin = 0;
+        previewNav.addView(previewPrevious, prevParams);
+        previewNext = PortalUi.secondaryButton(context, "Next");
+        previewNext.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                sheetPreview.showPage(sheetPreview.pageIndex() + 1);
+                refreshPreviewNav();
+            }
+        });
+        LinearLayout.LayoutParams nextParams = PortalUi.weighted();
+        nextParams.topMargin = 0;
+        nextParams.leftMargin = dp(8);
+        previewNav.addView(previewNext, nextParams);
+        previewCard.addView(previewNav);
+        previewZoom = PortalUi.secondaryButton(context, "Zoom in");
+        previewZoom.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                previewZoom.setText(sheetPreview.cycleZoom());
+            }
+        });
+        previewCard.addView(previewZoom);
+        previewNote = PortalUi.muted(context, "");
+        PortalUi.topMargin(previewNote, 8);
+        previewCard.addView(previewNote);
+        column.addView(previewCard);
+
         actionsColumn = new LinearLayout(context);
         actionsColumn.setOrientation(LinearLayout.VERTICAL);
         actionsColumn.setVisibility(View.GONE);
         column.addView(actionsColumn);
-        addAction(actionsColumn, "Preview", new OnClickListener() {
+        addAction(actionsColumn, "Preview generated PDF", new OnClickListener() {
             @Override public void onClick(View v) {
                 if (listener != null) listener.onPreview();
             }
@@ -205,6 +337,93 @@ public final class ReportCardView extends ScrollView {
         });
 
         addView(column);
+        wireInvalidation(wholeClass);
+    }
+
+    /** Changing any selection makes a shown preview/PDF stale. */
+    private void wireInvalidation(final Button wholeClass) {
+        android.widget.AdapterView.OnItemSelectedListener listener =
+                new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            android.widget.AdapterView<?> parent, View view,
+                            int position, long id) {
+                        if (binding) return;
+                        wholeClass.setText("Download all, "
+                                + selectedOrder().label.toLowerCase(
+                                        java.util.Locale.UK));
+                        invalidateStale();
+                    }
+                    @Override public void onNothingSelected(
+                            android.widget.AdapterView<?> parent) { }
+                };
+        yearSpinner.setOnItemSelectedListener(listener);
+        termSpinner.setOnItemSelectedListener(listener);
+        gradeSpinner.setOnItemSelectedListener(listener);
+        streamSpinner.setOnItemSelectedListener(listener);
+        learnerSpinner.setOnItemSelectedListener(listener);
+        orderSpinner.setOnItemSelectedListener(listener);
+    }
+
+    private void invalidateStale() {
+        if (previewCard.getVisibility() == View.VISIBLE) {
+            previewCard.setVisibility(View.GONE);
+            sheetPreview.clear();
+        }
+        setReportReady(false);
+    }
+
+    public ReportOrder selectedOrder() {
+        int index = orderSpinner.getSelectedItemPosition();
+        ReportOrder[] orders = ReportOrder.values();
+        return index < 0 || index >= orders.length
+                ? ReportOrder.BEST_TO_LOWEST : orders[index];
+    }
+
+    /** Show the in-app sheet preview (same data/spec as the PDF). */
+    public void showSheetPreview(ReportRepository.Bundle bundle,
+                                 android.graphics.Bitmap logo,
+                                 String note) {
+        if (bundle == null || bundle.toRender.isEmpty()) {
+            previewCard.setVisibility(View.GONE);
+            showMessage("No report data on this device to preview. "
+                    + "Sync first, then try again.");
+            return;
+        }
+        sheetPreview.show(bundle, logo);
+        previewZoom.setText(sheetPreview.zoomLabel());
+        previewNote.setText(note == null ? "" : note);
+        previewCard.setVisibility(View.VISIBLE);
+        refreshPreviewNav();
+    }
+
+    private void refreshPreviewNav() {
+        int count = sheetPreview.pageCount();
+        previewPageLabel.setText(count == 0 ? ""
+                : "Page " + (sheetPreview.pageIndex() + 1)
+                        + " of " + count
+                        + ". This is the sheet that will download.");
+        previewPrevious.setEnabled(sheetPreview.hasPrevious());
+        previewNext.setEnabled(sheetPreview.hasNext());
+    }
+
+    /**
+     * Database search results for {@code query}; ignored if the
+     * search box has moved on, so a slow result cannot replace a
+     * newer one.
+     */
+    public void applyLearnerSearch(String query, List<Option> options) {
+        if (query == null || !query.trim().equals(currentSearch)) return;
+        allLearners.clear();
+        if (options != null) allLearners.addAll(options);
+        binding = true;
+        fill(learners, learnerSpinner, "Select learner", options);
+        binding = false;
+        if (!currentSearch.isEmpty() && options != null
+                && options.size() == 1) {
+            binding = true;
+            learnerSpinner.setSelection(1);
+            binding = false;
+        }
     }
 
     public void setListener(Listener listener) { this.listener = listener; }
@@ -251,6 +470,15 @@ public final class ReportCardView extends ScrollView {
             box.setText(exam.label);
             box.setMinHeight(dp(48));
             box.setContentDescription("Include " + exam.label + " in the report");
+            box.setOnCheckedChangeListener(
+                    new android.widget.CompoundButton
+                            .OnCheckedChangeListener() {
+                        @Override public void onCheckedChanged(
+                                android.widget.CompoundButton button,
+                                boolean checked) {
+                            if (!binding) invalidateStale();
+                        }
+                    });
             examColumn.addView(box);
             examBoxes.add(box);
         }
@@ -320,8 +548,11 @@ public final class ReportCardView extends ScrollView {
             target.addAll(options);
             display.addAll(options);
         }
+        boolean wasBinding = binding;
+        binding = true;
         spinner.setAdapter(PortalUi.spinnerAdapter(getContext(), display));
         spinner.setSelection(0);
+        binding = wasBinding;
     }
 
     private Option selected(List<Option> options, Spinner spinner) {

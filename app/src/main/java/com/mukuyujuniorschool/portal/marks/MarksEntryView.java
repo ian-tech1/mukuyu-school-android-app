@@ -27,15 +27,39 @@ public final class MarksEntryView extends ScrollView {
         void onSave(List<MarksRepository.Entry> entries);
     }
 
+    /**
+     * Optional subject-remarks host. The shell wires this to
+     * MarksRepository.saveRemarks/remarksForSheet; until it does, the
+     * remarks editor stays hidden and an honest note shows instead
+     * of a dead button.
+     */
+    public interface RemarksListener {
+        void onSaveRemarks(java.util.Map<String, String> remarksByLearnerId);
+    }
+
+    /** Honest online-only copy for approve (never faked offline). */
+    public static final String APPROVE_ONLINE_ONLY =
+            "Approving marks is done in the online school portal. "
+                    + "Approval state is not saved on this device, so "
+                    + "marks entered here sync as recorded marks for "
+                    + "approval online.";
+
     private final LinearLayout column;
     private final TextView heading;
     private final TextView message;
     private final TextView progressLabel;
     private final LinearLayout progressHolder;
     private final LinearLayout rowsColumn;
+    private final LinearLayout remarksColumn;
+    private final TextView remarksNote;
+    private final EditText importField;
     private final List<String> learnerIds = new ArrayList<String>();
     private final List<EditText> fields = new ArrayList<EditText>();
+    private final List<EditText> remarkFields = new ArrayList<EditText>();
+    private final List<MarksImportParser.RosterEntry> roster =
+            new ArrayList<MarksImportParser.RosterEntry>();
     private Listener listener;
+    private RemarksListener remarksListener;
 
     public MarksEntryView(Context context) {
         super(context);
@@ -70,10 +94,171 @@ public final class MarksEntryView extends ScrollView {
             }
         });
         column.addView(save);
+
+        // Portal spreadsheet import, offline edition: paste
+        // admission-or-name + score lines for THIS class. Every line
+        // is validated before anything is applied, then the whole
+        // sheet saves through the same atomic save as typing.
+        LinearLayout importCard = PortalUi.card(context);
+        PortalUi.topMargin(importCard, 20);
+        column.addView(importCard);
+        importCard.addView(PortalUi.cardTitle(context,
+                "Import marks (paste)"));
+        TextView importHint = PortalUi.muted(context,
+                "Paste one learner per line copied from a spreadsheet "
+                        + "or CSV: Admission number or full name, Score. "
+                        + "Scores may be a percentage (43) or obtained/"
+                        + "maximum (30/70). A blank score is missing and "
+                        + "is skipped, never imported as zero. If any "
+                        + "line is wrong, nothing is imported and the "
+                        + "line is named.");
+        PortalUi.topMargin(importHint, 6);
+        importCard.addView(importHint);
+        importField = new EditText(context);
+        importField.setHint("Paste marks lines here");
+        importField.setContentDescription("Paste marks lines here");
+        importField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        importField.setMinLines(4);
+        importField.setGravity(android.view.Gravity.TOP);
+        PortalUi.styleInput(importField);
+        PortalUi.topMargin(importField, 12);
+        importCard.addView(importField);
+        Button importButton = PortalUi.primaryButton(context,
+                "Import marks into this sheet");
+        importButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) { importPastedMarks(); }
+        });
+        importCard.addView(importButton);
+
+        // Portal Subject remarks card (host-wired; see RemarksListener).
+        remarksColumn = PortalUi.card(context);
+        PortalUi.topMargin(remarksColumn, 20);
+        remarksColumn.setVisibility(View.GONE);
+        column.addView(remarksColumn);
+        remarksNote = PortalUi.muted(context,
+                "Subject remarks are shown on report cards. Editing "
+                        + "remarks in the app is not available in this "
+                        + "build yet.");
+        PortalUi.topMargin(remarksNote, 16);
+        column.addView(remarksNote);
+        TextView approveNote = PortalUi.muted(context, APPROVE_ONLINE_ONLY);
+        PortalUi.topMargin(approveNote, 12);
+        column.addView(approveNote);
         addView(column);
     }
 
     public void setListener(Listener listener) { this.listener = listener; }
+
+    public void setRemarksListener(RemarksListener listener) {
+        this.remarksListener = listener;
+        remarksNote.setVisibility(listener == null
+                ? View.VISIBLE : View.GONE);
+        rebuildRemarksCard(null);
+    }
+
+    /** Fill the remarks editor from the device replica. */
+    public void showRemarks(java.util.Map<String, String> remarks) {
+        rebuildRemarksCard(remarks);
+    }
+
+    private void importPastedMarks() {
+        if (listener == null) return;
+        if (roster.isEmpty()) {
+            showMessage("Choose a class and load its sheet before "
+                    + "importing marks.");
+            return;
+        }
+        MarksImportParser.Result parsed = MarksImportParser.parse(
+                importField.getText().toString(), roster);
+        if (!parsed.errors.isEmpty()) {
+            StringBuilder text = new StringBuilder(
+                    "Import stopped; nothing was changed.\n");
+            for (String error : parsed.errors) {
+                text.append(error).append("\n");
+            }
+            showMessage(text.toString().trim());
+            return;
+        }
+        java.util.Map<String, String> byLearner =
+                new java.util.HashMap<String, String>();
+        for (MarksRepository.Entry entry : parsed.entries) {
+            byLearner.put(entry.learnerId, entry.scoreText);
+        }
+        for (int i = 0; i < learnerIds.size(); i++) {
+            String score = byLearner.get(learnerIds.get(i));
+            if (score != null) fields.get(i).setText(score);
+        }
+        importField.setText("");
+        showMessage("Imported " + parsed.entries.size()
+                + (parsed.entries.size() == 1 ? " mark" : " marks")
+                + (parsed.skippedMissing > 0
+                        ? ", skipped " + parsed.skippedMissing
+                                + " blank (missing)"
+                        : "")
+                + ". Saving this sheet on this device now.");
+        // One atomic save for the whole sheet, locks/deadline/
+        // assignment enforced by the repository; a refusal saves
+        // nothing and is reported by the host.
+        listener.onSave(entries());
+    }
+
+    private void rebuildRemarksCard(
+            java.util.Map<String, String> remarks) {
+        remarksColumn.removeAllViews();
+        remarkFields.clear();
+        if (remarksListener == null || learnerIds.isEmpty()) {
+            remarksColumn.setVisibility(View.GONE);
+            return;
+        }
+        remarksColumn.setVisibility(View.VISIBLE);
+        remarksColumn.addView(PortalUi.cardTitle(getContext(),
+                "Subject remarks"));
+        TextView hint = PortalUi.muted(getContext(),
+                "A remark for each learner in this subject and term. "
+                        + "Saved on this device and queued to sync; "
+                        + "clearing a remark removes it on sync.");
+        PortalUi.topMargin(hint, 6);
+        remarksColumn.addView(hint);
+        for (int i = 0; i < learnerIds.size(); i++) {
+            String name = i < roster.size()
+                    ? roster.get(i).fullName : learnerIds.get(i);
+            TextView label = PortalUi.bodySemibold(getContext(), name);
+            PortalUi.topMargin(label, 12);
+            remarksColumn.addView(label);
+            EditText field = new EditText(getContext());
+            field.setHint("Remark for " + name);
+            field.setContentDescription("Subject remark for " + name);
+            field.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+            PortalUi.styleInput(field);
+            PortalUi.topMargin(field, 4);
+            if (remarks != null) {
+                String existing = remarks.get(learnerIds.get(i));
+                if (existing != null) field.setText(existing);
+            }
+            remarksColumn.addView(field);
+            remarkFields.add(field);
+        }
+        Button saveRemarks = PortalUi.primaryButton(getContext(),
+                "Save subject remarks");
+        saveRemarks.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (remarksListener == null) return;
+                java.util.Map<String, String> byLearner =
+                        new java.util.LinkedHashMap<String, String>();
+                for (int i = 0; i < learnerIds.size()
+                        && i < remarkFields.size(); i++) {
+                    byLearner.put(learnerIds.get(i),
+                            remarkFields.get(i).getText().toString());
+                }
+                remarksListener.onSaveRemarks(byLearner);
+            }
+        });
+        remarksColumn.addView(saveRemarks);
+    }
 
     public void showSheet(String title, List<ClassSheetRow> rows,
                           List<MarksCalculator.Band> bands) {
@@ -90,6 +275,11 @@ public final class MarksEntryView extends ScrollView {
                 rows.isEmpty() ? 0f : (float) filled / rows.size()));
         learnerIds.clear();
         fields.clear();
+        roster.clear();
+        for (ClassSheetRow row : rows) {
+            roster.add(new MarksImportParser.RosterEntry(
+                    row.learnerId, row.fullName, row.admissionNumber));
+        }
         // Portal table header: No. | Learner | Score | Level
         LinearLayout header = PortalUi.row(getContext());
         header.setBackgroundColor(BrandTokens.PAPER);
@@ -135,8 +325,10 @@ public final class MarksEntryView extends ScrollView {
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             line.addView(names);
             EditText field = new EditText(getContext());
-            field.setInputType(InputType.TYPE_CLASS_NUMBER
-                    | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+            // Text input so the portal obtained/maximum form (30/70)
+            // can actually be typed; parseScore validates on save.
+            field.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             PortalUi.styleInput(field);
             field.setMinWidth(dp(96));
             field.setMinHeight(dp(44));
@@ -175,6 +367,9 @@ public final class MarksEntryView extends ScrollView {
         if (rows.isEmpty()) {
             message.setText("No learners in this class on this device yet.");
         }
+        // Remarks fields follow the sheet; the host refills them via
+        // showRemarks after loading the replica values.
+        rebuildRemarksCard(null);
     }
 
     private TextView headCell(String label, int widthDp) {

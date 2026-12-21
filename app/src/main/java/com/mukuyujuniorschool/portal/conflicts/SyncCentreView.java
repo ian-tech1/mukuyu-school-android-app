@@ -114,9 +114,11 @@ public final class SyncCentreView extends ScrollView {
         countsText.setText(ConflictPresenter.countsLine(
                 counts.pending, counts.failed, counts.conflicts, counts.blocked));
         int waiting = counts.pending + counts.failed;
-        retryButton.setText(waiting > 0
+        String retryLabel = waiting > 0
                 ? "Send " + waiting + (waiting == 1 ? " waiting change" : " waiting changes") + " now"
-                : "Check for updates now");
+                : "Check for updates now";
+        retryButton.setText(retryLabel);
+        retryButton.setContentDescription(retryLabel);
         conflictColumn.removeAllViews();
         if (conflicts.isEmpty()) {
             TextView none = PortalUi.muted(getContext(),
