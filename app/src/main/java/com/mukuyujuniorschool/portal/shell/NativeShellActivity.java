@@ -2005,6 +2005,13 @@ public final class NativeShellActivity extends Activity {
         float widthDp = getResources().getDisplayMetrics().widthPixels
                 / getResources().getDisplayMetrics().density;
         boolean wide = widthDp >= 640f;
+        // The portal's compact mobile header keeps the network state as a
+        // coloured dot below 412dp.  Keeping the text label at this width
+        // consumes the term's weighted space and pushes the notification,
+        // newsletter, colour, and display pills into clipping on 360dp
+        // devices.  The content description below preserves the full state
+        // for TalkBack while the visual arrangement matches the portal.
+        boolean compactNetwork = widthDp < 412f;
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         LinearLayout header = new LinearLayout(this);
@@ -2045,26 +2052,29 @@ public final class NativeShellActivity extends Activity {
                 BrandTokens.withAlpha(online ? BrandTokens.GOOD
                         : BrandTokens.WARN, online ? 64 : 77),
                 999, this));
-        network.setPadding(dp(8), 0, dp(8), 0);
+        network.setPadding(dp(compactNetwork ? 6 : 8), 0,
+                dp(compactNetwork ? 6 : 8), 0);
         network.setContentDescription(online ? "Network online"
                 : "Offline");
         View dot = new View(this);
         dot.setBackground(PortalUi.rounded(
                 online ? BrandTokens.GOOD : BrandTokens.WARN, 0, 999, this));
         network.addView(dot, new LinearLayout.LayoutParams(dp(8), dp(8)));
-        TextView networkLabel = new TextView(this);
-        networkLabel.setText(online ? "Network" : "Offline");
-        networkLabel.setTextSize(11);
-        networkLabel.setTypeface(PortalUi.sans(this, 600));
-        networkLabel.setTextColor(online ? BrandTokens.GOOD
-                : BrandTokens.WARN);
-        networkLabel.setSingleLine(true);
-        LinearLayout.LayoutParams networkLabelParams =
-                new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT);
-        networkLabelParams.leftMargin = dp(6);
-        network.addView(networkLabel, networkLabelParams);
+        if (!compactNetwork) {
+            TextView networkLabel = new TextView(this);
+            networkLabel.setText(online ? "Network" : "Offline");
+            networkLabel.setTextSize(11);
+            networkLabel.setTypeface(PortalUi.sans(this, 600));
+            networkLabel.setTextColor(online ? BrandTokens.GOOD
+                    : BrandTokens.WARN);
+            networkLabel.setSingleLine(true);
+            LinearLayout.LayoutParams networkLabelParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            networkLabelParams.leftMargin = dp(6);
+            network.addView(networkLabel, networkLabelParams);
+        }
         LinearLayout.LayoutParams networkParams =
                 new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
