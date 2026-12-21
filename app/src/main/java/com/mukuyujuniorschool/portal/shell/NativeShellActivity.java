@@ -13,6 +13,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -2004,22 +2005,20 @@ public final class NativeShellActivity extends Activity {
     private View brandHeader() {
         float widthDp = getResources().getDisplayMetrics().widthPixels
                 / getResources().getDisplayMetrics().density;
-        boolean wide = widthDp >= 640f;
-        // The portal's compact mobile header keeps the network state as a
-        // coloured dot below 412dp.  Keeping the text label at this width
-        // consumes the term's weighted space and pushes the notification,
-        // newsletter, colour, and display pills into clipping on 360dp
-        // devices.  The content description below preserves the full state
-        // for TalkBack while the visual arrangement matches the portal.
-        boolean compactNetwork = widthDp < 412f;
+        // Native/offline pages use the same desktop presentation as the
+        // online portal. On a narrow phone the header remains horizontally
+        // scrollable rather than silently switching to a different layout.
+        boolean wide = true;
+        boolean compactNetwork = false;
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(BrandTokens.CARD);
-        int padX = widthDp >= 1024f ? 32 : 16;
+        int padX = 32;
         header.setPadding(dp(padX), dp(12), dp(padX), dp(12));
+        header.setMinimumWidth(dp(Math.max(1024, (int) widthDp)));
         LinearLayout menu = PortalUi.row(this);
         menu.setGravity(Gravity.CENTER);
         menu.setBackground(PortalUi.rounded(BrandTokens.CARD,
@@ -2108,7 +2107,15 @@ public final class NativeShellActivity extends Activity {
                 "Colour settings", false, () -> showQuickDisplay());
         headerPill(header, "sliders", wide ? "Display" : null,
                 "Display settings", false, () -> showQuickDisplay());
-        wrap.addView(header);
+        HorizontalScrollView headerScroll = new HorizontalScrollView(this);
+        headerScroll.setHorizontalScrollBarEnabled(false);
+        headerScroll.setFillViewport(true);
+        headerScroll.addView(header, new HorizontalScrollView.LayoutParams(
+                HorizontalScrollView.LayoutParams.WRAP_CONTENT,
+                HorizontalScrollView.LayoutParams.WRAP_CONTENT));
+        wrap.addView(headerScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
         return wrap;
     }
@@ -2426,8 +2433,9 @@ public final class NativeShellActivity extends Activity {
      * Active row: teal-to-amber gradient, brass border, 3dp bar.
      */
     private boolean drawerMobile() {
-        return getResources().getDisplayMetrics().widthPixels
-                / getResources().getDisplayMetrics().density < 1024f;
+        // The native drawer mirrors the desktop portal even on a phone. Its
+        // fixed 320dp panel is still usable on every supported device.
+        return false;
     }
 
     private View moreContent() {

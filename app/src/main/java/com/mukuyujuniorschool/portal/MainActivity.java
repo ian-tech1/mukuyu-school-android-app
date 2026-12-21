@@ -84,8 +84,9 @@ import java.util.concurrent.Executors;
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = PortalOriginPolicy.PRIMARY_PORTAL_URL;
     private static final String DISPLAY_PREFS = "mukuyu_display_mode";
-    // v2: resets any silently persisted phone mode from the hidden
-    // long-press toggle; desktop is the default Ian asked for.
+    // v2: retained only as a migration key. The Android portal intentionally
+    // follows the website's desktop presentation and no longer stores a
+    // phone-layout choice.
     private static final String KEY_DESKTOP_MODE = "desktop_mode_v2";
     private static final int REQUEST_OFFLINE_DEVICE_UNLOCK = 4107;
     private static final int REQUEST_PICK_FILES = 4101;
@@ -248,6 +249,11 @@ public class MainActivity extends Activity {
         } catch (Exception exception) {
             offlineDatabaseError = "The local database could not be opened. Existing local data was not erased.";
         }
+        // Migrate devices that previously selected the hidden phone layout.
+        // Desktop mode is the app's canonical presentation so online and
+        // native/offline routes do not silently disagree.
+        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit()
+            .putBoolean(KEY_DESKTOP_MODE, true).apply();
 
         configureSystemBars();
         requestNotificationPermissionSafely();
@@ -478,10 +484,9 @@ public class MainActivity extends Activity {
         settings.setSupportMultipleWindows(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        // Default: render the real desktop portal exactly as on a
-        // computer, with pinch zoom for the wide canvas. Long-pressing
-        // the full-screen button switches to the phone (mobile) layout
-        // the same site serves a phone browser; the choice persists.
+        // Render the real desktop portal exactly as on a computer, with
+        // pinch zoom for the wide canvas. The Android app intentionally
+        // does not switch to the site's phone breakpoint.
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setSupportZoom(true);
@@ -910,8 +915,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean isDesktopMode() {
-        return getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
-            .getBoolean(KEY_DESKTOP_MODE, true);
+        return true;
     }
 
     private void applyUserAgent(WebSettings settings) {
@@ -924,17 +928,10 @@ public class MainActivity extends Activity {
     }
 
     private void toggleDisplayMode() {
-        boolean desktop = !isDesktopMode();
         getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
-            .edit().putBoolean(KEY_DESKTOP_MODE, desktop).apply();
-        if (portalWebView != null) {
-            applyUserAgent(portalWebView.getSettings());
-            portalWebView.reload();
-        }
-        refreshConnectionStatus();
-        Toast.makeText(this, desktop
-            ? "Desktop view — exactly like a computer browser. Long-press full screen for phone view."
-            : "Phone view — like the site in a phone browser. Long-press full screen for desktop view.",
+            .edit().putBoolean(KEY_DESKTOP_MODE, true).apply();
+        Toast.makeText(this,
+            "Desktop view is fixed to match the school portal on a computer.",
             Toast.LENGTH_LONG).show();
     }
 
