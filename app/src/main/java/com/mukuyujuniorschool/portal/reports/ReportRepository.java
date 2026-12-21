@@ -77,6 +77,9 @@ public final class ReportRepository {
         public String closingDate;
         public String openingDate;
         public String classTeacherLabel;
+        /** Synced staff initials for the class teacher, when the
+         *  assignment + staff directory identify them. */
+        public String classTeacherInitials;
         /** learnerId -> KJSEA pathway estimate (absent when no data). */
         public final java.util.Map<String, PathwayCalculator.Estimate>
                 pathwayByLearner =
@@ -448,14 +451,47 @@ public final class ReportRepository {
                 bundle.branding.classTeacherLabel = stream.classTeacherLabel;
             }
         }
-        // Subject teacher initials for this grade/stream.
+        // Subject + class teacher initials for this grade/stream.
+        // StaffDirectoryEntity.title carries the synced initials
+        // (RowApplier maps the registry "initials" field onto it).
         try {
             java.util.Map<String, String> staffInitials =
                     new java.util.LinkedHashMap<String, String>();
+            java.util.Map<String, StaffDirectoryEntity> staffById =
+                    new java.util.LinkedHashMap<String,
+                            StaffDirectoryEntity>();
             for (StaffDirectoryEntity staff
                     : db.accountDao().staffDirectory(accountId)) {
+                staffById.put(staff.id, staff);
                 if (staff.title != null && !staff.title.isEmpty()) {
                     staffInitials.put(staff.id, staff.title);
+                }
+            }
+            for (AssignmentEntity assignment
+                    : db.accountDao().assignments(accountId)) {
+                boolean classTeacher = "class_teacher".equals(
+                        assignment.kind) || "class".equals(assignment.kind);
+                if (!classTeacher) continue;
+                if (assignment.streamId != null
+                        && !assignment.streamId.equals(streamId)) continue;
+                if (assignment.gradeId != null
+                        && !assignment.gradeId.equals(gradeId)) continue;
+                StaffDirectoryEntity staff =
+                        staffById.get(assignment.staffId);
+                if (staff == null) continue;
+                if (bundle.branding.classTeacherInitials == null
+                        || bundle.branding.classTeacherInitials.isEmpty()) {
+                    bundle.branding.classTeacherInitials =
+                            staff.title != null && !staff.title.isEmpty()
+                                    ? staff.title
+                                    : ReportCardLayout.initialsFromName(
+                                            staff.fullName);
+                }
+                if ((bundle.branding.classTeacherLabel == null
+                        || bundle.branding.classTeacherLabel.isEmpty())
+                        && staff.fullName != null
+                        && !staff.fullName.isEmpty()) {
+                    bundle.branding.classTeacherLabel = staff.fullName;
                 }
             }
             java.util.Map<String, ReportCalculator.Subject> byId =

@@ -20,9 +20,9 @@ import java.util.List;
  * A4 landscape, one page per learner, identical geometry, colours,
  * tables, totals, positions, stamp area and footers to the online
  * card. Millimetres scale to PDF points at 72/25.4; text is set in
- * the platform sans/serif families (the closest on-device match to
- * the online Helvetica/Times base-14 fonts) at the same point sizes,
- * with jsPDF metrics deciding every fit/wrap in the layout.
+ * the bundled Source Sans / Source Serif families for the online
+ * Helvetica/Times roles at the same point sizes, with jsPDF metrics
+ * deciding every fit/wrap in the layout.
  *
  * Writing is atomic: temp sibling file, verified (%PDF header,
  * non-empty), then renamed over the target. A truncated PDF is
@@ -89,7 +89,7 @@ public final class ReportPdfWriter {
                     card.showQr = card.hasQr;
                     drawOps(page.getCanvas(),
                             ReportCardLayout.build(card), logo, qr,
-                            (float) MM);
+                            (float) MM, context);
                 } finally {
                     document.finishPage(page);
                 }
@@ -152,7 +152,24 @@ public final class ReportPdfWriter {
                 ? "" : bundle.branding.catNote;
         card.classTeacherLabel = bundle.branding.classTeacherLabel == null
                 ? "" : bundle.branding.classTeacherLabel;
+        card.classTeacherInitials =
+                bundle.branding.classTeacherInitials == null
+                        || bundle.branding.classTeacherInitials.isEmpty()
+                        ? ReportCardLayout.initialsFromName(
+                                card.classTeacherLabel)
+                        : bundle.branding.classTeacherInitials;
         card.showRemarks = bundle.branding.showRemarks;
+        // A recorded custom subject remark is the teacher's own
+        // words for this learner: prefer it over the band remark
+        // (remarkBody falls back to the band remark when a subject
+        // has no custom remark). Previously this stayed false, so
+        // custom remarks synced to the device were never drawn.
+        card.showCustomRemarks = true;
+        card.footnote = ReportCardLayout.attendanceFootnote(
+                learner.daysPresent, learner.daysExpected,
+                learner.conduct);
+        card.generatedAtLabel = bundle.generatedAtLabel == null
+                ? "" : bundle.generatedAtLabel;
         card.showPositions = bundle.branding.showPositions
                 && (bundle.report.streamPositionsAvailable
                         || bundle.report.gradePositionsAvailable);
@@ -185,7 +202,8 @@ public final class ReportPdfWriter {
                     ? subject.subject.name : subject.subject.shortName);
         }
         card.showSubjectTeacherInitials = anyInitials;
-        card.showTeacherInitials = anyInitials;
+        card.showTeacherInitials = anyInitials
+                || !card.classTeacherInitials.isEmpty();
         card.classReport = bundle.report;
         card.report = learner;
         return card;
@@ -198,8 +216,16 @@ public final class ReportPdfWriter {
      */
     static void drawOps(Canvas canvas, List<ReportCardLayout.Op> ops,
                         Bitmap logo, Bitmap qr, float unitPx) {
+        drawOps(canvas, ops, logo, qr, unitPx, null);
+    }
+
+    static void drawOps(Canvas canvas, List<ReportCardLayout.Op> ops,
+                        Bitmap logo, Bitmap qr, float unitPx,
+                        Context context) {
         final double MM = unitPx;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        java.util.Map<String, Typeface> typefaces =
+                new java.util.HashMap<String, Typeface>();
         for (ReportCardLayout.Op op : ops) {
             if (op instanceof ReportCardLayout.Rect) {
                 ReportCardLayout.Rect rect = (ReportCardLayout.Rect) op;
@@ -241,7 +267,13 @@ public final class ReportPdfWriter {
                 paint.setColor(0xFF000000 | text.color);
                 paint.setTextSize((float) (text.sizePt * unitPx
                         / (72.0 / 25.4)));
-                paint.setTypeface(typeface(text.font, text.style));
+                String fontKey = text.font + "|" + text.style;
+                Typeface typeface = typefaces.get(fontKey);
+                if (typeface == null) {
+                    typeface = typeface(context, text.font, text.style);
+                    typefaces.put(fontKey, typeface);
+                }
+                paint.setTypeface(typeface);
                 // jsPDF charSpace is mm between characters; Android
                 // letterSpacing is in ems.
                 paint.setLetterSpacing(text.charSpaceMm == 0 ? 0f
@@ -274,9 +306,36 @@ public final class ReportPdfWriter {
         }
     }
 
-    private static Typeface typeface(String font, String style) {
-        int androidStyle = "bold".equals(style) ? Typeface.BOLD
-                : "italic".equals(style) ? Typeface.ITALIC : Typeface.NORMAL;
+    /**
+     * Bundled portal fonts for the online font roles: Source Serif
+     * for "times", Source Sans for "helvetica" (loaded by PortalUi
+     * from the base64 assets), closer to the online preview than
+     * the platform serif/sans. Layout metrics stay jsPDF's, so
+     * fit/wrap decisions are unchanged. No bundled italic exists:
+     * italic roles get a synthesised slant over the regular weight.
+     * Falls back to platform families without a context.
+     */
+    private static Typeface typeface(Context context, String font,
+                                     String style) {
+        boolean bold = "bold".equals(style);
+        boolean italic = "italic".equals(style);
+        if (context != null) {
+            try {
+                Typeface base = "times".equals(font)
+                        ? com.mukuyujuniorschool.portal.shell.PortalUi
+                                .serif(context, bold ? 700 : 600)
+                        : com.mukuyujuniorschool.portal.shell.PortalUi
+                                .sans(context, bold ? 700 : 400);
+                if (base != null) {
+                    return italic ? Typeface.create(base, Typeface.ITALIC)
+                            : base;
+                }
+            } catch (Exception ignored) {
+                // Fall through to platform families.
+            }
+        }
+        int androidStyle = bold ? Typeface.BOLD
+                : italic ? Typeface.ITALIC : Typeface.NORMAL;
         return Typeface.create("times".equals(font) ? "serif" : "sans-serif",
                 androidStyle);
     }

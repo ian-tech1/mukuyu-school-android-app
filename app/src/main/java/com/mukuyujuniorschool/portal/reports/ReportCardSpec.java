@@ -75,6 +75,18 @@ public final class ReportCardSpec {
                 (TABLE_WIDTH - fixed - 14) / Math.max(1, examNames.size())));
         double remarks = Math.max(14,
                 TABLE_WIDTH - fixed - catWidth * examNames.size());
+        // Cap the total at the table width: with many exams the
+        // 4mm exam floor + 14mm remarks floor would push the table
+        // past 281mm (off the sheet). Shrink the exam columns and
+        // remarks proportionally so the sum is exactly TABLE_WIDTH;
+        // ordinary exam counts are untouched (online geometry).
+        double flexible = catWidth * examNames.size() + remarks;
+        double available = TABLE_WIDTH - fixed;
+        if (flexible > available && flexible > 0 && available > 0) {
+            double scale = available / flexible;
+            catWidth *= scale;
+            remarks *= scale;
+        }
         List<Double> widths = new ArrayList<Double>();
         List<String> headers = new ArrayList<String>();
         widths.add(subject); headers.add("SUBJECT");
@@ -88,6 +100,57 @@ public final class ReportCardSpec {
         double[] w = new double[widths.size()];
         for (int i = 0; i < w.length; i++) w[i] = widths.get(i);
         return new Columns(w, headers.toArray(new String[0]));
+    }
+
+    /**
+     * One-page fit for the subject table + footer. The online sheet
+     * uses 6.3mm rows, which fits up to ~9 subjects; beyond that
+     * (or with many exams, whose totals/position lines lengthen the
+     * footer) the footer, stamp box, summary box and parent-sign
+     * line would run off the A4 page. Row height (and its font)
+     * shrink first; only when rows would go below ~4mm does the
+     * footer spacing itself compress. When the online geometry
+     * already fits, this returns it unchanged, so ordinary cards
+     * stay op-for-op identical to the online sheet.
+     */
+    public static final class TableFit {
+        public final double rowHeight;
+        public final double rowFontSize;
+        /** 1 = online footer spacing; <1 compresses footer offsets. */
+        public final double footerScale;
+        TableFit(double rowHeight, double footerScale) {
+            this.rowHeight = rowHeight;
+            this.rowFontSize = Math.max(4.0,
+                    6.5 * rowHeight / TABLE_ROW_HEIGHT);
+            this.footerScale = footerScale;
+        }
+    }
+
+    /** Lowest footer baseline/box bottom allowed (parent sign: 200). */
+    static final double FOOTER_BOTTOM_MM = 198;
+
+    public static TableFit tableFit(int subjectCount, int examCount,
+                                    boolean hasFootnote) {
+        int subjects = Math.max(1, subjectCount);
+        int exams = Math.max(0, examCount);
+        double extra = hasFootnote ? 5 : 0;
+        // Footer depth below the foot rule at scale 1: stamp box
+        // (3+31), summary box (4+27), teacher-initials line
+        // (5 + exams*4 + 31), left position lines (4 + (2*exams-1)*3.4).
+        double footerDepth = Math.max(34, Math.max(31,
+                Math.max(36 + exams * 4,
+                        exams == 0 ? 0 : 4 + (2 * exams - 1) * 3.4)));
+        double[] scales = {1.0, 0.9, 0.8, 0.7, 0.62};
+        for (double scale : scales) {
+            double room = FOOTER_BOTTOM_MM - TABLE_Y
+                    - TABLE_HEADER_HEIGHT - 2 - extra
+                    - footerDepth * scale;
+            double rowHeight = Math.min(TABLE_ROW_HEIGHT, room / subjects);
+            if (rowHeight >= 4.0 || scale == scales[scales.length - 1]) {
+                return new TableFit(Math.max(3.4, rowHeight), scale);
+            }
+        }
+        return new TableFit(TABLE_ROW_HEIGHT, 1.0);
     }
 
     /** Default colour for a level code given all band codes on the card

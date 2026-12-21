@@ -28,7 +28,12 @@ public final class ReportCardView extends ScrollView {
     public static final class Option {
         public final String id;
         public final String label;
-        public Option(String id, String label) { this.id = id; this.label = label; }
+        /** Owning grade for stream options; null when not applicable. */
+        public final String gradeId;
+        public Option(String id, String label) { this(id, label, null); }
+        public Option(String id, String label, String gradeId) {
+            this.id = id; this.label = label; this.gradeId = gradeId;
+        }
         @Override public String toString() { return label; }
     }
 
@@ -43,6 +48,11 @@ public final class ReportCardView extends ScrollView {
         /** Learner search against the local database (name/admission). */
         void onLearnerSearch(String query);
         void onPreview();
+        /** Share/print/download the sheet currently previewed
+         *  (generates its PDF first, then the file action). */
+        void onPreviewShare();
+        void onPreviewPrint();
+        void onPreviewDownload();
         /** Portal Attendance and conduct editor save (offline). */
         void onSaveAttendance(String learnerId, String yearId,
                               String termId, Integer daysPresent,
@@ -66,6 +76,8 @@ public final class ReportCardView extends ScrollView {
     private final List<Option> terms = new ArrayList<Option>();
     private final List<Option> grades = new ArrayList<Option>();
     private final List<Option> streams = new ArrayList<Option>();
+    private final List<Option> allStreams = new ArrayList<Option>();
+    private final List<Option> orderOptions = new ArrayList<Option>();
     private final List<Option> learners = new ArrayList<Option>();
     private final List<Option> allLearners = new ArrayList<Option>();
     private final List<Option> exams = new ArrayList<Option>();
@@ -98,8 +110,7 @@ public final class ReportCardView extends ScrollView {
         column.addView(heading);
         TextView sub = PortalUi.muted(context,
                 "Print the year and term you choose. Each card carries "
-                        + "the school logo and a QR code that opens that "
-                        + "learner's report.");
+                        + "the school logo.");
         PortalUi.topMargin(sub, 6);
         column.addView(sub);
         TextView qrNote = PortalUi.muted(context,
@@ -109,68 +120,14 @@ public final class ReportCardView extends ScrollView {
         qrNote.setTextSize(12);
         PortalUi.topMargin(qrNote, 4);
         column.addView(qrNote);
-        // Portal header ghost buttons.
-        LinearLayout headerButtons = new LinearLayout(context);
-        headerButtons.setOrientation(LinearLayout.VERTICAL);
-        column.addView(headerButtons);
-        Button recalculate = PortalUi.secondaryButton(context,
-                "Recalculate all pathways");
-        recalculate.setOnClickListener(new OnClickListener() {
-            @Override public void onClick(View v) {
-                showMessage("Pathway estimates on this device update "
-                        + "automatically from recorded marks. "
-                        + "Recalculating for the whole school is done "
-                        + "in the online portal.");
-            }
-        });
-        headerButtons.addView(recalculate);
-        Button copyLinks = PortalUi.secondaryButton(context,
-                "Copy report links");
-        copyLinks.setOnClickListener(new OnClickListener() {
-            @Override public void onClick(View v) {
-                showMessage("Report links need the school server and "
-                        + "are copied in the online portal. Report "
-                        + "codes are not saved on this device.");
-            }
-        });
-        headerButtons.addView(copyLinks);
-        Button printCard = PortalUi.secondaryButton(context,
-                "Print this card");
-        printCard.setOnClickListener(new OnClickListener() {
-            @Override public void onClick(View v) {
-                if (reportReady && listener != null) {
-                    listener.onPrint();
-                } else {
-                    showMessage("Download this PDF first, then print "
-                            + "the generated report card.");
-                }
-            }
-        });
-        headerButtons.addView(printCard);
-        // Portal PDF orientation card. The offline writer is A4
-        // landscape; portrait stays online rather than faking a
-        // selector that does nothing.
-        LinearLayout orientationCard = PortalUi.card(context);
-        orientationCard.setPadding(dp(12), dp(12), dp(12), dp(12));
-        PortalUi.topMargin(orientationCard, 16);
-        column.addView(orientationCard);
-        orientationCard.addView(PortalUi.bodySemibold(context,
-                "PDF page orientation"));
-        TextView orientationValue = PortalUi.body(context, "Landscape");
-        PortalUi.topMargin(orientationValue, 6);
-        orientationCard.addView(orientationValue);
-        TextView orientationNote = PortalUi.muted(context,
-                "Applies to downloaded report-card PDFs. Portrait is "
-                        + "available in the online portal.");
-        orientationNote.setTextSize(12);
-        PortalUi.topMargin(orientationNote, 4);
-        orientationCard.addView(orientationNote);
         message = PortalUi.muted(context, "");
         PortalUi.topMargin(message, 6);
         column.addView(message);
 
-        // Portal order: PeriodBar, download-options card, search,
-        // then Grade/Stream/order/learner selects.
+        // Selects (year/term, search, grade/stream/order/learner)
+        // sit above the download-options card added further below,
+        // so a download is never tapped before its selection is
+        // visible on screen.
         yearSpinner = addSpinner(column, "Academic year");
         termSpinner = addSpinner(column, "Term");
         LinearLayout optionsCard = PortalUi.card(context);
@@ -183,27 +140,6 @@ public final class ReportCardView extends ScrollView {
                         + "default.");
         PortalUi.topMargin(optionsSub, 6);
         optionsCard.addView(optionsSub);
-        TextView rangeLabel = PortalUi.filterLabel(context,
-                "Download range");
-        PortalUi.topMargin(rangeLabel, 12);
-        optionsCard.addView(rangeLabel);
-        Spinner rangeSpinner = new Spinner(context);
-        PortalUi.styleSpinner(rangeSpinner);
-        PortalUi.topMargin(rangeSpinner, 4);
-        rangeSpinner.setContentDescription("Download range");
-        List<Option> rangeOptions = new ArrayList<Option>();
-        rangeOptions.add(new Option("current",
-                "Current selected term"));
-        rangeSpinner.setAdapter(PortalUi.spinnerAdapter(context,
-                rangeOptions));
-        optionsCard.addView(rangeSpinner);
-        TextView rangeNote = PortalUi.muted(context,
-                "Whole academic year and chosen-terms combined reports "
-                        + "are generated in the online portal for now.");
-        rangeNote.setTextSize(12);
-        PortalUi.topMargin(rangeNote, 4);
-        optionsCard.addView(rangeNote);
-        column.addView(optionsCard);
         TextView examLabel = PortalUi.filterLabel(context,
                 "Exams to include");
         PortalUi.topMargin(examLabel, 12);
@@ -314,17 +250,16 @@ public final class ReportCardView extends ScrollView {
         PortalUi.styleSpinner(orderSpinner);
         PortalUi.topMargin(orderSpinner, 4);
         orderSpinner.setContentDescription("Order");
-        List<Option> orderOptions = new ArrayList<Option>();
-        orderOptions.add(new Option(ReportOrder.BEST_TO_LOWEST.name(),
-                ReportOrder.BEST_TO_LOWEST.label));
-        orderOptions.add(new Option(ReportOrder.ROLL_NUMBER.name(),
-                ReportOrder.ROLL_NUMBER.label));
+        for (ReportOrder order : ReportOrder.values()) {
+            orderOptions.add(new Option(order.name(), order.label));
+        }
         orderSpinner.setAdapter(
                 PortalUi.spinnerAdapter(context, orderOptions));
         orderSpinner.setSelection(0);
         column.addView(orderSpinner);
 
         learnerSpinner = addSpinner(column, "Learner");
+        column.addView(optionsCard);
         learnerSearch.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence t, int a,
                     int b, int c) { }
@@ -393,13 +328,56 @@ public final class ReportCardView extends ScrollView {
         nextParams.leftMargin = dp(8);
         previewNav.addView(previewNext, nextParams);
         previewCard.addView(previewNav);
-        previewZoom = PortalUi.secondaryButton(context, "Zoom in");
+        previewZoom = PortalUi.secondaryButton(context,
+                sheetPreview.zoomLabel());
         previewZoom.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 previewZoom.setText(sheetPreview.cycleZoom());
             }
         });
+        sheetPreview.setOnZoomChangedListener(
+                new ReportSheetPreviewView.OnZoomChangedListener() {
+                    @Override public void onZoomChanged(String label) {
+                        previewZoom.setText(label);
+                    }
+                });
         previewCard.addView(previewZoom);
+        // Share/Print/Download for the sheet being previewed, in
+        // the preview card itself (the module generates this
+        // bundle's PDF, then runs the file action).
+        LinearLayout previewActions = PortalUi.row(context);
+        PortalUi.topMargin(previewActions, 10);
+        Button previewShare = PortalUi.secondaryButton(context, "Share");
+        previewShare.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null) listener.onPreviewShare();
+            }
+        });
+        LinearLayout.LayoutParams shareParams = PortalUi.weighted();
+        shareParams.topMargin = 0;
+        previewActions.addView(previewShare, shareParams);
+        Button previewPrint = PortalUi.secondaryButton(context, "Print");
+        previewPrint.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null) listener.onPreviewPrint();
+            }
+        });
+        LinearLayout.LayoutParams printParams = PortalUi.weighted();
+        printParams.topMargin = 0;
+        printParams.leftMargin = dp(8);
+        previewActions.addView(previewPrint, printParams);
+        Button previewDownload = PortalUi.secondaryButton(context,
+                "Download");
+        previewDownload.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener != null) listener.onPreviewDownload();
+            }
+        });
+        LinearLayout.LayoutParams downloadParams = PortalUi.weighted();
+        downloadParams.topMargin = 0;
+        downloadParams.leftMargin = dp(8);
+        previewActions.addView(previewDownload, downloadParams);
+        previewCard.addView(previewActions);
         previewNote = PortalUi.muted(context, "");
         PortalUi.topMargin(previewNote, 8);
         previewCard.addView(previewNote);
@@ -537,6 +515,7 @@ public final class ReportCardView extends ScrollView {
                             android.widget.AdapterView<?> parent, View view,
                             int position, long id) {
                         if (binding) return;
+                        if (parent == gradeSpinner) refilterStreams();
                         wholeClass.setText("Download all, "
                                 + selectedOrder().label.toLowerCase(
                                         java.util.Locale.UK));
@@ -570,8 +549,15 @@ public final class ReportCardView extends ScrollView {
     }
 
     public ReportOrder selectedOrder() {
-        return orderSpinner.getSelectedItemPosition() == 1
-                ? ReportOrder.ROLL_NUMBER : ReportOrder.BEST_TO_LOWEST;
+        int index = orderSpinner.getSelectedItemPosition();
+        if (index < 0 || index >= orderOptions.size()) {
+            return ReportOrder.BEST_TO_LOWEST;
+        }
+        try {
+            return ReportOrder.valueOf(orderOptions.get(index).id);
+        } catch (IllegalArgumentException e) {
+            return ReportOrder.BEST_TO_LOWEST;
+        }
     }
 
     private EditText attendanceField(LinearLayout card, String label,
@@ -615,10 +601,13 @@ public final class ReportCardView extends ScrollView {
 
     private void refreshPreviewNav() {
         int count = sheetPreview.pageCount();
+        String name = sheetPreview.learnerName();
         previewPageLabel.setText(count == 0 ? ""
-                : "Page " + (sheetPreview.pageIndex() + 1)
+                : (name.isEmpty() ? "" : name + " — ")
+                        + "Page " + (sheetPreview.pageIndex() + 1)
                         + " of " + count
-                        + ". This is the sheet that will download.");
+                        + ". Pinch or double-tap to zoom. "
+                        + "This is the sheet that will download.");
         previewPrevious.setEnabled(sheetPreview.hasPrevious());
         previewNext.setEnabled(sheetPreview.hasNext());
     }
@@ -630,8 +619,13 @@ public final class ReportCardView extends ScrollView {
      */
     public void applyLearnerSearch(String query, List<Option> options) {
         if (query == null || !query.trim().equals(currentSearch)) return;
+        // Merge into the full roster instead of replacing it: a
+        // search result is a subset, and overwriting allLearners
+        // shrank the roster so clearing the search lost learners
+        // until the screen was rebuilt.
+        List<Option> merged = mergeOptions(allLearners, options);
         allLearners.clear();
-        if (options != null) allLearners.addAll(options);
+        allLearners.addAll(merged);
         binding = true;
         fill(learners, learnerSpinner, "Select learner", options);
         binding = false;
@@ -641,6 +635,60 @@ public final class ReportCardView extends ScrollView {
             learnerSpinner.setSelection(1);
             binding = false;
         }
+    }
+
+    /**
+     * Union of two option lists by id: existing order kept, labels
+     * refreshed from {@code incoming}, new ids appended. Pure and
+     * static so the roster-merge rule is unit-testable.
+     */
+    static List<Option> mergeOptions(List<Option> existing,
+                                     List<Option> incoming) {
+        List<Option> out = new ArrayList<Option>();
+        java.util.Map<String, Integer> indexById =
+                new java.util.HashMap<String, Integer>();
+        if (existing != null) {
+            for (Option option : existing) {
+                if (option == null || option.id == null) continue;
+                indexById.put(option.id, out.size());
+                out.add(option);
+            }
+        }
+        if (incoming != null) {
+            for (Option option : incoming) {
+                if (option == null || option.id == null) continue;
+                Integer index = indexById.get(option.id);
+                if (index == null) {
+                    indexById.put(option.id, out.size());
+                    out.add(option);
+                } else {
+                    out.set(index.intValue(), option);
+                }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Streams for the selected grade. Options without a gradeId
+     * (legacy callers) are always shown; with gradeIds, no grade
+     * selected means no stream is offered yet.
+     */
+    static List<Option> streamsForGrade(List<Option> all, String gradeId) {
+        List<Option> out = new ArrayList<Option>();
+        if (all == null) return out;
+        boolean anyGradeId = false;
+        for (Option option : all) {
+            if (option != null && option.gradeId != null) anyGradeId = true;
+        }
+        for (Option option : all) {
+            if (option == null) continue;
+            if (!anyGradeId || (gradeId != null
+                    && gradeId.equals(option.gradeId))) {
+                out.add(option);
+            }
+        }
+        return out;
     }
 
     public void setListener(Listener listener) { this.listener = listener; }
@@ -663,10 +711,37 @@ public final class ReportCardView extends ScrollView {
 
     public void setGrades(List<Option> options) {
         fill(grades, gradeSpinner, "Select grade", options);
+        refilterStreams();
     }
 
     public void setStreams(List<Option> options) {
-        fill(streams, streamSpinner, "Select stream", options);
+        allStreams.clear();
+        if (options != null) allStreams.addAll(options);
+        refilterStreams();
+    }
+
+    /** Re-offer only the selected grade's streams. */
+    private void refilterStreams() {
+        Option grade = selected(grades, gradeSpinner);
+        Option current = selected(streams, streamSpinner);
+        List<Option> filtered = streamsForGrade(allStreams,
+                grade == null ? null : grade.id);
+        boolean gradeFirst = grade == null && filtered.isEmpty()
+                && !allStreams.isEmpty();
+        fill(streams, streamSpinner,
+                gradeFirst ? "Select grade first" : "Select stream",
+                filtered);
+        if (current != null) {
+            for (int i = 0; i < filtered.size(); i++) {
+                if (current.id != null
+                        && current.id.equals(filtered.get(i).id)) {
+                    binding = true;
+                    streamSpinner.setSelection(i + 1);
+                    binding = false;
+                    break;
+                }
+            }
+        }
     }
 
     public void setLearners(List<Option> options) {

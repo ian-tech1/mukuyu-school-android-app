@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 /**
@@ -175,6 +176,245 @@ public final class ReportCardLayoutTest {
         ReportCardLayout.Text subject = findText(ops, "SUBJECT");
         assertEquals(92.1, subject.y, 0.001);
         assertEquals(9.2, subject.x, 0.001);
+    }
+
+
+    private static ReportCardLayout.Card sizedCard(int subjectCount,
+            int examCount, boolean withMarks) throws Exception {
+        ReportCalculator.Learner learner = new ReportCalculator.Learner();
+        learner.id = "l1";
+        learner.fullName = "AMINA TEST";
+        learner.admissionNumber = "ADM-001";
+        learner.gender = "FEMALE";
+        learner.streamName = "NORTH";
+        List<ReportCalculator.Subject> subjects =
+                new ArrayList<ReportCalculator.Subject>();
+        for (int i = 0; i < subjectCount; i++) {
+            subjects.add(new ReportCalculator.Subject(
+                    "s" + i, "SUBJECT " + (i + 1)));
+        }
+        List<ReportCalculator.Exam> exams =
+                new ArrayList<ReportCalculator.Exam>();
+        for (int i = 0; i < examCount; i++) {
+            exams.add(new ReportCalculator.Exam("e" + i, "CAT " + (i + 1)));
+        }
+        List<ReportCalculator.Mark> marks =
+                new ArrayList<ReportCalculator.Mark>();
+        if (withMarks) {
+            for (int i = 0; i < subjectCount; i++) {
+                for (int e = 0; e < examCount; e++) {
+                    marks.add(new ReportCalculator.Mark(
+                            "l1", "s" + i, "e" + e, 70.0, "recorded"));
+                }
+            }
+        }
+        ReportCalculator.ClassReport report = ReportCalculator.build(
+                subjects, exams, ReportCalculator.seededBands(),
+                Collections.singletonList(learner), marks,
+                null, null, true, true);
+        ReportCardLayout.Card card = new ReportCardLayout.Card();
+        card.schoolName = "MUKUYU JUNIOR SCHOOL";
+        card.title = "END OF TERM REPORT";
+        card.periodLabel = "2026 · TERM 1";
+        card.gradeLevel = "7";
+        card.streamName = "NORTH";
+        card.hasLogo = true;
+        card.bands = ReportCalculator.seededBands();
+        for (ReportCalculator.Band band : card.bands) {
+            card.bandCodes.add(band.code);
+        }
+        card.classReport = report;
+        card.report = report.forLearner("l1");
+        return card;
+    }
+
+    private static void assertFitsOnePage(List<ReportCardLayout.Op> ops) {
+        for (ReportCardLayout.Op op : ops) {
+            if (op instanceof ReportCardLayout.Text) {
+                ReportCardLayout.Text text = (ReportCardLayout.Text) op;
+                assertTrue("text off page: " + text.text + " y=" + text.y,
+                        text.y <= 200.01);
+            } else if (op instanceof ReportCardLayout.Rect) {
+                ReportCardLayout.Rect rect = (ReportCardLayout.Rect) op;
+                // Page background is the full 210mm sheet.
+                if (rect.w >= 297 && rect.h >= 210) continue;
+                assertTrue("rect off page y+h=" + (rect.y + rect.h),
+                        rect.y + rect.h <= 206.01);
+            }
+        }
+        String joined = String.join("\n", texts(ops));
+        assertTrue(joined.contains("OFFICIAL SCHOOL STAMP"));
+        assertTrue(joined.contains("PARENT'S SIGN"));
+        assertTrue(joined.contains("TOTAL POINTS"));
+    }
+
+    @Test
+    public void twelveSubjectsFitOnePage() throws Exception {
+        ReportCardSpec.TableFit fit = ReportCardSpec.tableFit(12, 2, true);
+        assertTrue(fit.rowHeight < ReportCardSpec.TABLE_ROW_HEIGHT);
+        assertTrue(fit.rowFontSize < 6.5);
+        // Ordinary cards keep exact online geometry.
+        ReportCardSpec.TableFit ordinary =
+                ReportCardSpec.tableFit(9, 2, false);
+        assertEquals(6.3, ordinary.rowHeight, 0.001);
+        assertEquals(1.0, ordinary.footerScale, 0.001);
+
+        ReportCardLayout.Card card = sizedCard(12, 2, true);
+        card.footnote = "Attendance 18/20, Conduct Good";
+        card.showTeacherInitials = true;
+        card.classTeacherInitials = "JMD";
+        List<ReportCardLayout.Op> ops = ReportCardLayout.build(card);
+        assertFitsOnePage(ops);
+        assertTrue(texts(ops).contains("TEACHER INITIALS"));
+        assertTrue(texts(ops).contains("JMD"));
+    }
+
+    @Test
+    public void sixExamsFitOnePageAndColumnsCapped() throws Exception {
+        for (int exams : new int[]{1, 2, 6, 10, 20, 40}) {
+            List<String> names = new ArrayList<String>();
+            for (int i = 0; i < exams; i++) names.add("CAT " + (i + 1));
+            for (boolean rank : new boolean[]{false, true}) {
+                for (boolean initials : new boolean[]{false, true}) {
+                    ReportCardSpec.Columns cols = ReportCardSpec.columns(
+                            names, rank, initials);
+                    double sum = 0;
+                    for (double width : cols.widths) sum += width;
+                    assertTrue("exams=" + exams + " sum=" + sum,
+                            sum <= 281.001);
+                }
+            }
+        }
+        ReportCardLayout.Card card = sizedCard(12, 6, true);
+        card.footnote = "Attendance 18/20, Conduct Good";
+        card.showTeacherInitials = true;
+        card.classTeacherInitials = "JMD";
+        assertTrue(ReportCardSpec.tableFit(12, 6, true).footerScale < 1.0);
+        assertFitsOnePage(ReportCardLayout.build(card));
+    }
+
+    @Test
+    public void longNamesShrinkInsteadOfOverflowing() throws Exception {
+        ReportCardLayout.Card card = sizedCard(2, 2, true);
+        card.schoolName = "MUKUYU JUNIOR SCHOOL AND COMMUNITY "
+                + "LEARNING CENTRE OF EXCELLENCE";
+        card.report.learner.fullName = "AMINA ACHIENG WANJIKU "
+                + "NJERI MUTHONI KAMAU WAIRIMU TESTLEARNER";
+        List<ReportCardLayout.Op> ops = ReportCardLayout.build(card);
+        ReportCardLayout.Text name = findText(ops, card.schoolName);
+        assertTrue(name.sizePt < 16);
+        double effective = ReportCardLayout.textWidth(name.text,
+                name.font, name.style, name.sizePt)
+                + name.charSpaceMm * (name.text.length() - 1);
+        assertTrue("school name width " + effective, effective <= 198.01);
+        boolean learnerFitted = false;
+        for (String text : texts(ops)) {
+            if (text.contains("ADMISSION NO:")) {
+                learnerFitted = true;
+                assertTrue(text.startsWith("AMINA ACHIENG"));
+            }
+        }
+        assertTrue(learnerFitted);
+    }
+
+    @Test
+    public void missingMarksAreBlankNeverZero() throws Exception {
+        ReportCardLayout.Card card = sizedCard(3, 2, false);
+        List<ReportCardLayout.Op> ops = ReportCardLayout.build(card);
+        String joined = String.join("\n", texts(ops));
+        assertFalse(joined.contains("0.00"));
+        assertTrue(joined.contains("AVERAGE TOTAL: —"));
+        assertFitsOnePage(ops);
+    }
+
+    @Test
+    public void emptyLetterheadLinesSuppressed() throws Exception {
+        ReportCardLayout.Card card = sizedCard(2, 2, true);
+        card.poBox = "";
+        card.vision = "  ";
+        card.mission = null;
+        card.motto = "";
+        String joined = String.join("\n",
+                texts(ReportCardLayout.build(card)));
+        assertFalse(joined.contains("P.O. BOX"));
+        assertFalse(joined.contains("VISION:"));
+        assertFalse(joined.contains("MISSION:"));
+        assertFalse(joined.contains("MOTTO:"));
+    }
+
+    @Test
+    public void attendanceFootnoteAndInitialsHelpers() {
+        assertEquals("Attendance 18/20, Conduct Good",
+                ReportCardLayout.attendanceFootnote(18, 20, "Good"));
+        assertEquals("Attendance 18/20",
+                ReportCardLayout.attendanceFootnote(18, 20, ""));
+        assertEquals("Conduct Fair",
+                ReportCardLayout.attendanceFootnote(null, null, "Fair"));
+        assertEquals("",
+                ReportCardLayout.attendanceFootnote(null, 20, null));
+        assertEquals("JMD",
+                ReportCardLayout.initialsFromName("Mrs Jane Mary Doe"));
+        assertEquals("J.D.", ReportCardLayout.initialsFromName("J.D."));
+        assertEquals("", ReportCardLayout.initialsFromName("  "));
+        assertEquals("", ReportCardLayout.initialsFromName(null));
+    }
+
+    @Test
+    public void cardForPopulatesCustomRemarksAttendanceInitials()
+            throws Exception {
+        ReportCalculator.Learner learner = new ReportCalculator.Learner();
+        learner.id = "l1";
+        learner.fullName = "AMINA TEST";
+        learner.admissionNumber = "ADM-001";
+        learner.gender = "FEMALE";
+        learner.streamName = "NORTH";
+        java.util.Map<String, String> remarks =
+                new java.util.HashMap<String, String>();
+        remarks.put("l1|maths", "Custom maths praise");
+        java.util.Map<String, String[]> notes =
+                new java.util.HashMap<String, String[]>();
+        notes.put("l1", new String[]{"Class custom note",
+                "Head custom note", "18", "20", "Good"});
+        ReportCalculator.ClassReport report = ReportCalculator.build(
+                Arrays.asList(
+                        new ReportCalculator.Subject("maths", "MATHEMATICS"),
+                        new ReportCalculator.Subject("eng", "ENGLISH")),
+                Arrays.asList(new ReportCalculator.Exam("cat1", "CAT 1")),
+                ReportCalculator.seededBands(),
+                Collections.singletonList(learner),
+                Arrays.asList(
+                        new ReportCalculator.Mark(
+                                "l1", "maths", "cat1", 80.0, "recorded"),
+                        new ReportCalculator.Mark(
+                                "l1", "eng", "cat1", 90.0, "recorded")),
+                remarks, notes, true, true);
+        ReportRepository.Bundle bundle = new ReportRepository.Bundle();
+        bundle.report = report;
+        bundle.bands = ReportCalculator.seededBands();
+        bundle.periodLabel = "2026 · TERM 1";
+        bundle.gradeLevel = "7";
+        bundle.generatedAtLabel = "21 Dec 2026, 19:26";
+        bundle.branding.schoolName = "MUKUYU JUNIOR SCHOOL";
+        bundle.branding.classTeacherLabel = "Mrs Jane Mary Doe";
+        ReportCalculator.LearnerReport learnerReport =
+                report.forLearner("l1");
+        bundle.toRender.add(learnerReport);
+
+        ReportCardLayout.Card card = ReportPdfWriter.cardFor(
+                bundle, learnerReport, true);
+        assertTrue(card.showCustomRemarks);
+        assertEquals("JMD", card.classTeacherInitials);
+        assertTrue(card.showTeacherInitials);
+        assertEquals("Attendance 18/20, Conduct Good", card.footnote);
+        String joined = String.join("\n",
+                texts(ReportCardLayout.build(card)));
+        assertTrue(joined.contains("Custom maths praise"));
+        assertTrue(joined.contains("Class custom note"));
+        assertTrue(joined.contains("Head custom note"));
+        assertTrue(joined.contains(
+                "Attendance 18/20, Conduct Good · Generated "
+                        + "21 Dec 2026, 19:26"));
+        assertTrue(joined.contains("TEACHER INITIALS"));
     }
 
     @Test

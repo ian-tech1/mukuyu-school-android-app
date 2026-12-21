@@ -111,6 +111,9 @@ public final class ReportCardLayout {
         /** Subject short names aligned with subjects (chart labels). */
         public List<String> subjectShortNames = new ArrayList<String>();
         public String footnote = "";
+        /** "21 Dec 2026, 19:26" style label; appended to the
+         *  footnote line as "Generated ..." when present. */
+        public String generatedAtLabel = "";
         public Pathway pathway; // null = no pathway box
         public List<String> bandCodes = new ArrayList<String>();
         public List<ReportCalculator.Band> bands = new ArrayList<ReportCalculator.Band>();
@@ -606,7 +609,12 @@ public final class ReportCardLayout {
     }
 
     private static void drawStampArea(Pen pen, double foot) {
-        double x = 164, y = foot + 3, width = 60, height = 31;
+        drawStampArea(pen, foot, 1.0);
+    }
+
+    private static void drawStampArea(Pen pen, double foot, double scale) {
+        double x = 164, y = foot + 3 * scale, width = 60,
+                height = 31 * scale;
         pen.stroke = 0xD7DCE1;
         pen.lineWidth = 0.18;
         pen.fill = 0xFFFFFF;
@@ -691,24 +699,55 @@ public final class ReportCardLayout {
         }
         pen.color = navy;
         pen.font = "times"; pen.style = "bold"; pen.size = 16;
-        pen.text(card.schoolName, 148.5, 12, "center");
+        // Shrink a long school name to fit between the two crests
+        // (logo boxes end at x=46 and start at x=251) instead of
+        // drawing over them; ordinary names stay at 16pt.
+        double nameMaxWidth = card.hasLogo ? 198 : 272;
+        while (pen.size > 9 && pen.width(nullToEmpty(card.schoolName))
+                > nameMaxWidth) {
+            pen.size -= 0.5;
+        }
+        double nameWidth = pen.width(nullToEmpty(card.schoolName));
+        double nameCharSpace = card.schoolName != null
+                && card.schoolName.length() > 1 && nameWidth > nameMaxWidth
+                ? (nameMaxWidth - nameWidth)
+                        / (card.schoolName.length() - 1) : 0;
+        pen.text(nullToEmpty(card.schoolName), 148.5, 12, "center", 0,
+                nameCharSpace);
         pen.font = "helvetica"; pen.style = "normal"; pen.size = 8.5;
-        pen.text("P.O. BOX " + card.poBox, 148.5, 17, "center");
+        // Suppress empty letterhead lines rather than printing a
+        // bare "P.O. BOX" / "VISION:" / "MOTTO:" label.
+        if (card.poBox != null && !card.poBox.trim().isEmpty()) {
+            String poBox = card.poBox.trim();
+            pen.text(poBox.toUpperCase(Locale.US).startsWith("P.O")
+                    ? poBox : "P.O. BOX " + poBox, 148.5, 17, "center");
+        }
         pen.size = 6.3;
-        pen.textLines(splitText("VISION: " + card.vision, pen.font,
-                pen.style, pen.size, 170), 148.5, 21, "center");
-        pen.textLines(splitText("MISSION: " + card.mission, pen.font,
-                pen.style, pen.size, 170), 148.5, 27.2, "center");
-        pen.font = "times"; pen.style = "bold"; pen.size = 8.5;
-        pen.color = brass;
-        pen.text("MOTTO: " + card.motto, 148.5, 37.5, "center");
+        if (card.vision != null && !card.vision.trim().isEmpty()) {
+            pen.textLines(splitText("VISION: " + card.vision.trim(),
+                    pen.font, pen.style, pen.size, 170), 148.5, 21,
+                    "center");
+        }
+        if (card.mission != null && !card.mission.trim().isEmpty()) {
+            pen.textLines(splitText("MISSION: " + card.mission.trim(),
+                    pen.font, pen.style, pen.size, 170), 148.5, 27.2,
+                    "center");
+        }
+        if (card.motto != null && !card.motto.trim().isEmpty()) {
+            pen.font = "times"; pen.style = "bold"; pen.size = 8.5;
+            pen.color = brass;
+            pen.text("MOTTO: " + card.motto.trim(), 148.5, 37.5, "center");
+        }
 
         pen.stroke = info;
         pen.fill = ReportCardSpec.PAPER;
         pen.rect(88, 43, 121, 7, true, true);
         pen.color = navy;
         pen.font = "helvetica"; pen.style = "bold"; pen.size = 8;
-        pen.text(card.title, 148.5, 47.6, "center");
+        while (pen.size > 5 && pen.width(nullToEmpty(card.title)) > 117) {
+            pen.size -= 0.25;
+        }
+        pen.text(nullToEmpty(card.title), 148.5, 47.6, "center");
         if (card.periodLabel != null && !card.periodLabel.isEmpty()) {
             pen.size = 6.8;
             pen.text(card.periodLabel, 148.5, 52.2, "center");
@@ -717,16 +756,24 @@ public final class ReportCardLayout {
         pen.style = "normal"; pen.size = 8;
         pen.color = ReportCardSpec.INK;
         pen.text("NAME:", 8, 56);
-        pen.style = "bold";
         String admission = row.learner.admissionNumber == null
                 || row.learner.admissionNumber.isEmpty()
                 ? "Not assigned" : row.learner.admissionNumber;
-        pen.text(row.learner.fullName + "  |  ADMISSION NO: " + admission,
-                22, 56, "left", 185, 0);
-        pen.style = "normal";
-        pen.text("GENDER:  " + nullToEmpty(row.learner.gender), 108, 62);
-        pen.text("GRADE:  " + card.gradeLevel, 168, 62);
-        pen.text("STREAM:  " + card.streamName, 210, 62);
+        // Fitted on one line: a long name shrinks instead of
+        // wrapping down over the gender/grade/stream line.
+        pen.color = ReportCardSpec.INK;
+        drawFitted(pen, nullToEmpty(row.learner.fullName)
+                + "  |  ADMISSION NO: " + admission, 22, 56, 262, 8, 4.5,
+                "bold");
+        pen.color = ReportCardSpec.INK;
+        drawFitted(pen, "GENDER:  " + nullToEmpty(row.learner.gender),
+                108, 62, 56, 8, 4.5, "normal");
+        pen.color = ReportCardSpec.INK;
+        drawFitted(pen, "GRADE:  " + nullToEmpty(card.gradeLevel),
+                168, 62, 38, 8, 4.5, "normal");
+        pen.color = ReportCardSpec.INK;
+        drawFitted(pen, "STREAM:  " + nullToEmpty(card.streamName),
+                210, 62, 78, 8, 4.5, "normal");
 
         if (card.showQr && card.hasQr) {
             pen.ops.add(new Image(8, 61, 22, 22, "qr"));
@@ -745,8 +792,10 @@ public final class ReportCardLayout {
             pen.text("CLOSING DATE:   " + emptyDash(card.closingDate), 34, 70);
             pen.text("OPENING DATE:   " + emptyDash(card.openingDate), 34, 76);
         }
-        pen.style = "italic"; pen.size = 7;
-        pen.text(card.catNote, 34, 82);
+        if (card.catNote != null && !card.catNote.trim().isEmpty()) {
+            pen.style = "italic"; pen.size = 7;
+            pen.text(card.catNote, 34, 82);
+        }
 
         if (card.showChart) drawChart(pen, card, 188, 63, 96, 23);
         drawPathway(pen, card);
@@ -793,13 +842,24 @@ public final class ReportCardLayout {
             pen.text(text, starts[i] + 1.2, tableY + 4.1);
         }
 
+        // One-page fit: rows shrink when >9 subjects (or many
+        // exams) would push the footer off the sheet; unchanged
+        // online geometry when it already fits.
+        String footnote = footnoteText(card);
+        ReportCardSpec.TableFit fit = ReportCardSpec.tableFit(
+                row.subjects.size(), exams.size(), !footnote.isEmpty());
+        double rowHeight = fit.rowHeight;
+        double rowFont = fit.rowFontSize;
+        double rowBaseline = rowHeight * (4.2 / 6.3);
+        double fs = fit.footerScale;
+
         pen.style = "normal";
         pen.color = ReportCardSpec.INK;
         for (int index = 0; index < row.subjects.size(); index++) {
-            double y = tableY + 6 + index * 6.3;
+            double y = tableY + 6 + index * rowHeight;
             if (index % 2 == 0) {
                 pen.fill = ReportCardSpec.ROW_ALT;
-                pen.rect(8, y, tableWidth, 6.3, true, false);
+                pen.rect(8, y, tableWidth, rowHeight, true, false);
             }
             ReportCalculator.SubjectResult cell = row.subjects.get(index);
             String initials = card.showSubjectTeacherInitials
@@ -831,11 +891,11 @@ public final class ReportCardLayout {
             if (card.showSubjectTeacherInitials) values.add(initials);
 
             for (int i = 0; i < values.size(); i++) {
-                pen.font = "helvetica"; pen.style = "normal"; pen.size = 6.5;
+                pen.font = "helvetica"; pen.style = "normal"; pen.size = rowFont;
                 if (kinds[i] != null) {
                     pen.fill = ReportCardSpec.blendToWhite(
                             metricColor(card, kinds[i]), 0.91);
-                    pen.rect(starts[i], y, widths[i], 6.3, true, false);
+                    pen.rect(starts[i], y, widths[i], rowHeight, true, false);
                 }
                 int color = "LEVEL".equals(headers[i])
                         && !values.get(i).isEmpty()
@@ -846,7 +906,7 @@ public final class ReportCardLayout {
                 pen.color = color;
                 if ("marks".equals(kinds[i])) {
                     drawMarkSegments(pen, card, values.get(i), starts[i],
-                            y + 4.2, widths[i] - 1.2, 6.5);
+                            y + rowBaseline, widths[i] - 1.2, rowFont);
                     continue;
                 }
                 if ("REMARKS".equals(headers[i]) && !initials.isEmpty()
@@ -855,47 +915,59 @@ public final class ReportCardLayout {
                     String sig = initials.length() > 18
                             ? initials.substring(0, 18) : initials;
                     double sigWidth = pen.width(sig);
-                    pen.text(sig, starts[i] + widths[i] - 1.2, y + 4.2,
+                    pen.text(sig, starts[i] + widths[i] - 1.2, y + rowBaseline,
                             "right");
                     pen.style = "normal";
                     double room = Math.max(8,
                             widths[i] - 2.4 - sigWidth - 1.4);
-                    drawFitted(pen, values.get(i), starts[i] + 1.2, y + 4.2,
-                            room, 6.5, 2.6, "normal");
+                    drawFitted(pen, values.get(i), starts[i] + 1.2, y + rowBaseline,
+                            room, rowFont, 2.6, "normal");
                     continue;
                 }
                 pen.style = "normal";
                 double maxWidth = widths[i] - 2.2;
                 if ("REMARKS".equals(headers[i])) {
-                    drawFitted(pen, values.get(i), starts[i] + 1.2, y + 4.2,
-                            maxWidth, 6.5, 2.6, "normal");
+                    drawFitted(pen, values.get(i), starts[i] + 1.2, y + rowBaseline,
+                            maxWidth, rowFont, 2.6, "normal");
+                } else if (i == 0) {
+                    // Long subject names shrink to the column
+                    // instead of truncating to a first wrapped line.
+                    drawFitted(pen, values.get(i), starts[i] + 1.2,
+                            y + rowBaseline, maxWidth, rowFont, 2.6,
+                            "normal");
                 } else {
                     List<String> lines = splitText(values.get(i), pen.font,
                             pen.style, pen.size, maxWidth);
                     pen.text(lines.isEmpty() ? "" : lines.get(0),
-                            starts[i] + 1.2, y + 4.2);
+                            starts[i] + 1.2, y + rowBaseline);
                 }
             }
         }
 
-        String footnote = card.footnote == null ? "" : card.footnote;
         double extraHeight = footnote.isEmpty() ? 0 : 5;
         if (!footnote.isEmpty()) {
-            pen.font = "helvetica"; pen.style = "italic"; pen.size = 6.5;
             pen.color = ReportCardSpec.INK;
-            List<String> lines = splitText(footnote, pen.font, pen.style,
-                    pen.size, tableWidth);
-            pen.text(lines.isEmpty() ? "" : lines.get(0), 8,
-                    tableY + 6 + row.subjects.size() * 6.3 + 3.2);
+            // Fitted on one line so attendance/conduct/generated
+            // text is never truncated to a first wrapped line.
+            drawFitted(pen, footnote, 8,
+                    tableY + 6 + row.subjects.size() * rowHeight + 3.2,
+                    tableWidth, 6.5, 3.2, "italic");
         }
-        double foot = tableY + 6 + row.subjects.size() * 6.3 + 2 + extraHeight;
+        double foot = tableY + 6 + row.subjects.size() * rowHeight
+                + 2 + extraHeight;
         pen.stroke = ReportCardSpec.FOOT_RULE;
         pen.line(8, foot, 289, foot);
-        drawStampArea(pen, foot);
+        drawStampArea(pen, foot, fs);
 
         pen.color = ReportCardSpec.INK;
-        pen.size = 6.4;
-        double line = foot + 4;
+        double ff = Math.sqrt(fs); // footer font factor
+        // Teacher/head custom notes preferred over band remarks.
+        String headRemark = firstNonEmpty(row.headTeacherNote,
+                row.headRemark);
+        String classRemark = firstNonEmpty(row.classTeacherNote,
+                row.classRemark);
+        pen.size = 6.4 * ff;
+        double line = foot + 4 * fs;
         if (card.showPositions) {
             for (int e = 0; e < exams.size(); e++) {
                 Integer streamPos = e < row.streamExamPositions.size()
@@ -903,30 +975,30 @@ public final class ReportCardLayout {
                 if (row.streamExamOutOf > 0 || streamPos != null) {
                     drawEmphasized(pen, dash(streamPos) + " out of "
                             + row.streamExamOutOf + " " + card.streamName
-                            + " " + exams.get(e).name, 8, line, 7.2,
+                            + " " + exams.get(e).name, 8, line, 7.2 * ff,
                             card.colorCatPositions, card.colorCatPositions,
                             card.underlineCatPositions,
                             card.catPositionLineStyle,
                             card.colorCatPositions, false);
                 }
-                line += 3.4;
+                line += 3.4 * fs;
                 Integer genderPos = e < row.genderExamPositions.size()
                         ? row.genderExamPositions.get(e) : null;
                 if (row.genderExamOutOf > 0 || genderPos != null) {
                     drawEmphasized(pen, dash(genderPos) + " out of "
                             + row.genderExamOutOf + " "
                             + genderWord(row.learner.gender) + " "
-                            + exams.get(e).name, 8, line, 7.2,
+                            + exams.get(e).name, 8, line, 7.2 * ff,
                             card.colorCatPositions, card.colorCatPositions,
                             card.underlineCatPositions,
                             card.catPositionLineStyle,
                             card.colorCatPositions, false);
                 }
-                line += 3.4;
+                line += 3.4 * fs;
             }
         }
 
-        pen.font = "helvetica"; pen.style = "bold"; pen.size = 7;
+        pen.font = "helvetica"; pen.style = "bold"; pen.size = 7 * ff;
         for (int e = 0; e < exams.size(); e++) {
             Integer position = e < row.examPositions.size()
                     ? row.examPositions.get(e) : null;
@@ -936,74 +1008,74 @@ public final class ReportCardLayout {
                     ? 0 : row.examTotals.get(e);
             drawEmphasized(pen, exams.get(e).name + " TOTAL: "
                     + jsNumber(total) + "   POSITION: " + dash(position)
-                    + " / " + outOf, 78, foot + 5 + e * 4, 7.2,
+                    + " / " + outOf, 78, foot + (5 + e * 4) * fs, 7.2 * ff,
                     card.colorTotalMarks, card.colorCatPositions,
                     card.underlineCatPositions, card.catPositionLineStyle,
                     card.colorCatPositions, true);
         }
-        double summaryY = foot + 5 + exams.size() * 4;
+        double summaryY = foot + (5 + exams.size() * 4) * fs;
         drawEmphasized(pen, "AVERAGE TOTAL: "
                 + (row.recordedSubjectCount == 0 ? "—" : fmt(row.avgTotal))
-                + "   MEAN: " + fmt(row.avgMean), 78, summaryY, 7.5,
+                + "   MEAN: " + fmt(row.avgMean), 78, summaryY, 7.5 * ff,
                 card.colorTotalMarks, card.colorTotalMarks, true, "solid",
                 null, false);
         String pointsLabel = "OVERALL POSITION: " + dash(row.gradePosition)
                 + " / " + row.gradeOutOf + "   TOTAL POINTS: ";
-        pen.font = "helvetica"; pen.style = "bold"; pen.size = 7.5;
-        drawEmphasized(pen, pointsLabel, 78, summaryY + 5, 7.5,
+        pen.font = "helvetica"; pen.style = "bold"; pen.size = 7.5 * ff;
+        drawEmphasized(pen, pointsLabel, 78, summaryY + 5 * fs, 7.5 * ff,
                 card.colorPositions, card.colorPositions, true, "solid",
                 null, false);
         pen.color = card.colorPoints;
         String pointsValue = row.totalPoints == null ? "—"
                 : String.valueOf(row.totalPoints);
         double pointsX = 78 + pen.width(pointsLabel);
-        pen.text(pointsValue, pointsX, summaryY + 5);
-        underlineNumeric(pen, pointsValue, pointsX, summaryY + 5, true,
+        pen.text(pointsValue, pointsX, summaryY + 5 * fs);
+        underlineNumeric(pen, pointsValue, pointsX, summaryY + 5 * fs, true,
                 "solid", null, false);
 
         pen.color = ReportCardSpec.INK;
-        pen.style = "bold"; pen.size = 7;
-        pen.text("HEADTEACHER /", 78, summaryY + 11);
-        pen.text("DEPUTY HEADTEACHER", 78, summaryY + 15);
-        pen.style = "italic"; pen.size = 7.5;
-        drawFitted(pen, nullToEmpty(row.headRemark), 120, summaryY + 13, 40,
-                7.5, 2.6, "italic");
-        pen.style = "bold"; pen.size = 7;
+        pen.style = "bold"; pen.size = 7 * ff;
+        pen.text("HEADTEACHER /", 78, summaryY + 11 * fs);
+        pen.text("DEPUTY HEADTEACHER", 78, summaryY + 15 * fs);
+        pen.style = "italic"; pen.size = 7.5 * ff;
+        drawFitted(pen, headRemark, 120, summaryY + 13 * fs, 40,
+                7.5 * ff, 2.6, "italic");
+        pen.style = "bold"; pen.size = 7 * ff;
         pen.color = ReportCardSpec.INK;
-        pen.text("CLASS TEACHER'S NAME", 78, summaryY + 21);
+        pen.text("CLASS TEACHER'S NAME", 78, summaryY + 21 * fs);
         pen.style = "normal";
         drawFitted(pen, card.classTeacherLabel.isEmpty() ? "—"
-                : card.classTeacherLabel, 120, summaryY + 21, 40, 7, 2.6,
-                "normal");
+                : card.classTeacherLabel, 120, summaryY + 21 * fs, 40,
+                7 * ff, 2.6, "normal");
         pen.style = "bold";
         pen.color = ReportCardSpec.INK;
-        pen.text("REMARKS", 78, summaryY + 26);
+        pen.text("REMARKS", 78, summaryY + 26 * fs);
         pen.style = "italic";
-        drawFitted(pen, nullToEmpty(row.classRemark), 120, summaryY + 26, 40,
-                7, 2.6, "italic");
+        drawFitted(pen, classRemark, 120, summaryY + 26 * fs, 40,
+                7 * ff, 2.6, "italic");
         if (card.showTeacherInitials) {
             pen.style = "bold";
             pen.color = ReportCardSpec.INK;
-            pen.text("TEACHER INITIALS", 78, summaryY + 31);
+            pen.text("TEACHER INITIALS", 78, summaryY + 31 * fs);
             pen.style = "normal";
             pen.text(card.classTeacherInitials.isEmpty() ? "Not recorded"
-                    : card.classTeacherInitials, 120, summaryY + 31);
+                    : card.classTeacherInitials, 120, summaryY + 31 * fs);
         }
         pen.style = "normal";
         pen.color = ReportCardSpec.INK;
         pen.text("PARENT'S SIGN  ______________________________", 8, 200);
 
         pen.stroke = navy;
-        pen.rect(226, foot + 4, 62, 27, false, true);
+        pen.rect(226, foot + 4 * fs, 62, 27 * fs, false, true);
         String[][] summary = {
             {"POSITION", dash(row.gradePosition)},
             {"TOTAL POINTS", row.totalPoints == null ? "—"
                     : String.valueOf(row.totalPoints)},
             {"LEVEL", row.overallLevel == null ? "—" : row.overallLevel},
-            {"REMARKS", row.headRemark == null ? "—" : row.headRemark},
+            {"REMARKS", headRemark.isEmpty() ? "—" : headRemark},
         };
         for (int i = 0; i < summary.length; i++) {
-            double y = foot + 8 + i * 6;
+            double y = foot + (8 + i * 6) * fs;
             String label = summary[i][0];
             String value = summary[i][1];
             int metricColor = "POSITION".equals(label) ? card.colorPositions
@@ -1012,22 +1084,23 @@ public final class ReportCardLayout {
                         ? ReportCardSpec.levelColor(value, card.bandCodes)
                         : ReportCardSpec.INK;
             pen.font = "helvetica"; pen.style = "bold";
-            pen.size = "POSITION".equals(label)
-                    || "TOTAL POINTS".equals(label) ? 7.5 : 7;
+            pen.size = ("POSITION".equals(label)
+                    || "TOTAL POINTS".equals(label) ? 7.5 : 7) * ff;
             pen.color = ReportCardSpec.INK;
             pen.text(label, 229, y);
             if ("REMARKS".equals(label)) {
                 pen.style = "normal";
                 pen.color = ReportCardSpec.INK;
-                drawFitted(pen, value, 248, y, 36, 7, 2.6, "normal");
+                drawFitted(pen, value, 248, y, 36, 7 * ff, 2.6, "normal");
             } else if ("LEVEL".equals(label)) {
-                pen.style = "bold"; pen.size = 7;
+                pen.style = "bold"; pen.size = 7 * ff;
                 pen.color = metricColor;
                 pen.text(value, 248, y, "left", 36, 0);
             } else {
                 drawMetricNumber(pen, value, 248, y, 36,
-                        "POSITION".equals(label)
-                                || "TOTAL POINTS".equals(label) ? 7.5 : 7,
+                        ("POSITION".equals(label)
+                                || "TOTAL POINTS".equals(label)
+                                ? 7.5 : 7) * ff,
                         metricColor);
             }
         }
@@ -1040,6 +1113,72 @@ public final class ReportCardLayout {
         if ("points".equals(kind)) return card.colorPoints;
         if ("levels".equals(kind)) return card.colorLevels;
         return card.colorPositions;
+    }
+
+    /**
+     * Attendance/conduct footnote in the online format:
+     * "Attendance 18/20, Conduct Good". Attendance is a fraction,
+     * never a percentage; each part appears only when recorded.
+     */
+    public static String attendanceFootnote(Integer daysPresent,
+                                            Integer daysExpected,
+                                            String conduct) {
+        StringBuilder out = new StringBuilder();
+        if (daysPresent != null && daysExpected != null) {
+            out.append("Attendance ").append(daysPresent)
+                    .append("/").append(daysExpected);
+        }
+        if (conduct != null && !conduct.trim().isEmpty()) {
+            if (out.length() > 0) out.append(", ");
+            out.append("Conduct ").append(conduct.trim());
+        }
+        return out.toString();
+    }
+
+    /**
+     * Initials for a teacher label/name: "Jane Mary Doe" -> "JMD",
+     * honorifics stripped, an already-short initials label ("J.D.",
+     * "JD") kept as recorded. Empty when nothing usable.
+     */
+    public static String initialsFromName(String label) {
+        if (label == null) return "";
+        String value = label.trim();
+        if (value.isEmpty()) return "";
+        if (value.length() <= 5
+                && value.matches("[A-Za-z](\\.?[A-Za-z]){0,3}\\.?")) {
+            return value.toUpperCase(Locale.US);
+        }
+        StringBuilder out = new StringBuilder();
+        for (String part : value.split("\\s+")) {
+            String word = part.replaceAll("^[^A-Za-z]+|[^A-Za-z]+$", "");
+            if (word.isEmpty()) continue;
+            String lower = word.toLowerCase(Locale.US);
+            if (lower.equals("mr") || lower.equals("mrs")
+                    || lower.equals("miss") || lower.equals("ms")
+                    || lower.equals("dr") || lower.equals("tr")
+                    || lower.equals("teacher")) {
+                continue;
+            }
+            if (out.length() < 4) {
+                out.append(Character.toUpperCase(word.charAt(0)));
+            }
+        }
+        return out.toString();
+    }
+
+    /** Footnote line actually drawn: card footnote + generated-at. */
+    static String footnoteText(Card card) {
+        String base = card.footnote == null ? "" : card.footnote.trim();
+        String generated = card.generatedAtLabel == null
+                ? "" : card.generatedAtLabel.trim();
+        if (generated.isEmpty()) return base;
+        String label = "Generated " + generated;
+        return base.isEmpty() ? label : base + " · " + label;
+    }
+
+    private static String firstNonEmpty(String preferred, String fallback) {
+        return preferred != null && !preferred.trim().isEmpty()
+                ? preferred.trim() : nullToEmpty(fallback);
     }
 
     private static String remarkBody(Card card,
