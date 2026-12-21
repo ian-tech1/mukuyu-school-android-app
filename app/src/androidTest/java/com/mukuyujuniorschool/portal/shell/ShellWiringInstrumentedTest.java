@@ -356,9 +356,17 @@ public final class ShellWiringInstrumentedTest {
         instrumentation.waitForIdleSync();
         assertEquals("home", activity.selectedRouteKey());
 
-        // Bottom navigation is enabled on the READY surface.
+        // Online-style bottom utility bar is enabled on the READY
+        // surface, and portal drawer navigation reaches Learners.
         instrumentation.runOnMainSync(
                 () -> activity.selectRoute(ShellRoutes.FIRST_SYNC, false));
+        instrumentation.waitForIdleSync();
+        final Button[] home = new Button[1];
+        instrumentation.runOnMainSync(() -> home[0] = findButton(
+                activity.getWindow().getDecorView(), "Home"));
+        assertTrue(home[0] != null && home[0].isEnabled());
+        instrumentation.runOnMainSync(
+                () -> activity.selectRoute(ShellRoutes.MORE, false));
         instrumentation.waitForIdleSync();
         final Button[] learners = new Button[1];
         instrumentation.runOnMainSync(() -> learners[0] = findButton(
