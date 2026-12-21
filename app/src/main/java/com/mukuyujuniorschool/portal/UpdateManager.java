@@ -122,7 +122,7 @@ public final class UpdateManager {
                         getLastCheck(), System.currentTimeMillis(), CHECK_REUSE_WINDOW_MS, forceRefresh)) {
                     result = new Result(cached, true, null);
                 } else {
-                    Metadata metadata = fetchMetadata(cached);
+                    Metadata metadata = fetchMetadata(cached, forceRefresh);
                     prefs.edit().putString("metadata", metadata.toJson().toString()).putLong("last_check", metadata.checkedAt).apply();
                     notifyIfNewer(metadata);
                     result = new Result(metadata, false, null);
@@ -182,17 +182,24 @@ public final class UpdateManager {
      * GitHub's unauthenticated rate limit and reuses the cached metadata. If one
      * source fails but the other succeeds, the successful one is used.
      */
-    private Metadata fetchMetadata(Metadata cached) throws Exception {
+    private Metadata fetchMetadata(Metadata cached, boolean forceRefresh) throws Exception {
         JSONArray candidates = new JSONArray();
         Exception failure = null;
         boolean notModified = false;
         try {
-            HttpResponse latest = readUrlConditional(LATEST_API_URL, "etag_latest", cached != null);
+            // A user-requested check must not trust a cached ETag: the GitHub
+            // release list can be briefly served through a cache/CDN after a
+            // new APK is published, which otherwise makes the app display the
+            // previous release as current. Automatic checks retain ETag reuse
+            // to avoid exhausting the unauthenticated API quota.
+            HttpResponse latest = readUrlConditional(LATEST_API_URL, "etag_latest",
+                cached != null && !forceRefresh);
             if (latest.notModified) notModified = true;
             else candidates.put(new JSONObject(latest.body));
         } catch (Exception exception) { failure = exception; }
         try {
-            HttpResponse firstPage = readUrlConditional(API_URL, "etag_releases", cached != null);
+            HttpResponse firstPage = readUrlConditional(API_URL, "etag_releases",
+                cached != null && !forceRefresh);
             if (firstPage.notModified) notModified = true;
             else {
                 JSONArray page = new JSONArray(firstPage.body);
@@ -211,11 +218,47 @@ public final class UpdateManager {
         } catch (Exception exception) { if (failure == null) failure = exception; }
         JSONObject release = selectLatestValidAndroidRelease(candidates);
         if (release != null) return metadataFromRelease(release);
+        if (forceRefresh && notModified) {
+            // Defensive retry for proxies that incorrectly return 304 for a
+            // release collection after publication. Do not fall back to the
+            // stale cached release until this unconditional retry is tried.
+            return fetchMetadataUnconditionally();
+        }
         if (notModified && cached != null) {
             // GitHub confirms nothing changed since the cached metadata was fetched.
             return new Metadata(cached.tag, cached.name, cached.publishedAt, cached.notes,
                 cached.apkUrl, cached.checksumUrl, cached.checksum, System.currentTimeMillis());
         }
+        if (failure != null) throw failure;
+        throw new IOException("No published Android release with valid APK and SHA-256 assets was found.");
+    }
+
+    private Metadata fetchMetadataUnconditionally() throws Exception {
+        JSONArray candidates = new JSONArray();
+        Exception failure = null;
+        try {
+            candidates.put(new JSONObject(readUrl(LATEST_API_URL)));
+        } catch (Exception exception) {
+            failure = exception;
+        }
+        try {
+            JSONArray page = new JSONArray(readUrl(API_URL));
+            for (int i = 0; i < page.length(); i++) {
+                JSONObject item = page.optJSONObject(i);
+                if (item != null) candidates.put(item);
+            }
+            for (int pageNumber = 2; page.length() == 100 && pageNumber <= MAX_RELEASE_PAGES; pageNumber++) {
+                page = new JSONArray(readUrl(API_URL + "&page=" + pageNumber));
+                for (int i = 0; i < page.length(); i++) {
+                    JSONObject item = page.optJSONObject(i);
+                    if (item != null) candidates.put(item);
+                }
+            }
+        } catch (Exception exception) {
+            if (failure == null) failure = exception;
+        }
+        JSONObject release = selectLatestValidAndroidRelease(candidates);
+        if (release != null) return metadataFromRelease(release);
         if (failure != null) throw failure;
         throw new IOException("No published Android release with valid APK and SHA-256 assets was found.");
     }
