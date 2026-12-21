@@ -136,22 +136,91 @@ public final class OverviewView {
                 interventionGradeId, interventionActiveOnly, listener);
     }
 
+    /**
+     * Fill every Overview section with a visible loading placeholder.
+     * Called synchronously when the dashboard is built, before the
+     * async Room load returns, so the awards/mark-entry cards and the
+     * Performance/Data quality/Interventions anchors are never blank
+     * white cards while figures load (or if the load never returns).
+     */
+    public static void renderLoading(Context context, LinearLayout awards,
+            LinearLayout markEntry, LinearLayout performance,
+            LinearLayout dataQuality, LinearLayout interventions) {
+        String loading = "Loading overview figures from this device\u2026";
+        placeholder(context, awards, "Awards", loading, null);
+        placeholder(context, markEntry, "Mark entry this term", loading,
+                null);
+        sectionPlaceholder(context, performance, "Performance", loading);
+        sectionPlaceholder(context, dataQuality, "Data quality", loading);
+        sectionPlaceholder(context, interventions, "Interventions",
+                loading);
+    }
+
+    /** Placeholder for the school-mean-by-year block above the KPIs. */
+    public static void renderMeanByYearPlaceholder(Context context,
+            LinearLayout container, String message) {
+        container.removeAllViews();
+        container.setVisibility(View.VISIBLE);
+        container.addView(PortalUi.cardTitle(context,
+                "School mean by year"));
+        TextView line = PortalUi.muted(context, message);
+        PortalUi.topMargin(line, 4);
+        container.addView(line);
+    }
+
+    /**
+     * Inline error in place of the figures: the awards card carries
+     * the message and a Retry button, and every other section shows
+     * why it is empty instead of a blank card/anchor. {@code retry}
+     * may be null only when retrying cannot help.
+     */
     public static void renderError(Context context, LinearLayout awards,
             LinearLayout markEntry, LinearLayout performance,
             LinearLayout dataQuality, LinearLayout interventions,
-            String message) {
-        for (LinearLayout section : new LinearLayout[]{awards, markEntry,
-                performance, dataQuality, interventions}) {
-            section.removeAllViews();
-        }
-        LinearLayout card = PortalUi.card(context);
-        PortalUi.topMargin(card, 24);
-        card.addView(PortalUi.cardTitle(context, "Overview"));
-        TextView line = PortalUi.muted(context,
-                "Overview figures are unavailable: " + message);
+            String message, Runnable retry) {
+        String unavailable = "Unavailable until overview figures load. "
+                + "Use Retry above.";
+        placeholder(context, awards, "Overview",
+                "Overview figures are unavailable: " + message, retry);
+        placeholder(context, markEntry, "Mark entry this term",
+                unavailable, null);
+        sectionPlaceholder(context, performance, "Performance",
+                unavailable);
+        sectionPlaceholder(context, dataQuality, "Data quality",
+                unavailable);
+        sectionPlaceholder(context, interventions, "Interventions",
+                unavailable);
+    }
+
+    /** Title + message (+ optional Retry) inside an existing card. */
+    private static void placeholder(Context context, LinearLayout card,
+            String title, String message, final Runnable retry) {
+        card.removeAllViews();
+        card.setVisibility(View.VISIBLE);
+        card.addView(PortalUi.cardTitle(context, title));
+        TextView line = PortalUi.muted(context, message);
         PortalUi.topMargin(line, 8);
         card.addView(line);
-        awards.addView(card);
+        if (retry != null) {
+            Button retryButton = PortalUi.smallPrimaryButton(context,
+                    "Retry");
+            retryButton.setContentDescription(
+                    "Retry loading overview figures");
+            PortalUi.topMargin(retryButton, 12);
+            retryButton.setOnClickListener(view -> retry.run());
+            card.addView(retryButton);
+        }
+    }
+
+    /** Title + message card inside a bare section container. */
+    private static void sectionPlaceholder(Context context,
+            LinearLayout section, String title, String message) {
+        section.removeAllViews();
+        section.setVisibility(View.VISIBLE);
+        LinearLayout card = PortalUi.card(context);
+        PortalUi.topMargin(card, 24);
+        placeholder(context, card, title, message, null);
+        section.addView(card);
     }
 
     private static void renderAwards(Context context, LinearLayout awards,

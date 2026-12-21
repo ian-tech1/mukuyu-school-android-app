@@ -58,17 +58,17 @@ final class OfflineEnrollmentDiagnostics {
             if (msg.contains("user not authenticated")) {
                 return "Unlock the phone, reopen the app, and sign in again so Android can use secure offline storage.";
             }
-            if (msg.contains("database is locked") || msg.contains("database busy")) {
+            if (msg.contains("database is locked") || msg.contains("database table is locked") || msg.contains("database busy")) {
                 return "The local offline database is busy finishing another operation. Keep the app open, then retry; saved records were preserved.";
             }
             if (msg.contains("disk full") || msg.contains("no space") || msg.contains("database or disk is full")) {
                 return "The phone has insufficient storage for encrypted offline authorization. Free some space and retry; saved records were preserved.";
             }
             if (msg.contains("database") || msg.contains("sqlite") || msg.contains("room")) {
-                return "The local offline database could not save the authorization. Restart the app and retry; saved records and pending edits were preserved.";
+                return "The local offline database could not save the authorization. Restart the app and retry; saved records and pending edits were preserved. Diagnostic: " + categoryFor(exception) + ".";
             }
             if (type.contains("sqlite") || type.contains("room") || type.contains("database")) {
-                return "The local offline database could not save the authorization. Restart the app and retry; saved records and pending edits were preserved.";
+                return "The local offline database could not save the authorization. Restart the app and retry; saved records and pending edits were preserved. Diagnostic: " + categoryFor(exception) + ".";
             }
             if (msg.contains("encrypted offline cache is invalid") || msg.contains("encrypted offline cache is incomplete")) {
                 return "Existing encrypted offline data could not be verified. It was preserved; reconnect and sign in again without clearing the app data.";
@@ -88,6 +88,26 @@ final class OfflineEnrollmentDiagnostics {
             cause = cause.getCause();
         }
         return "Android could not write the encrypted authorization. Restart the phone, reopen the app while online, and retry; existing local records were preserved. Diagnostic: " + diagnosticType + ".";
+    }
+
+    /** Credential-safe cause category for logs/toast suffix; never includes messages or values. */
+    static String categoryFor(Throwable exception) {
+        Throwable current = exception;
+        while (current != null) {
+            String type = current.getClass().getSimpleName().toLowerCase(java.util.Locale.ROOT);
+            String msg = current.getMessage() == null ? "" : current.getMessage().toLowerCase(java.util.Locale.ROOT);
+            if (type.contains("constraint") || msg.contains("unique constraint")) return "db-constraint";
+            if (type.contains("locked") || type.contains("busy") || msg.contains("database is locked")) return "db-locked";
+            if (msg.contains("no such table") || msg.contains("no such column")) return "db-schema";
+            if (msg.contains("disk full") || msg.contains("no space")) return "storage-full";
+            if (type.contains("readonly") || msg.contains("readonly")) return "db-readonly";
+            if (type.contains("corrupt") || msg.contains("malformed")) return "db-corrupt";
+            if (type.contains("blobtoobig") || msg.contains("cursorwindow")) return "db-blob-too-big";
+            if (type.contains("sqlite") || msg.contains("sqlite")) return "db-sqlite";
+            if (type.contains("keystore") || msg.contains("keystore")) return "keystore";
+            current = current.getCause();
+        }
+        return exception == null ? "unknown" : exception.getClass().getSimpleName();
     }
 
     static String messageForToast(String originalMessage, String diagnosticMessage) {

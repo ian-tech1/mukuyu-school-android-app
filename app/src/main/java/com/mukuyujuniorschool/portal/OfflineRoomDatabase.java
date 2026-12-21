@@ -134,5 +134,17 @@ public abstract class OfflineRoomDatabase extends RoomDatabase {
             database.execSQL("INSERT OR IGNORE INTO `offline_database_info` (`id`, `initialized_at`) "
                 + "VALUES (1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))");
         }
+
+        @Override
+        public void onOpen(SupportSQLiteDatabase database) {
+            super.onOpen(database);
+            // Bridge threads, sync worker and native screens share this DB
+            // through separate store instances; wait for writers instead of
+            // failing authorization saves with table-locked errors.
+            // PRAGMA assignment returns a row; execSQL rejects
+            // row-returning statements on Android, so use query().
+            Cursor cursor = database.query("PRAGMA busy_timeout = 5000");
+            cursor.close();
+        }
     };
 }

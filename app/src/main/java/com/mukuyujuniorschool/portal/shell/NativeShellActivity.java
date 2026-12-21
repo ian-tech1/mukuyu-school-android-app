@@ -121,6 +121,13 @@ public final class NativeShellActivity extends Activity {
     private boolean interventionActiveOnly = true;
     private boolean dashboardScopeInitialized;
     private OverviewView.FocusController focusController;
+    // Last loaded Overview KPIs for one scope, kept for this shell
+    // session so rebuilding the dashboard (tab switch, retry) shows
+    // figures immediately instead of blank tiles while Room reloads.
+    // Only reused when the year/term/grade/stream scope still matches.
+    private String cachedKpiScope;
+    private final String[] cachedKpiValues = new String[4];
+    private final String[] cachedKpiHints = new String[4];
 
     private abstract class ShellCallback<T> implements ShellDataGateway.Callback<T> {
         @Override public void onError(String message) {
@@ -645,31 +652,49 @@ public final class NativeShellActivity extends Activity {
         // Portal sticky section tab bar: rounded-xl, paper/95, p-8,
         // gap-8; tabs px-16 py-10 text-14 semibold, active navy/paper.
         // Sections anchor-scroll in the same long page, as online.
+        // The four full labels do not fit a phone width side by side,
+        // so each tab wraps its label and the bar scrolls sideways
+        // (fillViewport keeps the bar full-width on wider screens)
+        // instead of equal-weighting and clipping the labels.
         LinearLayout tabs = PortalUi.row(this);
         tabs.setBackground(PortalUi.rounded(BrandTokens.PAPER,
                 BrandTokens.LINE, PortalUi.RADIUS_XL, this));
         tabs.setElevation(dp(1));
         tabs.setPadding(dp(8), dp(8), dp(8), dp(8));
-        PortalUi.topMargin(tabs, 24);
         final Button[] tabButtons = new Button[4];
         final LinearLayout[] tabSections = new LinearLayout[]{
                 overviewSection, performanceSection, dataQualitySection,
                 interventionsSection};
         String[] tabLabels = new String[]{"Overview", "Performance",
                 "Data quality", "Interventions"};
+        final HorizontalScrollView tabsScroll =
+                new HorizontalScrollView(this);
+        tabsScroll.setHorizontalScrollBarEnabled(false);
+        tabsScroll.setFillViewport(true);
+        tabsScroll.setContentDescription("Overview sections");
+        PortalUi.topMargin(tabsScroll, 24);
         for (int i = 0; i < tabLabels.length; i++) {
             final int index = i;
             tabButtons[i] = segmentTab(tabLabels[i], i == 0, () -> {
                 for (int j = 0; j < tabButtons.length; j++) {
                     styleSegmentTab(tabButtons[j], j == index);
                 }
+                // Keep the tapped tab fully visible in the bar.
+                tabsScroll.smoothScrollTo(Math.max(0,
+                        tabButtons[index].getLeft() - dp(8)), 0);
                 scrollToSection(pageScroll, tabSections[index]);
             });
-            LinearLayout.LayoutParams tabParams = PortalUi.weighted();
+            LinearLayout.LayoutParams tabParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
             if (i > 0) tabParams.leftMargin = dp(8);
             tabs.addView(tabButtons[i], tabParams);
         }
-        column.addView(tabs);
+        tabsScroll.addView(tabs, new HorizontalScrollView.LayoutParams(
+                HorizontalScrollView.LayoutParams.WRAP_CONTENT,
+                HorizontalScrollView.LayoutParams.WRAP_CONTENT));
+        column.addView(tabsScroll);
 
         // Command card (portal dashboard-command-center).
         LinearLayout command = PortalUi.shadowCard(this);
@@ -853,6 +878,20 @@ public final class NativeShellActivity extends Activity {
         column.addView(dataQualitySection);
         column.addView(interventionsSection);
 
+        // Never blank: every section and KPI tile shows a loading
+        // state synchronously, before the async Room load below
+        // returns (and the gateway==null path replaces it with an
+        // inline error + Retry). Cached KPIs for this exact scope
+        // show immediately while fresh figures load.
+        OverviewView.renderLoading(this, awards, markEntry,
+                performanceSection, dataQualitySection,
+                interventionsSection);
+        OverviewView.renderMeanByYearPlaceholder(this, meanByYear,
+                "Loading overview figures from this device\u2026");
+        final KpiTile[] kpiTiles = new KpiTile[]{learnerTile, meanTile,
+                topClassTile, topStreamTile};
+        applyCachedKpis(kpiTiles);
+
         // Scoped Overview/Interventions figures from Room. The scope
         // selects above reload this; Interventions has its own grade
         // scope + active-only toggle. Errors render inline.
@@ -864,6 +903,15 @@ public final class NativeShellActivity extends Activity {
             final int dashboardToken = loadToken;
             overviewReload = () -> {
                 if (dashboardToken != loadToken) return;
+                // Scope may have just changed: never leave the
+                // previous scope's KPIs up unlabelled while loading.
+                if (!applyCachedKpis(kpiTiles)) {
+                    for (KpiTile tile : kpiTiles) {
+                        tile.value.setText("\u2014");
+                        tile.hint.setText(
+                                "Loading from this device\u2026");
+                    }
+                }
                 OverviewAnalytics.Scope scope =
                         new OverviewAnalytics.Scope();
                 scope.yearId = selection.yearId;
@@ -905,6 +953,7 @@ public final class NativeShellActivity extends Activity {
                                                 : result.topStreamLabel);
                                 topStreamTile.hint.setText(
                                         result.topStreamHint);
+                                cacheKpis(kpiTiles);
                                 if (result.periodLine != null) {
                                     periodLine.setText(result.periodLine);
                                 }
@@ -1024,15 +1073,24 @@ public final class NativeShellActivity extends Activity {
 
                             @Override public void onError(String message) {
                                 if (dashboardToken != loadToken) return;
-                                learnerTile.value.setText("—");
-                                learnerTile.hint.setText("");
-                                meanTile.value.setText("—");
-                                meanTile.hint.setText("");
-                                topClassTile.value.setText("—");
-                                topClassTile.hint.setText("");
-                                topStreamTile.value.setText("—");
-                                topStreamTile.hint.setText("");
-                                meanByYear.removeAllViews();
+                                // Keep last loaded KPIs for this scope
+                                // if we have them; otherwise say so in
+                                // every tile instead of blanking them.
+                                if (!applyCachedKpis(kpiTiles)) {
+                                    for (KpiTile tile : kpiTiles) {
+                                        tile.value.setText("\u2014");
+                                        tile.hint.setText(
+                                                "Unavailable \u00b7 "
+                                                        + "tap Retry below");
+                                    }
+                                }
+                                OverviewView
+                                        .renderMeanByYearPlaceholder(
+                                                NativeShellActivity.this,
+                                                meanByYear,
+                                                "Unavailable until "
+                                                        + "overview figures "
+                                                        + "load.");
                                 assignmentLabels.removeAllViews();
                                 assignmentLabels.addView(PortalUi.muted(
                                         NativeShellActivity.this,
@@ -1042,17 +1100,45 @@ public final class NativeShellActivity extends Activity {
                                         NativeShellActivity.this, awards,
                                         markEntry, performanceSection,
                                         dataQualitySection,
-                                        interventionsSection, message);
+                                        interventionsSection, message,
+                                        () -> {
+                                            OverviewView.renderLoading(
+                                                    NativeShellActivity.this,
+                                                    awards, markEntry,
+                                                    performanceSection,
+                                                    dataQualitySection,
+                                                    interventionsSection);
+                                            if (overviewReload != null) {
+                                                overviewReload.run();
+                                            }
+                                        });
                             }
                         });
             };
         }
 
         if (gateway == null) {
-            commandSub.setText("Offline mode is not set up on this "
+            // No enrolled account/gateway: figures can never load, so
+            // replace the loading placeholders with an inline error
+            // and Retry (rebuilding Overview re-checks enrolment)
+            // instead of returning blank white cards and empty tiles.
+            String setupMessage = "Offline mode is not set up on this "
                     + "device yet. Sign in online and finish offline "
                     + "setup before relying on this app without "
-                    + "internet.");
+                    + "internet.";
+            commandSub.setText(setupMessage);
+            if (!applyCachedKpis(kpiTiles)) {
+                for (KpiTile tile : kpiTiles) {
+                    tile.value.setText("\u2014");
+                    tile.hint.setText("Offline setup needed");
+                }
+            }
+            OverviewView.renderMeanByYearPlaceholder(this, meanByYear,
+                    "Unavailable until offline setup is finished.");
+            OverviewView.renderError(this, awards, markEntry,
+                    performanceSection, dataQualitySection,
+                    interventionsSection, setupMessage,
+                    () -> selectRoute("home", false));
             return pageScroll;
         }
         final int token = loadToken;
@@ -1145,7 +1231,8 @@ public final class NativeShellActivity extends Activity {
         out.value = PortalUi.serifHeading(this, "\u2014", 30);
         PortalUi.topMargin(out.value, 8);
         tile.addView(out.value);
-        out.hint = PortalUi.muted(this, "");
+        out.hint = PortalUi.muted(this,
+                "Loading from this device\u2026");
         out.hint.setTextSize(12);
         PortalUi.topMargin(out.hint, 4);
         tile.addView(out.hint);
@@ -1153,6 +1240,40 @@ public final class NativeShellActivity extends Activity {
         if (first) params.rightMargin = dp(12);
         row.addView(tile, params);
         return out;
+    }
+
+    private String kpiScopeKey() {
+        return selection.yearId + "|" + selection.termId + "|"
+                + selection.gradeId + "|" + selection.streamId;
+    }
+
+    /** Show session-cached KPIs when they match the current scope. */
+    private boolean applyCachedKpis(KpiTile[] tiles) {
+        if (cachedKpiScope == null
+                || !cachedKpiScope.equals(kpiScopeKey())) {
+            return false;
+        }
+        for (int i = 0; i < tiles.length && i < cachedKpiValues.length;
+                i++) {
+            if (cachedKpiValues[i] != null) {
+                tiles[i].value.setText(cachedKpiValues[i]);
+            }
+            if (cachedKpiHints[i] != null) {
+                tiles[i].hint.setText(cachedKpiHints[i]);
+            }
+        }
+        return true;
+    }
+
+    private void cacheKpis(KpiTile[] tiles) {
+        cachedKpiScope = kpiScopeKey();
+        for (int i = 0; i < tiles.length && i < cachedKpiValues.length;
+                i++) {
+            cachedKpiValues[i] =
+                    String.valueOf(tiles[i].value.getText());
+            cachedKpiHints[i] =
+                    String.valueOf(tiles[i].hint.getText());
+        }
     }
 
     private Button segmentTab(String label, boolean selected,
@@ -1163,6 +1284,11 @@ public final class NativeShellActivity extends Activity {
         tab.setTextSize(14);
         tab.setTypeface(PortalUi.sans(this, 600));
         tab.setSingleLine(true);
+        // Full label, never ellipsised/clipped: callers size the tab
+        // wrap-content inside a horizontally scrolling bar.
+        tab.setEllipsize(null);
+        tab.setMinWidth(0);
+        tab.setMinimumWidth(0);
         tab.setMinHeight(dp(40));
         tab.setPadding(dp(16), dp(10), dp(16), dp(10));
         styleSegmentTab(tab, selected);
