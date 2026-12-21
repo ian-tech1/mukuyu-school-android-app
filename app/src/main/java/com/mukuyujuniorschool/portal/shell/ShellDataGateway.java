@@ -73,6 +73,24 @@ public interface ShellDataGateway {
         public String schoolName;
         public String viewingLabel;
         public int unreadNotifications;
+        public int unreadNewsletters;
+        public String email;
+        /** Portal Overview KPI/section data from the local replica. */
+        public Double schoolMean;
+        public String topClassLabel;
+        public Double topClassMean;
+        public String topStreamLabel;
+        public Double topStreamMean;
+        public int recordedMarks;
+        public int expectedMarks;
+        public java.util.List<com.mukuyujuniorschool.portal.parity
+                .ParityAnalytics.GroupMean> subjectMeans;
+        public java.util.List<com.mukuyujuniorschool.portal.parity
+                .ParityAnalytics.GroupMean> gradeMeans;
+        public java.util.List<com.mukuyujuniorschool.portal.marks
+                .MarksCalculator.LearnerResult> topLearners;
+        public java.util.Map<String, Integer> bandDistribution;
+        public int incompleteLearners;
         public SyncStatus status;
         public ReadinessVerifier.ReadyReport readiness;
     }

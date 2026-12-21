@@ -102,13 +102,16 @@ public final class LearnersView extends ScrollView {
         });
         resultsColumn = new LinearLayout(context);
         resultsColumn.setOrientation(LinearLayout.VERTICAL);
-        column.addView(resultsColumn);
 
         detailText = PortalUi.body(context, "");
         PortalUi.topMargin(detailText, 12);
-        column.addView(detailText);
 
+        // Portal order: search, roster table, then add/import below.
+        PortalUi.topMargin(resultsColumn, 20);
+        column.addView(resultsColumn);
+        column.addView(detailText);
         formColumn = PortalUi.card(context);
+        PortalUi.topMargin(formColumn, 20);
         column.addView(formColumn);
         TextView formHeading = PortalUi.cardTitle(context,
                 "Register / edit learner");
@@ -208,9 +211,18 @@ public final class LearnersView extends ScrollView {
             resultsColumn.addView(empty);
             return;
         }
+        // Portal table header: No. | Name | Admission no. |
+        // Entry cohort | Gender (report code is not synced offline).
+        LinearLayout header = PortalUi.row(getContext());
+        header.setBackgroundColor(BrandTokens.PAPER);
+        header.setPadding(dp(12), dp(8), dp(12), dp(8));
+        header.addView(tableHead("No.", 44));
+        header.addView(tableHead("Name", 0));
+        header.addView(tableHead("Admission no.", 96));
+        header.addView(tableHead("Entry cohort", 84));
+        header.addView(tableHead("Gender", 64));
+        resultsColumn.addView(header);
         for (final LearnerRepository.Summary summary : results) {
-            // Portal roster is a table; native rows keep the table
-            // look (card bg, line divider, px-12 py-8) and tap to open.
             resultsColumn.addView(PortalUi.divider(getContext(),
                     BrandTokens.LINE));
             LinearLayout row = new LinearLayout(getContext());
@@ -218,25 +230,35 @@ public final class LearnersView extends ScrollView {
             row.setBackgroundColor(BrandTokens.CARD);
             row.setPadding(dp(12), dp(8), dp(12), dp(8));
             row.setContentDescription("Open " + summary.fullName);
-            LinearLayout top = PortalUi.row(getContext());
-            top.addView(PortalUi.bodySemibold(getContext(),
-                    summary.fullName), PortalUi.weighted());
+            LinearLayout cells = PortalUi.row(getContext());
+            cells.addView(tableCell(summary.roll == null
+                    || summary.roll.trim().isEmpty() ? "\u2014"
+                    : summary.roll.trim(), 44));
+            LinearLayout nameCell = new LinearLayout(getContext());
+            nameCell.setOrientation(LinearLayout.VERTICAL);
+            nameCell.addView(PortalUi.bodySemibold(getContext(),
+                    summary.fullName));
             String classLabel = (summary.gradeName == null ? ""
                     : summary.gradeName)
                     + (summary.streamName == null ? ""
                             : " " + summary.streamName);
             if (!classLabel.trim().isEmpty()) {
-                top.addView(PortalUi.chip(getContext(), classLabel.trim()));
+                TextView classLine = PortalUi.muted(getContext(),
+                        classLabel.trim()
+                                + (summary.pendingSync
+                                        ? "  \u00b7  waiting to send" : ""));
+                classLine.setTextSize(12);
+                nameCell.addView(classLine);
             }
-            row.addView(top);
-            TextView meta = PortalUi.muted(getContext(),
-                    (summary.provisionalAdmission
-                            ? "Admission assigned on sync"
-                            : summary.admissionNumber)
-                    + (summary.pendingSync ? "  \u00b7  waiting to send" : ""));
-            meta.setTextSize(12);
-            PortalUi.topMargin(meta, 2);
-            row.addView(meta);
+            cells.addView(nameCell, PortalUi.weighted());
+            cells.addView(tableCell(summary.provisionalAdmission
+                    ? "On sync" : summary.admissionNumber, 96));
+            cells.addView(tableCell(summary.cohortYear == null
+                    || summary.cohortYear.trim().isEmpty() ? "\u2014"
+                    : summary.cohortYear.trim(), 84));
+            cells.addView(tableCell(summary.gender == null ? "\u2014"
+                    : summary.gender, 64));
+            row.addView(cells);
             row.setOnClickListener(new OnClickListener() {
                 @Override public void onClick(View v) {
                     if (listener != null) listener.onOpenLearner(summary.id);
@@ -244,6 +266,32 @@ public final class LearnersView extends ScrollView {
             });
             resultsColumn.addView(row);
         }
+    }
+
+    private TextView tableHead(String label, int widthDp) {
+        TextView view = new TextView(getContext());
+        view.setText(label);
+        view.setTextSize(12);
+        view.setTypeface(PortalUi.sans(getContext(), 600));
+        view.setTextColor(BrandTokens.MUTED);
+        view.setAllCaps(true);
+        view.setLetterSpacing(0.05f);
+        if (widthDp > 0) {
+            view.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(widthDp), LinearLayout.LayoutParams.WRAP_CONTENT));
+        } else {
+            view.setLayoutParams(PortalUi.weighted());
+        }
+        return view;
+    }
+
+    private TextView tableCell(String label, int widthDp) {
+        TextView view = PortalUi.body(getContext(),
+                label == null ? "\u2014" : label);
+        view.setTextSize(13);
+        view.setLayoutParams(new LinearLayout.LayoutParams(
+                dp(widthDp), LinearLayout.LayoutParams.WRAP_CONTENT));
+        return view;
     }
 
     public void showDetail(LearnerRepository.Detail detail) {

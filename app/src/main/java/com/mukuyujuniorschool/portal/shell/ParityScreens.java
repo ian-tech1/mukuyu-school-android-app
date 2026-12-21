@@ -443,8 +443,8 @@ final class ParityScreens {
                                 + levelSuffix(row.level)));
             }
             body.addView(marks);
-            body.addView(host.actionButton("Report cards",
-                    () -> host.selectRoute("reports", true)));
+            body.addView(host.actionButton("Documents",
+                    () -> host.selectRoute("documents", true)));
         });
         return host.scroll(column);
     }
@@ -456,7 +456,7 @@ final class ParityScreens {
     View staff() {
         LinearLayout column = host.pageColumn();
         column.addView(host.eyebrow("STAFF"));
-        column.addView(host.heading("Staff"));
+        column.addView(host.heading("Staff and roles"));
         column.addView(host.bodyText("Staff directory from records on this "
                 + "device. Adding or editing staff accounts stays in the "
                 + "school portal."));
@@ -634,7 +634,13 @@ final class ParityScreens {
         LinearLayout column = host.pageColumn();
         LinearLayout hero = new LinearLayout(host);
         hero.setOrientation(LinearLayout.VERTICAL);
-        hero.setBackground(PortalUi.rounded(BrandTokens.NAVY, 0, 24, host));
+        android.graphics.drawable.GradientDrawable heroBg =
+                new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable
+                                .Orientation.TL_BR,
+                        new int[]{BrandTokens.NAVY, 0xFF1B4774, 0xFF2E7182});
+        heroBg.setCornerRadius(PortalUi.dpFloat(host, 24));
+        hero.setBackground(heroBg);
         hero.setPadding(host.dp(24), host.dp(24), host.dp(24), host.dp(24));
         hero.addView(PortalUi.eyebrow(host,
                 "SCHOOL OFFICE \u00b7 CONNECTED WORKFLOWS",
@@ -653,7 +659,7 @@ final class ParityScreens {
         hero.addView(heroSub);
         final LinearLayout heroTiles = PortalUi.row(host);
         PortalUi.topMargin(heroTiles, 16);
-        final TextView attendanceTile = tile(heroTiles, "Attendance today", "\u2014");
+        final TextView attendanceTile = tile(heroTiles, "Attendance", "\u2014");
         final TextView homeworkTile = tile(heroTiles, "Homework", "\u2014");
         hero.addView(heroTiles);
         LinearLayout heroTiles2 = PortalUi.row(host);
@@ -688,17 +694,6 @@ final class ParityScreens {
                             + "on this device; works offline.",
                     "Open homework",
                     () -> host.selectRoute(ShellRoutes.HOMEWORK, true)));
-            body.addView(serviceSection("02B \u00b7 TEXTBOOKS",
-                    "Textbook assignments",
-                    "Books assigned to learners, from records on this device.",
-                    "Open textbooks",
-                    () -> host.selectRoute(ShellRoutes.TEXTBOOKS, true)));
-            body.addView(serviceSection("02C \u00b7 DOCUMENTS",
-                    "Documents",
-                    "School documents downloaded to this device, plus "
-                            + "queued uploads that send when online.",
-                    "Open documents",
-                    () -> host.selectRoute(ShellRoutes.DOCUMENTS, true)));
             body.addView(serviceSection("03 \u00b7 LEARNING HISTORY",
                     "Longitudinal progress transcript",
                     "Learner progress across terms from marks and "
@@ -1070,7 +1065,7 @@ final class ParityScreens {
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
-        LinearLayout column = v2Page("TEXTBOOKS", "Textbooks",
+        LinearLayout column = v2Page("MUKUYU JUNIOR SCHOOL", "Textbooks",
                 "Textbook assignments from records on this device.",
                 body, status);
         loadV2(status, repository -> repository.textbooks(), rows -> {
@@ -1250,7 +1245,7 @@ final class ParityScreens {
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
-        LinearLayout column = v2Page("DOCUMENTS", "Documents",
+        LinearLayout column = v2Page("SCHOOL DOCUMENTS", "Documents",
                 "School documents from records on this device. Downloaded "
                         + "documents open offline; uploads queue and send "
                         + "when online.",
@@ -1286,11 +1281,16 @@ final class ParityScreens {
                                             () -> host.selectRoute(ShellRoutes.DOCUMENTS, false)))));
                 }
             }
-            body.addView(card);
             if (host.isStaff()) {
-                body.addView(host.primaryButton("Upload document", () ->
+                LinearLayout upload = sectionCard("UPLOAD",
+                        "Upload a document",
+                        "PDF, Word, Excel, PowerPoint, image, text or CSV, "
+                                + "up to 10 MB. Uploads queue offline.");
+                upload.addView(host.primaryButton("Upload document", () ->
                         host.pickDocument(uri -> queueDocumentUpload(status, uri))));
+                body.addView(upload);
             }
+            body.addView(card);
             loadUploadQueue(status, body);
         });
         return host.scroll(column);
@@ -1664,7 +1664,7 @@ final class ParityScreens {
         texts.setOrientation(LinearLayout.VERTICAL);
         TextView titleView = PortalUi.body(host,
                 title == null ? "" : title);
-        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setTypeface(PortalUi.sans(host, 600));
         titleView.setTextColor(BrandTokens.NAVY);
         texts.addView(titleView);
         if (detail != null && !detail.trim().isEmpty()) {
@@ -1675,7 +1675,7 @@ final class ParityScreens {
         row.addView(texts, PortalUi.weighted());
         if (value != null) {
             TextView valueView = PortalUi.body(host, value);
-            valueView.setTypeface(Typeface.DEFAULT_BOLD);
+            valueView.setTypeface(PortalUi.sans(host, 700));
             valueView.setGravity(Gravity.END);
             row.addView(valueView);
         }
@@ -1690,7 +1690,7 @@ final class ParityScreens {
         LinearLayout row = PortalUi.row(host);
         TextView label = PortalUi.body(host,
                 mean.label == null ? "" : mean.label);
-        label.setTypeface(Typeface.DEFAULT_BOLD);
+        label.setTypeface(PortalUi.sans(host, 600));
         label.setTextColor(BrandTokens.NAVY);
         row.addView(label, PortalUi.weighted());
         TextView value = PortalUi.body(host,

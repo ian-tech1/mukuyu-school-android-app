@@ -42,13 +42,16 @@ public final class ShellTabs {
 
     private static List<Tab> build() {
         List<Tab> tabs = new ArrayList<Tab>();
-        // Portal drawer order (portal-spec.md section 2): Overview,
-        // Learners, Enter marks, Timetable, School Services, Parents
-        // Feedback, Notifications, Newsletters, Analysis, Report
-        // cards, Mark lists, Students progress, Staff, Mail log,
-        // Settings. My results leads for family accounts.
+        // Portal drawer order (mukuyujs visibleViews): Overview,
+        // Textbooks, Learners, Enter marks, Timetable, School
+        // Services, Parents Feedback, Notifications, Newsletters,
+        // Documents, Analysis, Report cards, Mark lists, Students
+        // progress, Staff, Mail log, Settings. Family order differs
+        // (see orderFor); My results leads for family accounts.
         tabs.add(new Tab("home", "Overview", true, STAFF));
         tabs.add(new Tab("results", "My results", true, FAMILY));
+        tabs.add(new Tab("textbooks", "Textbooks", false,
+                "super_admin", "admin", "teacher", "student"));
         tabs.add(new Tab("learners", "Learners", true, STAFF));
         tabs.add(new Tab("marks", "Enter marks", true, STAFF));
         tabs.add(new Tab("timetable", "Timetable", true));
@@ -56,6 +59,7 @@ public final class ShellTabs {
         tabs.add(new Tab("parent-feedback", "Parents Feedback", false, STAFF));
         tabs.add(new Tab("notifications", "Notifications", false));
         tabs.add(new Tab("newsletters", "Newsletters", false));
+        tabs.add(new Tab("documents", "Documents", false));
         tabs.add(new Tab("analysis", "Analysis", false, STAFF));
         tabs.add(new Tab("reports", "Report cards", false, STAFF));
         tabs.add(new Tab("marklists", "Mark lists", false, STAFF));
@@ -66,9 +70,30 @@ public final class ShellTabs {
         return Collections.unmodifiableList(tabs);
     }
 
+    /** Portal drawer order for the role (family order differs). */
+    private static String[] orderFor(String role) {
+        if ("student".equals(role)) {
+            return new String[]{"results", "textbooks", "documents",
+                    "notifications", "newsletters", "timetable",
+                    "services", "settings"};
+        }
+        if ("parent".equals(role)) {
+            return new String[]{"results", "documents", "notifications",
+                    "newsletters", "timetable", "services", "settings"};
+        }
+        return new String[]{"home", "textbooks", "learners", "marks",
+                "timetable", "services", "documents", "parent-feedback",
+                "notifications", "newsletters", "analysis", "reports",
+                "marklists", "students-progress", "staff", "mail",
+                "settings"};
+    }
+
     public static List<Tab> visibleFor(String role) {
         List<Tab> visible = new ArrayList<Tab>();
-        for (Tab tab : ALL) if (tab.visibleFor(role)) visible.add(tab);
+        for (String routeKey : orderFor(role)) {
+            Tab tab = byRouteKey(routeKey);
+            if (tab != null && tab.visibleFor(role)) visible.add(tab);
+        }
         return visible;
     }
 

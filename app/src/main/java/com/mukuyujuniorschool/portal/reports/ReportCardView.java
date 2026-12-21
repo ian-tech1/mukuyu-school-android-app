@@ -76,23 +76,27 @@ public final class ReportCardView extends ScrollView {
         PortalUi.topMargin(message, 6);
         column.addView(message);
 
-        yearSpinner = addSpinner(column, "Academic year");
-        termSpinner = addSpinner(column, "Term");
+        // Portal order: download-options card (period + exams +
+        // download buttons), then Grade/Stream/learner selects.
+        LinearLayout optionsCard = PortalUi.card(context);
+        PortalUi.topMargin(optionsCard, 16);
+        optionsCard.addView(PortalUi.cardTitle(context,
+                "Report-card download options"));
+        column.addView(optionsCard);
+        yearSpinner = addSpinner(optionsCard, "Academic year");
+        termSpinner = addSpinner(optionsCard, "Term");
         TextView examLabel = PortalUi.filterLabel(context,
                 "Exams to include");
         PortalUi.topMargin(examLabel, 12);
-        column.addView(examLabel);
+        optionsCard.addView(examLabel);
         examColumn = new LinearLayout(context);
         examColumn.setOrientation(LinearLayout.VERTICAL);
-        column.addView(examColumn);
-        gradeSpinner = addSpinner(column, "Grade");
-        streamSpinner = addSpinner(column, "Stream");
-        learnerSpinner = addSpinner(column, "Learner (individual report)");
+        optionsCard.addView(examColumn);
 
         // Portal download colours: blue single PDF, rose whole set.
         Button individual = PortalUi.downloadButton(context,
-                "Generate learner report card", BrandTokens.DOWNLOAD_BLUE);
-        column.addView(individual);
+                "Download this PDF", BrandTokens.DOWNLOAD_BLUE);
+        optionsCard.addView(individual);
         individual.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 ReportPeriod period = selectedPeriod();
@@ -108,9 +112,9 @@ public final class ReportCardView extends ScrollView {
             }
         });
         Button wholeClass = PortalUi.downloadButton(context,
-                "Generate whole-class report cards",
+                "Download all, best to lowest",
                 BrandTokens.DOWNLOAD_ROSE);
-        column.addView(wholeClass);
+        optionsCard.addView(wholeClass);
         wholeClass.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 ReportPeriod period = selectedPeriod();
@@ -126,6 +130,10 @@ public final class ReportCardView extends ScrollView {
                 }
             }
         });
+
+        gradeSpinner = addSpinner(column, "Grade");
+        streamSpinner = addSpinner(column, "Stream");
+        learnerSpinner = addSpinner(column, "Learner (individual report)");
 
         actionsColumn = new LinearLayout(context);
         actionsColumn.setOrientation(LinearLayout.VERTICAL);

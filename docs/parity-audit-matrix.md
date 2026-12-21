@@ -169,3 +169,53 @@ Offline setup / Open school portal (Android extras).
    (timetable most-used; analysis reuses Overview aggregates).
 10. **Family My results native** — results from marks replica;
     currently family users get the weakest offline app.
+
+## 10. Arrangement parity tranche (2026-12-21, Ian: offline display
+## and arrangements same as online)
+
+Shell chrome now matches online: portal header order (menu, term,
+network, Notifications/Newsletters icon pills with unread badges,
+Colour, Display); drawer in exact portal order per role including
+Textbooks (2nd for staff/student) and Documents (after
+Newsletters), footer name/email/Sign out; bottom bar is the online
+app's navy utility bar (Back, Home, Refresh, Sync, Offline,
+Updates, Downloads) instead of tab pills — navigation is the
+drawer, as online. The permanent sync bar is gone; an amber
+portal-style banner shows only when offline or work is
+waiting/conflicting/blocked.
+
+Overview follows portal section order: greeting, teacher workspace
+(teachers), Notifications/Newsletters cards with real unread
+counts, section tabs anchor-scrolling to Overview/Performance/
+Data quality/Interventions in one long page, command card,
+period/scope card, Textbooks banner, KPI tiles (Learners in
+selected scope, School mean, Top class, Top stream), awards,
+mark-entry progress, subject means, leading learner, grade
+ranking, top five, distribution, interventions watchlist — all
+from the local replica, missing marks excluded. Android shortcut
+grid and "Open school portal" removed from Overview.
+
+Learners: portal order (search, add form, table) with table header
+No. | Name | Admission no. | Entry cohort | Gender (report code
+not synced). Enter marks: PeriodBar-first picker order
+(year/term, grade/stream/subject/exam), table header
+No. | Learner | Score | Level, "Download this sheet (CSV)".
+Report cards: download-options card first, portal button labels
+"Download this PDF" / "Download all, best to lowest", selects
+after. School Services: gradient hero, Attendance tile label,
+sections 01-10 only (Textbooks/Documents are drawer tabs now).
+Settings: account/school cards first, then Quick display, then
+offline/sync. My results Documents button replaces dead
+Report cards button.
+
+Remaining gaps (honest): Overview period/scope selects are a
+scope line, not editable selects; awards/command tools are a
+subset; Interventions has 1 of 10 governance cards; Learners
+filters/import/logins and report-code column absent; marks
+fill-blanks/subject-remarks/import/approve/missing-follow-up
+absent; report search/order/mark-display/sheet preview absent;
+timetable is a list, not a day/period grid; staff/results/
+progress are lists, not tables; mail, class-parent notices,
+class newsletters, timetable editing and fees remain online-only
+(fees does not exist online); report QR not synced. Exact parity
+is not claimed until Ian compares side by side on his Redmi 14C.

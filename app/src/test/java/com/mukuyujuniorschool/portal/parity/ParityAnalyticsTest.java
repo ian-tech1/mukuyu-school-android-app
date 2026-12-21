@@ -124,4 +124,23 @@ public final class ParityAnalyticsTest {
         assertEquals("Super admin", ParityAnalytics.roleLabel("super_admin"));
         assertEquals("Teacher", ParityAnalytics.roleLabel("teacher"));
     }
+
+    @Test
+    public void streamMeansBestFirstMissingExcluded() {
+        ParityAnalytics.Score a = score("l1", "maths", "Mathematics", 80.0);
+        a.gradeId = "g7"; a.gradeName = "Grade 7";
+        a.streamId = "north"; a.streamName = "North";
+        ParityAnalytics.Score b = score("l2", "maths", "Mathematics", null);
+        b.gradeId = "g7"; b.gradeName = "Grade 7";
+        b.streamId = "north"; b.streamName = "North";
+        ParityAnalytics.Score c = score("l3", "maths", "Mathematics", 40.0);
+        c.gradeId = "g7"; c.gradeName = "Grade 7";
+        c.streamId = "south"; c.streamName = "South";
+        List<ParityAnalytics.GroupMean> means =
+                ParityAnalytics.streamMeans(Arrays.asList(a, b, c));
+        assertEquals("Grade 7 North", means.get(0).label);
+        assertEquals(80.0, means.get(0).mean, 0.001);
+        assertEquals(1, means.get(0).recorded);
+        assertEquals("Grade 7 South", means.get(1).label);
+    }
 }

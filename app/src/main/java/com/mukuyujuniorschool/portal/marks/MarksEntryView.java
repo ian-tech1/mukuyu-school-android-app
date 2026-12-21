@@ -90,7 +90,21 @@ public final class MarksEntryView extends ScrollView {
                 rows.isEmpty() ? 0f : (float) filled / rows.size()));
         learnerIds.clear();
         fields.clear();
+        // Portal table header: No. | Learner | Score | Level
+        LinearLayout header = PortalUi.row(getContext());
+        header.setBackgroundColor(BrandTokens.PAPER);
+        header.setPadding(dp(12), dp(8), dp(12), dp(8));
+        header.addView(headCell("No.", 44));
+        TextView learnerHead = headCell("Learner", 0);
+        learnerHead.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        header.addView(learnerHead);
+        header.addView(headCell("Score", 108));
+        header.addView(headCell("Level", 60));
+        rowsColumn.addView(header);
+        int roll = 0;
         for (ClassSheetRow row : rows) {
+            roll++;
             // Portal table row: border-t line, px-12 py-8, on card.
             LinearLayout line = new LinearLayout(getContext());
             line.setOrientation(LinearLayout.HORIZONTAL);
@@ -99,6 +113,11 @@ public final class MarksEntryView extends ScrollView {
             line.setPadding(dp(12), dp(8), dp(12), dp(8));
             rowsColumn.addView(PortalUi.divider(getContext(),
                     BrandTokens.LINE));
+            TextView rollView = PortalUi.body(getContext(),
+                    Integer.toString(roll));
+            rollView.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(44), LinearLayout.LayoutParams.WRAP_CONTENT));
+            line.addView(rollView);
             LinearLayout names = new LinearLayout(getContext());
             names.setOrientation(LinearLayout.VERTICAL);
             TextView name = PortalUi.bodySemibold(getContext(), row.fullName);
@@ -156,6 +175,21 @@ public final class MarksEntryView extends ScrollView {
         if (rows.isEmpty()) {
             message.setText("No learners in this class on this device yet.");
         }
+    }
+
+    private TextView headCell(String label, int widthDp) {
+        TextView view = new TextView(getContext());
+        view.setText(label);
+        view.setTextSize(12);
+        view.setTypeface(PortalUi.sans(getContext(), 600));
+        view.setTextColor(BrandTokens.MUTED);
+        view.setAllCaps(true);
+        view.setLetterSpacing(0.05f);
+        if (widthDp > 0) {
+            view.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(widthDp), LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+        return view;
     }
 
     public List<MarksRepository.Entry> entries() {

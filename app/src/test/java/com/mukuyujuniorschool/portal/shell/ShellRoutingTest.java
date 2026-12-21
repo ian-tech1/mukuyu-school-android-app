@@ -15,7 +15,8 @@ public final class ShellRoutingTest {
         for (String route : new String[]{"home", "learners", "marks",
                 "reports", "services", "settings", "timetable",
                 "analysis", "results", "marklists", "students-progress",
-                "staff", "notifications", "newsletters"}) {
+                "staff", "notifications", "newsletters", "textbooks",
+                "documents"}) {
             assertEquals(route, TabRouter.Resolution.NATIVE,
                     router.resolve(route, false));
             assertEquals(route, TabRouter.Resolution.NATIVE,
@@ -56,17 +57,35 @@ public final class ShellRoutingTest {
         assertTrue(ShellTabs.byRouteKey("results").visibleFor("parent"));
         assertFalse(ShellTabs.byRouteKey("results").visibleFor("teacher"));
         assertEquals("Enter marks", ShellTabs.byRouteKey("marks").title);
-        assertEquals(16, ShellTabs.ALL.size());
+        assertEquals(18, ShellTabs.ALL.size());
         // Portal drawer order for staff (portal-spec.md section 2).
         StringBuilder order = new StringBuilder();
         for (ShellTabs.Tab tab : ShellTabs.visibleFor("super_admin")) {
             if (order.length() > 0) order.append(",");
             order.append(tab.routeKey);
         }
-        assertEquals("home,learners,marks,timetable,services,"
-                + "parent-feedback,notifications,newsletters,analysis,"
-                + "reports,marklists,students-progress,staff,mail,settings",
+        assertEquals("home,textbooks,learners,marks,timetable,services,"
+                + "documents,parent-feedback,notifications,newsletters,"
+                + "analysis,reports,marklists,students-progress,staff,"
+                + "mail,settings",
                 order.toString());
+        // Family drawer order differs online: results first, then
+        // comms, documents, timetable, services, settings.
+        StringBuilder student = new StringBuilder();
+        for (ShellTabs.Tab tab : ShellTabs.visibleFor("student")) {
+            if (student.length() > 0) student.append(",");
+            student.append(tab.routeKey);
+        }
+        assertEquals("results,textbooks,documents,notifications,"
+                + "newsletters,timetable,services,settings",
+                student.toString());
+        StringBuilder parent = new StringBuilder();
+        for (ShellTabs.Tab tab : ShellTabs.visibleFor("parent")) {
+            if (parent.length() > 0) parent.append(",");
+            parent.append(tab.routeKey);
+        }
+        assertEquals("results,documents,notifications,newsletters,"
+                + "timetable,services,settings", parent.toString());
     }
 
     @Test
