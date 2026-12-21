@@ -20,9 +20,16 @@ public final class SyncStatusView extends LinearLayout {
         super(context);
         setOrientation(VERTICAL);
         setGravity(Gravity.CENTER_VERTICAL);
-        setBackgroundColor(BrandTokens.withAlpha(BrandTokens.PAPER, 235));
-        int padding = dp(12);
-        setPadding(padding, dp(4), padding, dp(6));
+        // Portal offline banner: amber-50 bg, amber-300 border,
+        // amber-950 text, rounded-xl, px-16 py-12.
+        setBackground(PortalUi.rounded(0xFFFFFBEB, 0xFFFCD34D,
+                PortalUi.RADIUS_XL, context));
+        setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.setMargins(dp(16), dp(12), dp(16), 0);
+        setLayoutParams(params);
         setMinimumHeight(dp(40));
         setFocusable(true);
         headline = new TextView(context);
@@ -32,7 +39,7 @@ public final class SyncStatusView extends LinearLayout {
         detail = new TextView(context);
         detail.setTextSize(12);
         detail.setTypeface(PortalUi.sans(context, 400));
-        detail.setTextColor(BrandTokens.MUTED_IN_CARD);
+        detail.setTextColor(0xFF451A03);
         addView(headline);
         addView(detail);
         show(SyncStatusFormatter.State.NOT_SET_UP, 0, 0, 0, null);

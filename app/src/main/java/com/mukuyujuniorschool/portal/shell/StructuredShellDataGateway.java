@@ -342,16 +342,57 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                 out.gradeCount = database().structureDao().gradeCount(accountId);
                 com.mukuyujuniorschool.portal.structured.AccountProfileEntity profile =
                         database().accountDao().accountProfile(accountId);
-                if (profile != null) out.fullName = profile.fullName;
+                if (profile != null) {
+                    out.fullName = profile.fullName;
+                    out.email = profile.email;
+                }
                 com.mukuyujuniorschool.portal.structured.SchoolProfileEntity school =
                         database().structureDao().schoolProfile(accountId);
                 if (school != null) out.schoolName = school.name;
                 int unread = 0;
+                int unreadNews = 0;
                 for (com.mukuyujuniorschool.portal.structured.NotificationEntity n
                         : database().accountDao().notificationsPage(accountId, 500, 0)) {
-                    if (!n.isRead) unread++;
+                    if (!n.isRead) {
+                        if ("newsletter".equals(n.kind)) unreadNews++;
+                        else unread++;
+                    }
                 }
                 out.unreadNotifications = unread;
+                out.unreadNewsletters = unreadNews;
+                // Portal Overview KPIs/sections from the same local
+                // analysis the Analysis tab uses (missing marks
+                // excluded, never zero).
+                try {
+                    com.mukuyujuniorschool.portal.parity.ParityRepository
+                            .Analysis analysis =
+                            new com.mukuyujuniorschool.portal.parity
+                                    .ParityRepository(database(), accountId,
+                                            schoolId)
+                                    .analysis(null, null, null, null);
+                    out.schoolMean = analysis.mean;
+                    out.recordedMarks = analysis.recordedMarks;
+                    out.expectedMarks = analysis.expectedMarks;
+                    out.subjectMeans = analysis.subjectMeans;
+                    out.gradeMeans = analysis.gradeMeans;
+                    out.topLearners = analysis.topLearners;
+                    out.bandDistribution = analysis.bandDistribution;
+                    out.incompleteLearners = analysis.incompleteLearners;
+                    if (analysis.gradeMeans != null
+                            && !analysis.gradeMeans.isEmpty()
+                            && analysis.gradeMeans.get(0).mean != null) {
+                        out.topClassLabel = analysis.gradeMeans.get(0).label;
+                        out.topClassMean = analysis.gradeMeans.get(0).mean;
+                    }
+                    if (analysis.streamMeans != null
+                            && !analysis.streamMeans.isEmpty()
+                            && analysis.streamMeans.get(0).mean != null) {
+                        out.topStreamLabel = analysis.streamMeans.get(0).label;
+                        out.topStreamMean = analysis.streamMeans.get(0).mean;
+                    }
+                } catch (Exception ignored) {
+                    // KPI cards show dashes; dashboard still renders.
+                }
                 java.util.List<com.mukuyujuniorschool.portal.structured.TermEntity> terms =
                         database().structureDao().terms(accountId);
                 java.util.List<com.mukuyujuniorschool.portal.structured.AcademicYearEntity> years =

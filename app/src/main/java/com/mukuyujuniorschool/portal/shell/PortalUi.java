@@ -390,6 +390,26 @@ public final class PortalUi {
         return button;
     }
 
+    /** Portal small button: rounded-lg, px-12 py-8, text-sm semibold. */
+    public static Button smallPrimaryButton(Context context, String label) {
+        Button button = baseButton(context, label);
+        button.setTextColor(BrandTokens.PAPER);
+        button.setBackground(rounded(BrandTokens.NAVY, 0, RADIUS_LG, context));
+        button.setPadding(dp(context, 12), dp(context, 8),
+                dp(context, 12), dp(context, 8));
+        return button;
+    }
+
+    public static Button smallGhostButton(Context context, String label) {
+        Button button = baseButton(context, label);
+        button.setTextColor(BrandTokens.NAVY);
+        button.setBackground(rounded(BrandTokens.CARD, BrandTokens.LINE,
+                RADIUS_LG, context));
+        button.setPadding(dp(context, 12), dp(context, 8),
+                dp(context, 12), dp(context, 8));
+        return button;
+    }
+
     /** Download button: h44, white text on emerald/blue/rose-700. */
     public static Button downloadButton(Context context, String label,
             int fill) {

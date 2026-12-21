@@ -66,6 +66,8 @@ public final class LearnerRepository {
         public String streamName;
         public boolean pendingSync;
         public boolean provisionalAdmission;
+        public String roll;
+        public String cohortYear;
     }
 
     public static final class Guardian {
@@ -660,6 +662,8 @@ public final class LearnerRepository {
         summary.pendingSync = "pending".equals(row.syncState);
         summary.provisionalAdmission = row.admissionNumber == null
                 || row.admissionNumber.trim().isEmpty();
+        summary.roll = row.roll;
+        summary.cohortYear = row.cohortYear;
         summary.gradeName = gradeNames.get(row.gradeId);
         summary.streamName = streamNames.get(row.streamId);
         return summary;
@@ -675,6 +679,8 @@ public final class LearnerRepository {
         row.gradeId = text(cursor, "grade_id");
         row.streamId = text(cursor, "stream_id");
         row.status = text(cursor, "status");
+        row.roll = text(cursor, "roll");
+        row.cohortYear = text(cursor, "cohort_year");
         row.schoolId = text(cursor, "school_id");
         row.accountId = accountId;
         row.serverVersion = cursor.getLong(

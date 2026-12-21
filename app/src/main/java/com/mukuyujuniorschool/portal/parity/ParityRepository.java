@@ -59,6 +59,7 @@ public final class ParityRepository {
         public Double mean;
         public List<ParityAnalytics.GroupMean> subjectMeans;
         public List<ParityAnalytics.GroupMean> gradeMeans;
+        public List<ParityAnalytics.GroupMean> streamMeans;
         public List<ParityAnalytics.GroupMean> genderMeans;
         public List<MarksCalculator.LearnerResult> topLearners;
         public Map<String, Integer> bandDistribution;
@@ -174,6 +175,7 @@ public final class ParityRepository {
         out.subjectMeans = withAllSubjects(
                 ParityAnalytics.subjectMeans(scoped), ref);
         out.gradeMeans = ParityAnalytics.gradeMeans(all);
+        out.streamMeans = ParityAnalytics.streamMeans(all);
         out.genderMeans = ParityAnalytics.genderMeans(scoped);
         out.topLearners = new ArrayList<MarksCalculator.LearnerResult>();
         for (MarksCalculator.LearnerResult result : merit) {
@@ -407,11 +409,13 @@ public final class ParityRepository {
                 score.gradeId = learner.gradeId;
                 score.gradeName = name(ref.grades, learner.gradeId, "Grade");
                 score.streamId = learner.streamId;
+                score.streamName = name(ref.streams, learner.streamId, null);
                 score.gender = learner.gender;
             } else if (mark.gradeId != null) {
                 score.gradeId = mark.gradeId;
                 score.gradeName = name(ref.grades, mark.gradeId, "Grade");
                 score.streamId = mark.streamId;
+                score.streamName = name(ref.streams, mark.streamId, null);
             }
             out.add(score);
         }

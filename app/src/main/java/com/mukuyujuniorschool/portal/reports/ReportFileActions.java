@@ -131,9 +131,14 @@ public final class ReportFileActions {
      */
     public static Uri saveToDownloads(Context context, File source, String fileName)
             throws IOException {
+        return saveToDownloads(context, source, fileName, MIME_PDF);
+    }
+
+    public static Uri saveToDownloads(Context context, File source,
+            String fileName, String mimeType) throws IOException {
         String name = sanitiseFileName(fileName);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return saveViaMediaStore(context, source, name);
+            return saveViaMediaStore(context, source, name, mimeType);
         }
         if (context.checkSelfPermission(
                 android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -163,12 +168,12 @@ public final class ReportFileActions {
         return Uri.fromFile(target);
     }
 
-    private static Uri saveViaMediaStore(Context context, File source, String name)
-            throws IOException {
+    private static Uri saveViaMediaStore(Context context, File source,
+            String name, String mimeType) throws IOException {
         ContentResolver resolver = context.getContentResolver();
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, MIME_PDF);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
         values.put(MediaStore.MediaColumns.RELATIVE_PATH,
                 Environment.DIRECTORY_DOWNLOADS + "/" + DOWNLOADS_SUBFOLDER);
         values.put(MediaStore.MediaColumns.IS_PENDING, 1);

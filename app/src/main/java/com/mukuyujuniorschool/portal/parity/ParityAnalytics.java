@@ -29,6 +29,7 @@ public final class ParityAnalytics {
         public String gradeId;
         public String gradeName;
         public String streamId;
+        public String streamName;
         public String gender;
         public String periodLabel;
         /** Null = missing, excluded from every mean. */
@@ -108,6 +109,34 @@ public final class ParityAnalytics {
                 GroupMean group = groups.get(key);
                 if (group == null) {
                     group = new GroupMean(key, score.gradeName);
+                    groups.put(key, group);
+                    totals.put(key, 0.0);
+                }
+                if (score.value != null) {
+                    group.recorded++;
+                    totals.put(key, totals.get(key) + score.value);
+                }
+            }
+        }
+        return finish(groups, totals, true);
+    }
+
+    /** Group means keyed by stream (grade + stream), best mean first. */
+    public static List<GroupMean> streamMeans(List<Score> scores) {
+        Map<String, GroupMean> groups = new LinkedHashMap<String, GroupMean>();
+        Map<String, Double> totals = new LinkedHashMap<String, Double>();
+        if (scores != null) {
+            for (Score score : scores) {
+                String key = (score.gradeId == null ? "" : score.gradeId)
+                        + "|" + (score.streamId == null ? "" : score.streamId);
+                GroupMean group = groups.get(key);
+                if (group == null) {
+                    String label = score.gradeName == null ? "" : score.gradeName;
+                    if (score.streamName != null && !score.streamName.isEmpty()) {
+                        label = label.isEmpty() ? score.streamName
+                                : label + " " + score.streamName;
+                    }
+                    group = new GroupMean(key, label.isEmpty() ? "Stream" : label);
                     groups.put(key, group);
                     totals.put(key, 0.0);
                 }
