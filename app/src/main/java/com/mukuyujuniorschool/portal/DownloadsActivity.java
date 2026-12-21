@@ -16,6 +16,8 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import java.util.Locale;
 
 /** Native, offline-capable view of files managed by Android DownloadManager. */
@@ -27,30 +29,43 @@ public final class DownloadsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        getWindow().setStatusBarColor(getResources().getColor(R.color.school_navy));
-        getWindow().setNavigationBarColor(getResources().getColor(R.color.school_navy));
+        getWindow().setStatusBarColor(BrandTokens.NAVY);
+        getWindow().setNavigationBarColor(BrandTokens.NAVY);
 
+        // Portal page pattern: paper, px-16 py-24, eyebrow + serif
+        // h1, ghost refresh, portal cards (not the plain navy bar).
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(0xFFF7F9FC);
-
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(12), dp(6), dp(8), dp(6));
-        header.setBackgroundColor(getResources().getColor(R.color.school_navy));
-        TextView title = text("Downloads", 18, 0xFFFFFFFF, true);
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(52), 1f));
-        Button refresh = button("Refresh");
+        root.setBackgroundColor(BrandTokens.PAPER);
+        root.setPadding(dp(16), dp(24), dp(16), dp(24));
+        root.addView(PortalUi.eyebrow(this, "APP DOWNLOADS"));
+        LinearLayout header = PortalUi.row(this);
+        TextView title = PortalUi.serifHeading(this, "Downloads", 30);
+        header.addView(title, PortalUi.weighted());
+        Button refresh = PortalUi.secondaryButton(this, "Refresh");
         refresh.setOnClickListener(v -> loadDownloads());
-        header.addView(refresh, new LinearLayout.LayoutParams(dp(96), dp(48)));
+        LinearLayout.LayoutParams refreshParams =
+                new LinearLayout.LayoutParams(dp(112),
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        refreshParams.topMargin = 0;
+        refreshParams.leftMargin = dp(8);
+        header.addView(refresh, refreshParams);
+        PortalUi.topMargin(header, 4);
         root.addView(header);
+        TextView sub = PortalUi.muted(this,
+                "Files saved from the school portal, available offline.");
+        PortalUi.topMargin(sub, 8);
+        root.addView(sub);
 
         ScrollView scroll = new ScrollView(this);
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
-        list.setPadding(dp(12), dp(12), dp(12), dp(20));
         scroll.addView(list);
-        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        LinearLayout.LayoutParams scrollParams =
+                new LinearLayout.LayoutParams(-1, 0, 1f);
+        scrollParams.topMargin = dp(8);
+        root.addView(scroll, scrollParams);
+        PortalUi.applySystemBarInsets(root);
         setContentView(root);
         loadDownloads();
     }
@@ -93,19 +108,17 @@ public final class DownloadsActivity extends Activity {
     }
 
     private void addDownloadRow(long id, String name, int status, long done, long total) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(10), dp(12), dp(10));
-        card.setBackgroundColor(0xFFFFFFFF);
-        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
-        cardParams.setMargins(0, 0, 0, dp(10));
-        card.setLayoutParams(cardParams);
-
-        TextView nameView = text(name == null || name.trim().isEmpty() ? "Mukuyu download" : name, 16, 0xFF172B4D, true);
+        LinearLayout card = PortalUi.card(this);
+        PortalUi.topMargin(card, 12);
+        TextView nameView = PortalUi.bodySemibold(this,
+                name == null || name.trim().isEmpty()
+                        ? "Mukuyu download" : name);
+        nameView.setTextColor(BrandTokens.NAVY_HEADING);
         card.addView(nameView);
         String state = statusLabel(status, done, total);
-        TextView stateView = text(state, 13, 0xFF59677A, false);
-        stateView.setPadding(0, dp(4), 0, dp(6));
+        TextView stateView = PortalUi.muted(this, state);
+        stateView.setTextSize(12);
+        PortalUi.topMargin(stateView, 4);
         card.addView(stateView);
 
         LinearLayout actions = new LinearLayout(this);
@@ -114,10 +127,12 @@ public final class DownloadsActivity extends Activity {
             Button open = button("Open");
             open.setOnClickListener(v -> openDownload(id));
             actions.addView(open, new LinearLayout.LayoutParams(0, dp(44), 1f));
+            PortalUi.restyleButton(open, true);
             Button share = button("Share");
             share.setOnClickListener(v -> shareDownload(id));
+            PortalUi.restyleButton(share, false);
             LinearLayout.LayoutParams shareParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
-            shareParams.setMargins(dp(6), 0, 0, 0);
+            shareParams.setMargins(dp(8), 0, 0, 0);
             actions.addView(share, shareParams);
         } else if (status == DownloadManager.STATUS_FAILED) {
             Button retry = button("Retry");
@@ -125,9 +140,15 @@ public final class DownloadsActivity extends Activity {
                 try { retryDownload(id); loadDownloads(); }
                 catch (Exception exception) { Toast.makeText(this, "Retry could not be started.", Toast.LENGTH_LONG).show(); }
             });
+            PortalUi.restyleButton(retry, true);
             actions.addView(retry, new LinearLayout.LayoutParams(-1, dp(44)));
         }
-        if (actions.getChildCount() > 0) card.addView(actions);
+        if (actions.getChildCount() > 0) {
+            LinearLayout.LayoutParams actionsParams =
+                    new LinearLayout.LayoutParams(-1, -2);
+            actionsParams.topMargin = dp(12);
+            card.addView(actions, actionsParams);
+        }
         list.addView(card);
     }
 
@@ -213,9 +234,10 @@ public final class DownloadsActivity extends Activity {
     }
 
     private void addMessage(String message) {
-        TextView view = text(message, 15, 0xFF59677A, false);
-        view.setPadding(dp(8), dp(20), dp(8), dp(20));
-        list.addView(view);
+        LinearLayout card = PortalUi.card(this);
+        PortalUi.topMargin(card, 12);
+        card.addView(PortalUi.muted(this, message));
+        list.addView(card);
     }
 
     private Button button(String label) {
@@ -225,14 +247,6 @@ public final class DownloadsActivity extends Activity {
         return button;
     }
 
-    private TextView text(String value, int size, int color, boolean bold) {
-        TextView view = new TextView(this);
-        view.setText(value);
-        view.setTextSize(size);
-        view.setTextColor(color);
-        if (bold) view.setTypeface(null, 1);
-        return view;
-    }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }
 }

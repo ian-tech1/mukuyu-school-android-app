@@ -1,70 +1,82 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Splash/login background fix (Ian requirement, design section 6):
-     full-bleed navy background with no cropping, distortion, overlap or
-     blank bands; brand mark centred and bounded so it can never push
-     the title/status off screen on small or landscape displays. -->
+<!-- Portal loading identity: MKJ monogram, kicker, logo 104,
+     serif title, brass tagline, message, progress. Full-bleed
+     navy, centred, bounded on small/landscape displays. -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/splash_content"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/brand_navy"
-    android:padding="28dp">
-
+    android:padding="24dp">
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:gravity="center_horizontal"
         android:orientation="vertical">
-
-        <ImageView
-            android:id="@+id/splash_logo"
+        <TextView
+            android:id="@+id/splash_monogram"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:gravity="center"
+            android:letterSpacing="0.18"
+            android:text="MKJ"
+            android:textColor="#FFF4C4"
+            android:textSize="28sp"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/splash_kicker"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center"
+            android:letterSpacing="0.16"
+            android:text="MUKUYU JUNIOR SCHOOL · LEARNING PORTAL"
+            android:textColor="#8FEAFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+        <ImageView
+            android:id="@+id/splash_logo"
+            android:layout_width="104dp"
+            android:layout_height="104dp"
+            android:layout_marginTop="20dp"
             android:adjustViewBounds="true"
-            android:contentDescription="MUKUYU JUNIOR SCHOOL app logo"
-            android:maxHeight="250dp"
-            android:maxWidth="250dp"
+            android:contentDescription="Mukuyu Junior School logo"
             android:scaleType="fitCenter"
             android:src="@drawable/mukuyu_school_brand" />
-
         <TextView
             android:id="@+id/splash_title"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="20dp"
             android:gravity="center"
-            android:text="MUKUYU JUNIOR SCHOOL"
-            android:textColor="@color/brand_on_navy"
-            android:textSize="23sp"
-            android:textStyle="bold" />
-
+            android:text="Mukuyu Junior School"
+            android:textColor="#FFF9E9"
+            android:textSize="30sp" />
         <TextView
             android:id="@+id/splash_tagline"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
+            android:layout_marginTop="8dp"
             android:gravity="center"
-            android:text="Learning · Character · Excellence"
-            android:textColor="@color/brand_brass_soft"
-            android:textSize="14sp" />
-
+            android:text="Learn with purpose. Grow with confidence."
+            android:textColor="#FFD67E"
+            android:textSize="16sp" />
         <TextView
             android:id="@+id/splash_database_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
+            android:layout_marginTop="16dp"
             android:gravity="center"
-            android:text="Preparing the on-device database…"
-            android:textColor="@color/brand_on_navy"
-            android:textSize="12sp" />
-
+            android:text="Opening your school office and getting everything ready…"
+            android:textColor="#F3F8FF"
+            android:textSize="14sp" />
         <ProgressBar
             android:id="@+id/splash_progress"
             style="?android:attr/progressBarStyleSmall"
             android:layout_width="32dp"
             android:layout_height="32dp"
-            android:layout_marginTop="34dp"
+            android:layout_marginTop="24dp"
             android:indeterminateTint="@color/brand_brass_soft" />
     </LinearLayout>
 </FrameLayout>

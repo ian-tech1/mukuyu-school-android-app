@@ -33,6 +33,12 @@ public final class ShellSelectionView extends LinearLayout {
     private final ShellDataGateway gateway;
     private final ShellSelection selection;
     private final Listener listener;
+    /**
+     * Overview scope mode: portal Grade/Stream selects start with
+     * "All grades" / "All streams" (null ids) and never auto-pick the
+     * first class. Other screens keep concrete defaults.
+     */
+    private final boolean allScope;
     private final TextView status;
     private Spinner gradeSpinner;
     private Spinner streamSpinner;
@@ -54,10 +60,17 @@ public final class ShellSelectionView extends LinearLayout {
     public ShellSelectionView(Context context, ShellDataGateway gateway,
                               ShellSelection selection, Listener listener,
                               Field... fields) {
+        this(context, gateway, selection, listener, false, fields);
+    }
+
+    public ShellSelectionView(Context context, ShellDataGateway gateway,
+                              ShellSelection selection, Listener listener,
+                              boolean allScope, Field... fields) {
         super(context);
         this.gateway = gateway;
         this.selection = selection;
         this.listener = listener;
+        this.allScope = allScope;
         setOrientation(VERTICAL);
         // Portal selects sit directly on the page (inputClass boxes
         // in a grid), not inside a card.
@@ -73,7 +86,7 @@ public final class ShellSelectionView extends LinearLayout {
         addView(status);
         for (Field field : fields) {
             switch (field) {
-                case GRADE: gradeSpinner = addSpinner("Class"); break;
+                case GRADE: gradeSpinner = addSpinner(allScope ? "Grade" : "Class"); break;
                 case STREAM: streamSpinner = addSpinner("Stream"); break;
                 case SUBJECT: subjectSpinner = addSpinner("Subject"); break;
                 case EXAM: examSpinner = addSpinner("Exam"); break;
@@ -196,7 +209,7 @@ public final class ShellSelectionView extends LinearLayout {
                                                      int position, long id) {
                     if (binding || position >= grades.size()) return;
                     ShellDataGateway.Option option = grades.get(position);
-                    if (!option.id.equals(selection.gradeId)) {
+                    if (!sameId(option.id, selection.gradeId)) {
                         selection.setGrade(option.id, option.label);
                         loadStreams();
                         notifyChanged();
@@ -211,7 +224,7 @@ public final class ShellSelectionView extends LinearLayout {
                                                      int position, long id) {
                     if (binding || position >= streams.size()) return;
                     ShellDataGateway.Option option = streams.get(position);
-                    if (!option.id.equals(selection.streamId)) {
+                    if (!sameId(option.id, selection.streamId)) {
                         selection.setStream(option.id, option.label);
                         loadLearners();
                         notifyChanged();
@@ -296,10 +309,19 @@ public final class ShellSelectionView extends LinearLayout {
             status.setText("Offline mode is not set up on this device yet.");
             return;
         }
-        status.setText("Loading classes from this device…");
+        status.setText(allScope ? "Loading grades from this device…"
+                : "Loading classes from this device…");
         gateway.loadStructure(new ShellDataGateway.Callback<ShellDataGateway.Structure>() {
             @Override public void onResult(ShellDataGateway.Structure value) {
                 grades = orEmpty(value.grades);
+                if (allScope) {
+                    List<ShellDataGateway.Option> withAll =
+                            new ArrayList<ShellDataGateway.Option>();
+                    withAll.add(new ShellDataGateway.Option(
+                            null, "All grades"));
+                    withAll.addAll(grades);
+                    grades = withAll;
+                }
                 subjects = orEmpty(value.subjects);
                 exams = orEmpty(value.exams);
                 years = orEmpty(value.years);
@@ -340,8 +362,15 @@ public final class ShellSelectionView extends LinearLayout {
                         }
                     });
                 }
-                if (selection.gradeId == null && !grades.isEmpty()) {
+                if (!allScope && selection.gradeId == null
+                        && !grades.isEmpty()) {
                     selection.setGrade(grades.get(0).id, grades.get(0).label);
+                }
+                if (allScope && selection.gradeId == null) {
+                    selection.gradeLabel = "All grades";
+                    if (selection.streamId == null) {
+                        selection.streamLabel = "All streams";
+                    }
                 }
                 // Subject has no Structure default id, so default it
                 // explicitly to the first subject (mirroring grade and
@@ -363,6 +392,7 @@ public final class ShellSelectionView extends LinearLayout {
                 setAdapter(termSpinner, terms, selection.termId);
                 binding = false;
                 status.setText(grades.isEmpty()
+                        || (allScope && grades.size() == 1)
                         ? "No classes on this device yet. Finish offline setup online first."
                         : "");
                 loadStreams();
@@ -391,11 +421,26 @@ public final class ShellSelectionView extends LinearLayout {
             loadLearners();
             return;
         }
+        if (allScope && selection.gradeId == null) {
+            loadAllStreams();
+            return;
+        }
         gateway.loadStreams(selection.gradeId,
                 new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                     @Override public void onResult(List<ShellDataGateway.Option> value) {
                         streams = orEmpty(value);
-                        if (selection.streamId == null && !streams.isEmpty()) {
+                        if (allScope) {
+                            List<ShellDataGateway.Option> withAll =
+                                    new ArrayList<ShellDataGateway.Option>();
+                            withAll.add(new ShellDataGateway.Option(
+                                    null, "All streams"));
+                            withAll.addAll(streams);
+                            streams = withAll;
+                            if (selection.streamId == null) {
+                                selection.streamLabel = "All streams";
+                            }
+                        } else if (selection.streamId == null
+                                && !streams.isEmpty()) {
                             selection.setStream(streams.get(0).id, streams.get(0).label);
                         }
                         binding = true;
@@ -408,6 +453,67 @@ public final class ShellSelectionView extends LinearLayout {
                         status.setText(message);
                     }
                 });
+    }
+
+    /**
+     * Portal stream options under "All grades" are every stream,
+     * labelled "{Grade} · {Stream}".
+     */
+    private void loadAllStreams() {
+        final List<ShellDataGateway.Option> realGrades =
+                new ArrayList<ShellDataGateway.Option>();
+        for (ShellDataGateway.Option grade : grades) {
+            if (grade.id != null) realGrades.add(grade);
+        }
+        final List<ShellDataGateway.Option> collected =
+                new ArrayList<ShellDataGateway.Option>();
+        collected.add(new ShellDataGateway.Option(null, "All streams"));
+        if (realGrades.isEmpty()) {
+            streams = collected;
+            binding = true;
+            setAdapter(streamSpinner, streams, selection.streamId);
+            binding = false;
+            notifyChanged();
+            return;
+        }
+        final int[] remaining = new int[]{realGrades.size()};
+        for (final ShellDataGateway.Option grade : realGrades) {
+            gateway.loadStreams(grade.id,
+                    new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
+                        @Override public void onResult(
+                                List<ShellDataGateway.Option> value) {
+                            for (ShellDataGateway.Option stream
+                                    : orEmpty(value)) {
+                                collected.add(new ShellDataGateway.Option(
+                                        stream.id,
+                                        grade.label + " \u00b7 "
+                                                + stream.label));
+                            }
+                            finish();
+                        }
+                        @Override public void onError(String message) {
+                            finish();
+                        }
+                        private void finish() {
+                            remaining[0]--;
+                            if (remaining[0] > 0) return;
+                            streams = collected;
+                            if (selection.streamId == null) {
+                                selection.streamLabel = "All streams";
+                            }
+                            binding = true;
+                            setAdapter(streamSpinner, streams,
+                                    selection.streamId);
+                            binding = false;
+                            loadLearners();
+                            notifyChanged();
+                        }
+                    });
+        }
+    }
+
+    private static boolean sameId(String a, String b) {
+        return a == null ? b == null : a.equals(b);
     }
 
     private void loadLearners() {

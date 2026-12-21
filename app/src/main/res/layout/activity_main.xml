@@ -163,20 +163,28 @@
 
             <Button
                 android:id="@+id/retry_button"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
                 android:layout_marginTop="18dp"
+                android:background="@drawable/portal_button_primary"
+                android:stateListAnimator="@null"
                 android:text="@string/retry"
-                android:textAllCaps="false" />
+                android:textAllCaps="false"
+                android:textColor="@color/brand_on_navy"
+                android:textSize="14sp" />
 
             <Button
                 android:id="@+id/offline_panel_button"
-                android:layout_width="wrap_content"
-                android:layout_height="48dp"
-                android:layout_marginTop="10dp"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/portal_button_ghost"
                 android:contentDescription="Open offline app or offline setup"
+                android:stateListAnimator="@null"
                 android:text="Offline setup"
-                android:textAllCaps="false" />
+                android:textAllCaps="false"
+                android:textColor="@color/brand_ink"
+                android:textSize="14sp" />
 
         </LinearLayout>
     </FrameLayout>
@@ -202,7 +210,8 @@
             android:layout_marginEnd="1dp"
             android:layout_weight="1"
             android:minWidth="0dp"
-            android:backgroundTint="@color/brand_navy_light"
+            android:background="@drawable/portal_bottom_button"
+            android:stateListAnimator="@null"
             android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
@@ -221,7 +230,8 @@
             android:layout_marginEnd="1dp"
             android:layout_weight="1"
             android:minWidth="0dp"
-            android:backgroundTint="@color/brand_navy_light"
+            android:background="@drawable/portal_bottom_button"
+            android:stateListAnimator="@null"
             android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
@@ -240,7 +250,8 @@
             android:layout_marginEnd="1dp"
             android:layout_weight="1"
             android:minWidth="0dp"
-            android:backgroundTint="@color/brand_navy_light"
+            android:background="@drawable/portal_bottom_button"
+            android:stateListAnimator="@null"
             android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
@@ -259,7 +270,8 @@
             android:layout_marginEnd="1dp"
             android:layout_weight="1"
             android:minWidth="0dp"
-            android:backgroundTint="@color/brand_navy_light"
+            android:background="@drawable/portal_bottom_button"
+            android:stateListAnimator="@null"
             android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
@@ -278,7 +290,8 @@
             android:layout_marginEnd="1dp"
             android:layout_weight="1"
             android:minWidth="0dp"
-            android:backgroundTint="@color/brand_navy_light"
+            android:background="@drawable/portal_bottom_button"
+            android:stateListAnimator="@null"
             android:contentDescription="Offline setup and status"
             android:ellipsize="end"
             android:includeFontPadding="false"
@@ -298,7 +311,8 @@
             android:layout_marginEnd="1dp"
             android:layout_weight="1"
             android:minWidth="0dp"
-            android:backgroundTint="@color/brand_navy_light"
+            android:background="@drawable/portal_bottom_button"
+            android:stateListAnimator="@null"
             android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
@@ -317,7 +331,8 @@
             android:layout_marginEnd="1dp"
             android:layout_weight="1"
             android:minWidth="0dp"
-            android:backgroundTint="@color/brand_navy_light"
+            android:background="@drawable/portal_bottom_button"
+            android:stateListAnimator="@null"
             android:ellipsize="end"
             android:includeFontPadding="false"
             android:maxLines="1"
@@ -327,5 +342,17 @@
             android:textAllCaps="false"
             android:textColor="@color/brand_on_navy"
             android:textSize="9sp" />
+
+        <ImageButton
+            android:id="@+id/fullscreen_bottom_button"
+            android:layout_width="40dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="1dp"
+            android:layout_marginEnd="1dp"
+            android:background="@drawable/portal_bottom_button"
+            android:contentDescription="Enter full screen"
+            android:padding="12dp"
+            android:src="@android:drawable/ic_menu_view"
+            android:tint="@color/brand_on_navy" />
     </LinearLayout>
 </LinearLayout>

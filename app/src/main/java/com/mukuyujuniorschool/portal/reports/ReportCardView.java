@@ -43,6 +43,11 @@ public final class ReportCardView extends ScrollView {
         /** Learner search against the local database (name/admission). */
         void onLearnerSearch(String query);
         void onPreview();
+        /** Portal Attendance and conduct editor save (offline). */
+        void onSaveAttendance(String learnerId, String yearId,
+                              String termId, Integer daysPresent,
+                              Integer daysExpected, String conduct,
+                              String comment);
         void onOpen();
         void onShare();
         void onPrint();
@@ -74,6 +79,12 @@ public final class ReportCardView extends ScrollView {
     private final Button previewPrevious;
     private final Button previewNext;
     private final Button previewZoom;
+    private final TextView selectionSummary;
+    private final EditText daysPresentField;
+    private final EditText daysExpectedField;
+    private final Spinner conductSpinner;
+    private final EditText commentField;
+    private boolean reportReady;
     private Listener listener;
     private boolean binding;
     private String currentSearch = "";
@@ -86,25 +97,113 @@ public final class ReportCardView extends ScrollView {
         TextView heading = PortalUi.serifHeading(context, "Report cards", 30);
         column.addView(heading);
         TextView sub = PortalUi.muted(context,
-                "Preview or print the year and term you choose, from "
-                        + "records on this device. Each card carries the "
-                        + "school logo; QR report links are not available "
-                        + "offline yet.");
+                "Print the year and term you choose. Each card carries "
+                        + "the school logo and a QR code that opens that "
+                        + "learner's report.");
         PortalUi.topMargin(sub, 6);
         column.addView(sub);
+        TextView qrNote = PortalUi.muted(context,
+                "From records on this device. QR report links are not "
+                        + "available offline yet, so no QR box is shown "
+                        + "on the offline sheet.");
+        qrNote.setTextSize(12);
+        PortalUi.topMargin(qrNote, 4);
+        column.addView(qrNote);
+        // Portal header ghost buttons.
+        LinearLayout headerButtons = new LinearLayout(context);
+        headerButtons.setOrientation(LinearLayout.VERTICAL);
+        column.addView(headerButtons);
+        Button recalculate = PortalUi.secondaryButton(context,
+                "Recalculate all pathways");
+        recalculate.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                showMessage("Pathway estimates on this device update "
+                        + "automatically from recorded marks. "
+                        + "Recalculating for the whole school is done "
+                        + "in the online portal.");
+            }
+        });
+        headerButtons.addView(recalculate);
+        Button copyLinks = PortalUi.secondaryButton(context,
+                "Copy report links");
+        copyLinks.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                showMessage("Report links need the school server and "
+                        + "are copied in the online portal. Report "
+                        + "codes are not saved on this device.");
+            }
+        });
+        headerButtons.addView(copyLinks);
+        Button printCard = PortalUi.secondaryButton(context,
+                "Print this card");
+        printCard.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (reportReady && listener != null) {
+                    listener.onPrint();
+                } else {
+                    showMessage("Download this PDF first, then print "
+                            + "the generated report card.");
+                }
+            }
+        });
+        headerButtons.addView(printCard);
+        // Portal PDF orientation card. The offline writer is A4
+        // landscape; portrait stays online rather than faking a
+        // selector that does nothing.
+        LinearLayout orientationCard = PortalUi.card(context);
+        orientationCard.setPadding(dp(12), dp(12), dp(12), dp(12));
+        PortalUi.topMargin(orientationCard, 16);
+        column.addView(orientationCard);
+        orientationCard.addView(PortalUi.bodySemibold(context,
+                "PDF page orientation"));
+        TextView orientationValue = PortalUi.body(context, "Landscape");
+        PortalUi.topMargin(orientationValue, 6);
+        orientationCard.addView(orientationValue);
+        TextView orientationNote = PortalUi.muted(context,
+                "Applies to downloaded report-card PDFs. Portrait is "
+                        + "available in the online portal.");
+        orientationNote.setTextSize(12);
+        PortalUi.topMargin(orientationNote, 4);
+        orientationCard.addView(orientationNote);
         message = PortalUi.muted(context, "");
         PortalUi.topMargin(message, 6);
         column.addView(message);
 
-        // Portal order: download-options card (period + exams +
-        // download buttons), then Grade/Stream/learner selects.
+        // Portal order: PeriodBar, download-options card, search,
+        // then Grade/Stream/order/learner selects.
+        yearSpinner = addSpinner(column, "Academic year");
+        termSpinner = addSpinner(column, "Term");
         LinearLayout optionsCard = PortalUi.card(context);
         PortalUi.topMargin(optionsCard, 16);
         optionsCard.addView(PortalUi.cardTitle(context,
                 "Report-card download options"));
+        TextView optionsSub = PortalUi.muted(context,
+                "The academic year follows the selector above. Your "
+                        + "current single-term report remains the "
+                        + "default.");
+        PortalUi.topMargin(optionsSub, 6);
+        optionsCard.addView(optionsSub);
+        TextView rangeLabel = PortalUi.filterLabel(context,
+                "Download range");
+        PortalUi.topMargin(rangeLabel, 12);
+        optionsCard.addView(rangeLabel);
+        Spinner rangeSpinner = new Spinner(context);
+        PortalUi.styleSpinner(rangeSpinner);
+        PortalUi.topMargin(rangeSpinner, 4);
+        rangeSpinner.setContentDescription("Download range");
+        List<Option> rangeOptions = new ArrayList<Option>();
+        rangeOptions.add(new Option("current",
+                "Current selected term"));
+        rangeSpinner.setAdapter(PortalUi.spinnerAdapter(context,
+                rangeOptions));
+        optionsCard.addView(rangeSpinner);
+        TextView rangeNote = PortalUi.muted(context,
+                "Whole academic year and chosen-terms combined reports "
+                        + "are generated in the online portal for now.");
+        rangeNote.setTextSize(12);
+        PortalUi.topMargin(rangeNote, 4);
+        optionsCard.addView(rangeNote);
         column.addView(optionsCard);
-        yearSpinner = addSpinner(optionsCard, "Academic year");
-        termSpinner = addSpinner(optionsCard, "Term");
         TextView examLabel = PortalUi.filterLabel(context,
                 "Exams to include");
         PortalUi.topMargin(examLabel, 12);
@@ -113,23 +212,11 @@ public final class ReportCardView extends ScrollView {
         examColumn.setOrientation(LinearLayout.VERTICAL);
         optionsCard.addView(examColumn);
 
-        TextView orderLabel = PortalUi.filterLabel(context,
-                "Class set order");
-        PortalUi.topMargin(orderLabel, 12);
-        optionsCard.addView(orderLabel);
-        orderSpinner = new Spinner(context);
-        PortalUi.styleSpinner(orderSpinner);
-        PortalUi.topMargin(orderSpinner, 4);
-        orderSpinner.setContentDescription("Class set order");
-        List<Option> orderOptions = new ArrayList<Option>();
-        for (ReportOrder order : ReportOrder.values()) {
-            orderOptions.add(new Option(order.name(), order.label));
-        }
-        orderSpinner.setAdapter(
-                PortalUi.spinnerAdapter(context, orderOptions));
-        orderSpinner.setSelection(0);
-        optionsCard.addView(orderSpinner);
-
+        selectionSummary = PortalUi.bodySemibold(context,
+                "Export selection: Current selected term");
+        selectionSummary.setTextColor(BrandTokens.NAVY);
+        PortalUi.topMargin(selectionSummary, 12);
+        optionsCard.addView(selectionSummary);
         // Portal download colours: blue single PDF, rose whole set.
         Button individual = PortalUi.downloadButton(context,
                 "Download this PDF", BrandTokens.DOWNLOAD_BLUE);
@@ -207,20 +294,37 @@ public final class ReportCardView extends ScrollView {
             }
         });
 
+        // Portal search, then Grade / Stream / order / learner.
+        final EditText learnerSearch = new EditText(context);
+        learnerSearch.setHint(
+                "Find a learner by name or admission number");
+        learnerSearch.setSingleLine(true);
+        learnerSearch.setContentDescription(
+                "Find a learner by name or admission number");
+        PortalUi.styleInput(learnerSearch);
+        PortalUi.topMargin(learnerSearch, 16);
+        column.addView(learnerSearch);
         gradeSpinner = addSpinner(column, "Grade");
         streamSpinner = addSpinner(column, "Stream");
-        // Portal report search: filter the learner list by name.
-        TextView searchLabel = PortalUi.filterLabel(context,
-                "Search learner");
-        PortalUi.topMargin(searchLabel, 12);
-        column.addView(searchLabel);
-        final EditText learnerSearch = new EditText(context);
-        learnerSearch.setHint("Type a learner name");
-        learnerSearch.setSingleLine(true);
-        PortalUi.styleInput(learnerSearch);
-        PortalUi.topMargin(learnerSearch, 4);
-        column.addView(learnerSearch);
-        learnerSpinner = addSpinner(column, "Learner (individual report)");
+        TextView orderLabel = PortalUi.filterLabel(context,
+                "Order");
+        PortalUi.topMargin(orderLabel, 12);
+        column.addView(orderLabel);
+        orderSpinner = new Spinner(context);
+        PortalUi.styleSpinner(orderSpinner);
+        PortalUi.topMargin(orderSpinner, 4);
+        orderSpinner.setContentDescription("Order");
+        List<Option> orderOptions = new ArrayList<Option>();
+        orderOptions.add(new Option(ReportOrder.BEST_TO_LOWEST.name(),
+                ReportOrder.BEST_TO_LOWEST.label));
+        orderOptions.add(new Option(ReportOrder.ROLL_NUMBER.name(),
+                ReportOrder.ROLL_NUMBER.label));
+        orderSpinner.setAdapter(
+                PortalUi.spinnerAdapter(context, orderOptions));
+        orderSpinner.setSelection(0);
+        column.addView(orderSpinner);
+
+        learnerSpinner = addSpinner(column, "Learner");
         learnerSearch.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence t, int a,
                     int b, int c) { }
@@ -301,6 +405,91 @@ public final class ReportCardView extends ScrollView {
         previewCard.addView(previewNote);
         column.addView(previewCard);
 
+        // Portal KJSEA pathway card: estimates are automatic; the
+        // official-values editor needs data that is not synced.
+        LinearLayout pathwayCard = PortalUi.card(context);
+        PortalUi.topMargin(pathwayCard, 16);
+        column.addView(pathwayCard);
+        pathwayCard.addView(PortalUi.cardTitle(context,
+                "KJSEA pathway results"));
+        TextView pathwaySub = PortalUi.muted(context,
+                "The school-based estimates on the sheet update "
+                        + "automatically from recorded marks. Official "
+                        + "KNEC pathway values are entered in the online "
+                        + "portal; they are not saved on this device yet.");
+        PortalUi.topMargin(pathwaySub, 6);
+        pathwayCard.addView(pathwaySub);
+        // Portal Attendance and conduct editor, saved offline.
+        LinearLayout attendanceCard = PortalUi.card(context);
+        PortalUi.topMargin(attendanceCard, 16);
+        column.addView(attendanceCard);
+        attendanceCard.addView(PortalUi.cardTitle(context,
+                "Attendance and conduct"));
+        TextView attendanceSub = PortalUi.muted(context,
+                "Saved for this year and term. Leave the boxes blank "
+                        + "and save to remove them from the report. This "
+                        + "is separate from the class-teacher initials "
+                        + "already used after the remarks section.");
+        PortalUi.topMargin(attendanceSub, 6);
+        attendanceCard.addView(attendanceSub);
+        daysPresentField = attendanceField(attendanceCard,
+                "Days present", true);
+        daysExpectedField = attendanceField(attendanceCard,
+                "Days expected", true);
+        TextView conductLabel = PortalUi.filterLabel(context, "Conduct");
+        PortalUi.topMargin(conductLabel, 12);
+        attendanceCard.addView(conductLabel);
+        conductSpinner = new Spinner(context);
+        PortalUi.styleSpinner(conductSpinner);
+        PortalUi.topMargin(conductSpinner, 4);
+        conductSpinner.setContentDescription("Conduct");
+        List<Option> conductOptions = new ArrayList<Option>();
+        conductOptions.add(new Option("", "\u2014"));
+        for (String conduct : new String[]{"Excellent", "Very good",
+                "Good", "Fair", "Needs support"}) {
+            conductOptions.add(new Option(conduct, conduct));
+        }
+        conductSpinner.setAdapter(PortalUi.spinnerAdapter(context,
+                conductOptions));
+        attendanceCard.addView(conductSpinner);
+        commentField = attendanceField(attendanceCard,
+                "Class teacher comment", false);
+        commentField.setFilters(new android.text.InputFilter[]{
+                new android.text.InputFilter.LengthFilter(180)});
+        Button saveAttendance = PortalUi.primaryButton(context,
+                "Save attendance");
+        saveAttendance.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                Option learner = selected(learners, learnerSpinner);
+                Option year = selected(years, yearSpinner);
+                Option term = selected(terms, termSpinner);
+                if (learner == null || year == null || term == null) {
+                    showMessage("Choose a learner, academic year and "
+                            + "term first.");
+                    return;
+                }
+                Integer present;
+                Integer expected;
+                try {
+                    present = parseDays(daysPresentField);
+                    expected = parseDays(daysExpectedField);
+                } catch (NumberFormatException e) {
+                    showMessage("Days present and days expected must "
+                            + "be whole numbers, or blank.");
+                    return;
+                }
+                Object conduct = conductSpinner.getSelectedItem();
+                if (listener != null) {
+                    listener.onSaveAttendance(learner.id, year.id,
+                            term.id, present, expected,
+                            conduct == null || "\u2014".equals(conduct.toString())
+                                    ? "" : conduct.toString(),
+                            commentField.getText().toString());
+                }
+            }
+        });
+        attendanceCard.addView(saveAttendance);
+
         actionsColumn = new LinearLayout(context);
         actionsColumn.setOrientation(LinearLayout.VERTICAL);
         actionsColumn.setVisibility(View.GONE);
@@ -351,6 +540,14 @@ public final class ReportCardView extends ScrollView {
                         wholeClass.setText("Download all, "
                                 + selectedOrder().label.toLowerCase(
                                         java.util.Locale.UK));
+                        Option year = selected(years, yearSpinner);
+                        Option term = selected(terms, termSpinner);
+                        selectionSummary.setText("Export selection: "
+                                + "Current selected term"
+                                + (term == null ? "" : " \u00b7 "
+                                        + term.label)
+                                + (year == null ? "" : " \u00b7 "
+                                        + year.label));
                         invalidateStale();
                     }
                     @Override public void onNothingSelected(
@@ -373,10 +570,30 @@ public final class ReportCardView extends ScrollView {
     }
 
     public ReportOrder selectedOrder() {
-        int index = orderSpinner.getSelectedItemPosition();
-        ReportOrder[] orders = ReportOrder.values();
-        return index < 0 || index >= orders.length
-                ? ReportOrder.BEST_TO_LOWEST : orders[index];
+        return orderSpinner.getSelectedItemPosition() == 1
+                ? ReportOrder.ROLL_NUMBER : ReportOrder.BEST_TO_LOWEST;
+    }
+
+    private EditText attendanceField(LinearLayout card, String label,
+                                     boolean numeric) {
+        TextView text = PortalUi.filterLabel(getContext(), label);
+        PortalUi.topMargin(text, 12);
+        card.addView(text);
+        EditText field = new EditText(getContext());
+        field.setSingleLine(true);
+        field.setContentDescription(label);
+        if (numeric) {
+            field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        }
+        PortalUi.styleInput(field);
+        PortalUi.topMargin(field, 4);
+        card.addView(field);
+        return field;
+    }
+
+    private static Integer parseDays(EditText field) {
+        String text = field.getText().toString().trim();
+        return text.isEmpty() ? null : Integer.valueOf(text);
     }
 
     /** Show the in-app sheet preview (same data/spec as the PDF). */
@@ -432,6 +649,7 @@ public final class ReportCardView extends ScrollView {
 
     /** Show preview/open/share/print/save once a PDF has been generated. */
     public void setReportReady(boolean ready) {
+        reportReady = ready;
         actionsColumn.setVisibility(ready ? View.VISIBLE : View.GONE);
     }
 

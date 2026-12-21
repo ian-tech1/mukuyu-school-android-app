@@ -15,6 +15,8 @@ import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 
 public class PdfViewerActivity extends Activity {
     private static final long MAX_PAGE_BITMAP_PIXELS = 6_000_000L;
@@ -30,8 +32,8 @@ public class PdfViewerActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(getResources().getColor(R.color.school_navy));
-        getWindow().setNavigationBarColor(getResources().getColor(R.color.school_navy));
+        getWindow().setStatusBarColor(BrandTokens.NAVY);
+        getWindow().setNavigationBarColor(BrandTokens.NAVY);
         setContentView(R.layout.activity_pdf_viewer);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().setDecorFitsSystemWindows(false);
@@ -46,10 +48,18 @@ public class PdfViewerActivity extends Activity {
             });
             root.requestApplyInsets();
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            PortalUi.applySystemBarInsets(findViewById(R.id.pdf_root));
+        }
         pageImage = findViewById(R.id.pdf_page_image);
         pageLabel = findViewById(R.id.pdf_page_label);
         previousButton = findViewById(R.id.pdf_previous);
         nextButton = findViewById(R.id.pdf_next);
+        PortalUi.restyleText(pageLabel, 14, 600, BrandTokens.NAVY, false);
+        PortalUi.restyleButton(previousButton, false);
+        PortalUi.restyleButton(nextButton, false);
+        previousButton.setTextSize(12);
+        nextButton.setTextSize(12);
         previousButton.setOnClickListener(v -> showPage(pageIndex - 1));
         nextButton.setOnClickListener(v -> showPage(pageIndex + 1));
         Uri uri = getIntent().getData();

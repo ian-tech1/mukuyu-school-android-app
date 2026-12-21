@@ -12,6 +12,8 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import java.text.DateFormat;
 import java.util.Date;
 
@@ -20,16 +22,32 @@ public class UpdatesActivity extends Activity {
     private UpdateManager manager;
     private TextView status, installed, latest, releaseDate, notes, lastCheck;
     private ProgressBar progress;
-    private Button check, updateNow;
+    private Button check, updateNow, notesToggle;
+    private String fullNotes = "";
+    private boolean notesExpanded;
     private UpdateManager.Metadata metadata;
     private ConnectivityManager.NetworkCallback networkCallback;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state); setContentView(R.layout.activity_updates);
+        // Edge-to-edge (targetSdk 35): keep the title below the clock.
+        PortalUi.applySystemBarInsets(findViewById(R.id.updates_root));
+        PortalUi.restyleText((TextView) findViewById(R.id.updates_eyebrow), 12, 700, BrandTokens.BRASS, false);
+        PortalUi.restyleText((TextView) findViewById(R.id.updates_title), 30, 600, BrandTokens.NAVY_HEADING, true);
+        PortalUi.restyleText((TextView) findViewById(R.id.release_notes_title), 20, 600, BrandTokens.NAVY_HEADING, true);
         manager = new UpdateManager(this);
         status = findViewById(R.id.update_status); installed = findViewById(R.id.installed_version); latest = findViewById(R.id.latest_version);
         releaseDate = findViewById(R.id.release_date); notes = findViewById(R.id.release_notes); lastCheck = findViewById(R.id.last_check); progress = findViewById(R.id.update_progress);
         check = findViewById(R.id.check_updates); updateNow = findViewById(R.id.update_now);
+        notesToggle = findViewById(R.id.release_notes_toggle);
+        notesToggle.setOnClickListener(v -> { notesExpanded = !notesExpanded; renderNotes(); });
+        for (TextView view : new TextView[]{status, installed, latest, releaseDate, notes}) PortalUi.restyleText(view, 14, 400, BrandTokens.MUTED_IN_CARD, false);
+        PortalUi.restyleText(status, 14, 600, BrandTokens.INK, false);
+        PortalUi.restyleText(lastCheck, 12, 400, BrandTokens.MUTED_IN_CARD, false);
+        PortalUi.restyleButton(updateNow, true);
+        PortalUi.restyleButton(check, false);
+        PortalUi.restyleButton((Button) findViewById(R.id.update_later), false);
+        PortalUi.restyleButton(notesToggle, false);
         findViewById(R.id.update_later).setOnClickListener(v -> finish());
         check.setOnClickListener(v -> checkForUpdates(true)); updateNow.setOnClickListener(v -> download());
         showCached(); checkForUpdates(false);
@@ -62,9 +80,39 @@ public class UpdatesActivity extends Activity {
     private String compareStatus() { return updateAvailable() ? "A newer release is available." : "This app is up to date."; }
     private void render(UpdateManager.Metadata value, String message) {
         installed.setText("Installed version: " + manager.getInstalledVersionName() + " (code " + manager.getInstalledVersionCode() + ")");
-        if (value == null) { latest.setText("Latest version: Unknown"); releaseDate.setText("Release date: Unknown"); notes.setText(""); updateNow.setEnabled(false); }
-        else { latest.setText("Latest version: " + value.tag); releaseDate.setText("Release date: " + (TextUtils.isEmpty(value.publishedAt) ? "Unknown" : value.publishedAt)); notes.setText(TextUtils.isEmpty(value.notes) ? "No release notes provided." : "Release notes:\n" + value.notes); updateNow.setEnabled(UpdaterUtils.isUpdateAvailable(value.tag, manager.getInstalledVersionName(), manager.getInstalledVersionCode())); }
+        if (value == null) { latest.setText("Latest version: Unknown"); releaseDate.setText("Release date: Unknown"); fullNotes = ""; notesExpanded = false; renderNotes(); updateNow.setEnabled(false); }
+        else { latest.setText("Latest version: " + value.tag); releaseDate.setText("Release date: " + friendlyDate(value.publishedAt)); fullNotes = TextUtils.isEmpty(value.notes) ? "" : value.notes.trim(); notesExpanded = false; renderNotes(); updateNow.setEnabled(UpdaterUtils.isUpdateAvailable(value.tag, manager.getInstalledVersionName(), manager.getInstalledVersionCode())); }
         status.setText(message); long checked = manager.getLastCheck(); lastCheck.setText(checked == 0 ? "Last check: Never" : "Last check: " + DateFormat.getDateTimeInstance().format(new Date(checked)));
+    }
+    /** Short summary first; the full notes wall is behind the toggle. */
+    private void renderNotes() {
+        if (fullNotes.isEmpty()) { notes.setText("No release notes provided."); notesToggle.setVisibility(View.GONE); return; }
+        String summary = summarise(fullNotes);
+        boolean truncated = summary.length() < fullNotes.length();
+        notes.setText(notesExpanded ? fullNotes : summary);
+        notesToggle.setVisibility(truncated ? View.VISIBLE : View.GONE);
+        notesToggle.setText(notesExpanded ? "Show less" : "Show full release notes");
+    }
+    static String summarise(String text) {
+        StringBuilder out = new StringBuilder();
+        int lines = 0;
+        for (String raw : text.split("\\n")) {
+            String line = raw.trim().replaceFirst("^#+\\s*", "").replaceFirst("^[-*]\\s*", "");
+            if (line.isEmpty()) continue;
+            if (lines > 0) out.append("\n");
+            out.append("• ").append(line);
+            if (++lines >= 4 || out.length() > 320) break;
+        }
+        String summary = out.toString();
+        return summary.length() > 360 ? summary.substring(0, 357).trim() + "…" : summary;
+    }
+    private static String friendlyDate(String iso) {
+        if (TextUtils.isEmpty(iso)) return "Unknown";
+        try {
+            java.text.SimpleDateFormat in = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US);
+            in.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            return DateFormat.getDateInstance(DateFormat.MEDIUM).format(in.parse(iso.trim()));
+        } catch (Exception ignored) { return iso; }
     }
     private void download() {
         if (metadata == null) return; updateNow.setEnabled(false); check.setEnabled(false); progress.setVisibility(View.VISIBLE); progress.setProgress(0); status.setText("Downloading and verifying update…");

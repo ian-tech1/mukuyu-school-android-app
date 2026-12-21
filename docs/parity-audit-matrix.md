@@ -320,3 +320,44 @@ bar font, drawer bar slot, PortalUi button/chip/spinner clipping,
 DenseTable shared column widths, picker orders, homework/textbooks/
 meetings on-screen pickers (were dead ends), documents search,
 scrollable dialogs, attendance status width.
+
+## Measured visual parity tranche (2026-12-21, after Ian rejected 2.0.220.1)
+
+Method change: Robolectric native-graphics screenshots at
+360/390/412dp (login/first-sync/sync centre rendered and
+inspected; bundled fonts/logo stubbed in harness, so layout/
+spacing/colours/radii/text sizes are real, font rendering is
+not) plus measured portal-vs-native audit tables per screen
+group against portal-spec.md and web source. Device
+screenshots remain final proof; exact parity NOT claimed.
+
+Biggest measured misses fixed: drawer rows h56/text20 ->
+h46/text16 on phone (portal mobile), header px8->px16 with
+drawn Lucide-style icons replacing emoji, network pill label
+always, badges always shown incl. 0, body line-height
+1.25->1.43, DenseTable row heights 48->37/33 with dividers,
+card margin 12->16, small buttons min-h44->36.
+Plain legacy screens restyled portal (Ian's Updates
+screenshot: title under status-bar clock, raw release-notes
+wall, grey buttons): Updates/Downloads/Help/PDF/Splash/
+NativePortal/OfflineData + login/first-sync/setup/PIN/sync;
+status-bar insets fixed everywhere; release notes summarised
+with Show full toggle. Online double header removed.
+Overview/Analysis: exact titles/order incl. Interventions 21
++ advanced 10, Data quality 22 tiles + 19 cards, All
+grades/All streams working, portal mean semantics.
+Learners bulk move/archive + archived restore; marks out-of
+card + missing-marks card; report attendance/conduct editor,
+roll order; Mark lists = portal compact download form (PDF +
+real XLSX, no preview); Students progress downloads
+implemented; family report preview/PDF.
+Timetable weekly grid days x bell periods; Textbooks KPIs/
+assign/CSV/All-Shared-Individual; Services 01-10 exact
+kickers/role gating; Feedback reply/mark-read outbox;
+Notifications/Newsletters compose + mark-read; Staff forms
+honest online-only (credentials); Mail log honest online-only
+card wired; Settings portal section order.
+Still honest online-only: report code/logins/reset/approve,
+mail, fees (does not exist online), QR, timetable editing,
+staff credentials, palette theming. Website errors unchanged,
+need Ian approval (mukuyujs merge deploys production).

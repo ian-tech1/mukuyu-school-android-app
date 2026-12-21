@@ -16,6 +16,7 @@ import java.util.Locale;
  */
 public enum ReportOrder {
     BEST_TO_LOWEST("Best to lowest"),
+    ROLL_NUMBER("Roll number"),
     ADMISSION_NUMBER("Admission number"),
     NAME("Name A-Z");
 
@@ -47,6 +48,10 @@ public enum ReportOrder {
                     ReportCalculator.LearnerReport b) {
                 int result;
                 switch (ReportOrder.this) {
+                    case ROLL_NUMBER:
+                        result = compareRoll(a, b);
+                        if (result != 0) return result;
+                        return compareName(a, b);
                     case ADMISSION_NUMBER:
                         result = compareAdmission(a, b);
                         if (result != 0) return result;
@@ -97,6 +102,30 @@ public enum ReportOrder {
         if (left.isEmpty()) return 1;
         if (right.isEmpty()) return -1;
         return compareNatural(left, right);
+    }
+
+    /** Portal roll order; unknown roll sorts after numbered learners. */
+    private static int compareRoll(ReportCalculator.LearnerReport a,
+                                   ReportCalculator.LearnerReport b) {
+        Integer left = roll(a);
+        Integer right = roll(b);
+        if (left == null && right == null) return 0;
+        if (left == null) return 1;
+        if (right == null) return -1;
+        return left.compareTo(right);
+    }
+
+    private static Integer roll(ReportCalculator.LearnerReport report) {
+        if (report.learner == null || report.learner.roll == null) {
+            return null;
+        }
+        try {
+            double value = Double.parseDouble(report.learner.roll.trim());
+            return value == Math.floor(value) && value >= 1
+                    ? Integer.valueOf((int) value) : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static String admission(ReportCalculator.LearnerReport report) {

@@ -16,6 +16,9 @@ import com.mukuyujuniorschool.portal.structured.MarkEntity;
 import com.mukuyujuniorschool.portal.structured.AssignmentEntity;
 import com.mukuyujuniorschool.portal.structured.StaffDirectoryEntity;
 import com.mukuyujuniorschool.portal.structured.TermEntity;
+import com.mukuyujuniorschool.portal.structured.LearnerTermNoteEntity;
+import com.mukuyujuniorschool.portal.sync.OutboxWriter;
+import com.mukuyujuniorschool.portal.sync.SyncEntityRegistry;
 import com.mukuyujuniorschool.portal.sync.SyncTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -293,7 +296,7 @@ public final class ReportRepository {
         List<ReportCalculator.Learner> cohort = new ArrayList<ReportCalculator.Learner>();
         int streamRoster = 0;
         Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
-                "SELECT id, full_name, admission_number, gender, grade_id, stream_id, status"
+                "SELECT id, full_name, admission_number, gender, grade_id, stream_id, status, roll"
                         + " FROM learners WHERE account_id = ? AND is_tombstone = 0"
                         + " AND grade_id = ? ORDER BY full_name",
                 new Object[]{accountId, gradeId});
@@ -309,6 +312,7 @@ public final class ReportRepository {
                 learner.gradeId = cursor.getString(4);
                 learner.gradeName = gradeNames.get(learner.gradeId);
                 learner.streamId = cursor.getString(5);
+                learner.roll = cursor.getString(7);
                 learner.streamName = streamNames.get(learner.streamId);
                 if (learner.streamName == null) {
                     // Learner in another stream of the grade whose stream
@@ -603,6 +607,109 @@ public final class ReportRepository {
                             + "Sign in and sync first.");
         }
         return profile;
+    }
+
+    /**
+     * Portal "Attendance and conduct" editor, offline: days
+     * present/expected, conduct and class-teacher comment for one
+     * learner/year/term, saved to Room and queued as a term_notes
+     * upsert in the same transaction. Blank values clear the field
+     * (portal: leave blank and save to remove). Staff only; the
+     * server re-checks on sync. Head-teacher note is preserved.
+     */
+    public void saveAttendance(final String learnerId, final String yearId,
+                               final String termId, final Integer daysPresent,
+                               final Integer daysExpected, final String conduct,
+                               final String comment)
+            throws ReportUnavailableException {
+        requireEnabled();
+        requireStaff("Attendance and conduct are for staff accounts.");
+        if (learnerId == null || learnerId.trim().isEmpty()
+                || yearId == null || yearId.trim().isEmpty()
+                || termId == null || termId.trim().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Choose a learner, academic year and term first.");
+        }
+        if (daysPresent != null && daysPresent.intValue() < 0
+                || daysExpected != null && daysExpected.intValue() < 0) {
+            throw new IllegalArgumentException(
+                    "Days present and days expected cannot be negative.");
+        }
+        if (daysPresent != null && daysExpected != null
+                && daysPresent.intValue() > daysExpected.intValue()) {
+            throw new IllegalArgumentException(
+                    "Days present cannot be more than days expected.");
+        }
+        final String cleanConduct = conduct == null
+                || conduct.trim().isEmpty() ? null : conduct.trim();
+        final String cleanComment = comment == null
+                || comment.trim().isEmpty() ? null : comment.trim();
+        if (cleanComment != null && cleanComment.length() > 180) {
+            throw new IllegalArgumentException(
+                    "Class teacher comment must be 180 characters or fewer.");
+        }
+        final AccountProfileEntity profile = profile();
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                LearnerEntity learner = db.learnerDao().learner(
+                        accountId, learnerId.trim());
+                if (learner == null || !isActive(learner)) {
+                    throw new IllegalArgumentException(
+                            "That learner is not saved on this device.");
+                }
+                LearnerTermNoteEntity existing = db.marksDao().note(
+                        accountId, learnerId.trim(), yearId.trim(),
+                        termId.trim());
+                final LearnerTermNoteEntity row = existing == null
+                        ? new LearnerTermNoteEntity() : existing;
+                row.learnerId = learnerId.trim();
+                row.yearId = yearId.trim();
+                row.termId = termId.trim();
+                row.daysPresent = daysPresent;
+                row.daysExpected = daysExpected;
+                row.conduct = cleanConduct;
+                row.classTeacherNote = cleanComment;
+                row.accountId = accountId;
+                row.schoolId = profile.schoolId == null
+                        ? "" : profile.schoolId;
+                row.isTombstone = false;
+                row.syncState = "pending";
+                row.localUpdatedAt = SyncTime.nowIso();
+                Long baseVersion = row.serverVersion == 0
+                        ? null : Long.valueOf(row.serverVersion);
+                org.json.JSONObject data = new org.json.JSONObject();
+                try {
+                    data.put("learnerId", row.learnerId);
+                    data.put("yearId", row.yearId);
+                    data.put("termId", row.termId);
+                    data.put("daysPresent", daysPresent == null
+                            ? org.json.JSONObject.NULL : daysPresent);
+                    data.put("daysExpected", daysExpected == null
+                            ? org.json.JSONObject.NULL : daysExpected);
+                    data.put("conduct", cleanConduct == null
+                            ? org.json.JSONObject.NULL : cleanConduct);
+                    data.put("comment", cleanComment == null
+                            ? org.json.JSONObject.NULL : cleanComment);
+                } catch (Exception e) {
+                    throw new IllegalStateException(
+                            "Could not queue attendance and conduct.", e);
+                }
+                OutboxWriter writer = new OutboxWriter(db, accountId,
+                        row.schoolId);
+                writer.enqueue("term_notes", OutboxWriter.KIND_UPSERT,
+                        SyncEntityRegistry.entityKey(new String[]{
+                                row.learnerId, row.yearId, row.termId}),
+                        data, baseVersion, row.baseHash, null,
+                        new Runnable() {
+                            @Override public void run() {
+                                java.util.List<LearnerTermNoteEntity> rows =
+                                        new ArrayList<LearnerTermNoteEntity>();
+                                rows.add(row);
+                                db.marksDao().upsertNotes(rows);
+                            }
+                        });
+            }
+        });
     }
 
     private void requireStaff(String message) throws ReportUnavailableException {

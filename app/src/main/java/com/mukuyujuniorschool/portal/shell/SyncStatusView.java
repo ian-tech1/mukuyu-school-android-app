@@ -28,16 +28,16 @@ public final class SyncStatusView extends LinearLayout {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
-        params.setMargins(dp(16), dp(12), dp(16), 0);
+        params.setMargins(dp(16), dp(16), dp(16), 0);
         setLayoutParams(params);
-        setMinimumHeight(dp(40));
+        setMinimumHeight(dp(44));
         setFocusable(true);
         headline = new TextView(context);
-        headline.setTextSize(13);
+        headline.setTextSize(14);
         headline.setTypeface(PortalUi.sans(context, 600));
-        headline.setTextColor(BrandTokens.INK);
+        headline.setTextColor(BrandTokens.AMBER_TEXT);
         detail = new TextView(context);
-        detail.setTextSize(12);
+        detail.setTextSize(14);
         detail.setTypeface(PortalUi.sans(context, 400));
         detail.setTextColor(0xFF451A03);
         addView(headline);
@@ -50,7 +50,7 @@ public final class SyncStatusView extends LinearLayout {
         String head = SyncStatusFormatter.headline(state, pending, conflicts, blocked);
         String line = SyncStatusFormatter.lastSyncLine(lastSyncEpochMs);
         headline.setText(head);
-        headline.setTextColor(SyncStatusFormatter.statusColor(state));
+        headline.setTextColor(BrandTokens.AMBER_TEXT);
         detail.setText(line + " · Tap for sync and conflicts");
         setContentDescription("Sync status. " + head + ". " + line
                 + ". Tap to open sync and conflicts.");

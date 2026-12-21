@@ -3,18 +3,20 @@
     android:id="@+id/native_portal_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/surface_light"
+    android:background="@color/brand_paper"
     android:orientation="vertical">
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="64dp"
-        android:background="@color/school_navy"
+        android:layout_height="wrap_content"
+        android:background="@color/brand_card"
         android:gravity="center_vertical"
-        android:paddingStart="14dp"
-        android:paddingEnd="14dp">
+        android:paddingStart="16dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="12dp">
         <ImageView
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:contentDescription="Mukuyu Junior School logo"
             android:src="@drawable/mukuyu_school_brand" />
         <LinearLayout
@@ -27,14 +29,14 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/school_name"
-                android:textColor="@color/school_white"
-                android:textSize="14sp"
+                android:textColor="@color/brand_navy"
+                android:textSize="20sp"
                 android:textStyle="bold" />
             <TextView
                 android:id="@+id/native_actor_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:textColor="#D7E7F5"
+                android:textColor="@color/brand_muted"
                 android:textSize="11sp" />
         </LinearLayout>
         <TextView
@@ -43,14 +45,14 @@
             android:layout_height="wrap_content"
             android:contentDescription="Portal readiness status"
             android:text="● Ready"
-            android:textColor="@color/connection_online"
+            android:textColor="@color/brand_good"
             android:textSize="11sp"
             android:textStyle="bold" />
     </LinearLayout>
     <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/school_navy_light"
+        android:background="@color/brand_paper"
         android:fillViewport="true"
         android:scrollbars="none">
         <LinearLayout
@@ -58,7 +60,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:padding="6dp" />
+            android:padding="8dp" />
     </HorizontalScrollView>
     <ScrollView
         android:id="@+id/native_content"
@@ -71,28 +73,31 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:padding="16dp">
+            android:paddingStart="16dp"
+            android:paddingTop="24dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="24dp">
             <ProgressBar
                 android:id="@+id/native_loading"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:layout_gravity="center_horizontal"
-                android:indeterminateTint="@color/school_cyan" />
+                android:indeterminateTint="@color/brand_info" />
             <TextView
                 android:id="@+id/native_content_title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:textColor="@color/school_navy"
-                android:textSize="22sp"
+                android:textColor="@color/brand_navy"
+                android:textSize="30sp"
                 android:textStyle="bold" />
             <TextView
                 android:id="@+id/native_content_message"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:textColor="@color/text_dark"
-                android:textSize="15sp" />
+                android:textColor="#625B53"
+                android:textSize="14sp" />
             <LinearLayout
                 android:id="@+id/native_content_rows"
                 android:layout_width="match_parent"
@@ -105,8 +110,11 @@
         android:id="@+id/native_sync_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@color/school_navy"
-        android:padding="10dp"
-        android:textColor="@color/school_white"
-        android:textSize="11sp" />
+        android:background="#FFFBEB"
+        android:paddingStart="16dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="12dp"
+        android:textColor="#451A03"
+        android:textSize="14sp" />
 </LinearLayout>

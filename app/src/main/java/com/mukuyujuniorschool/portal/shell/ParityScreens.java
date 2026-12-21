@@ -3,18 +3,27 @@ package com.mukuyujuniorschool.portal.shell;
 import android.graphics.Typeface;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.AdapterView;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.Spinner;
 import android.widget.TextView;
 import com.mukuyujuniorschool.portal.marks.MarksCalculator;
+import com.mukuyujuniorschool.portal.overview.AnalysisAnalytics;
+import com.mukuyujuniorschool.portal.overview.OverviewAnalytics;
+import com.mukuyujuniorschool.portal.overview.OverviewRepository;
 import com.mukuyujuniorschool.portal.parity.ParityAnalytics;
 import com.mukuyujuniorschool.portal.parity.ParityRepository;
 import com.mukuyujuniorschool.portal.parity.V2Repository;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.NotificationEntity;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -105,61 +114,379 @@ final class ParityScreens {
     }
 
     // ------------------------------------------------------------------
-    // Timetable
+    // Timetable (timetable-view.tsx + timetable-sheet.tsx)
     // ------------------------------------------------------------------
+
+    /** Synced timetable snapshot for the weekly grid. */
+    private static final class TimetableData {
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TimetablePeriodEntity> periods =
+                new ArrayList<com.mukuyujuniorschool.portal.structured
+                        .TimetablePeriodEntity>();
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity> entries =
+                new ArrayList<com.mukuyujuniorschool.portal.structured
+                        .TimetableEntryEntity>();
+        final java.util.Map<String, String> subjects =
+                new java.util.LinkedHashMap<String, String>();
+        final java.util.Map<String, String> classes =
+                new java.util.LinkedHashMap<String, String>();
+        final java.util.Map<String, String> teachers =
+                new java.util.LinkedHashMap<String, String>();
+    }
 
     View timetable() {
         LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("TIMETABLE"));
+        // Portal eyebrow is brass, sentence case in source, rendered
+        // uppercase by tracking/uppercase class.
+        column.addView(host.eyebrow("ACADEMIC OPERATIONS"));
         column.addView(host.heading("Timetable"));
-        column.addView(host.bodyText("Lessons for your classes, from records "
-                + "on this device."));
+        column.addView(host.bodyText("teacher".equals(host.role)
+                ? "Your published personal timetable opens first. Switch "
+                        + "to Class timetable to view the full published "
+                        + "schedules for classes assigned to you, then "
+                        + "download either view."
+                : "Build a clean weekly master timetable by year, term, "
+                        + "class, subject, teacher, room, and period. "
+                        + "Conflicts are stopped before they are saved."));
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         column.addView(body);
         final TextView status = host.bodyText("");
         column.addView(status);
-        loadV2(status, repository -> repository.timetable(), rows -> {
-            LinearLayout card = sectionCard("LESSON TIMES",
-                    rows.isEmpty() ? "No timetable on this device yet"
-                            : rows.size() + " lessons",
-                    "Published lesson days, periods, rooms and teachers "
-                            + "from records on this device. Timetable "
-                            + "editing stays in the school portal.");
-            if (rows.isEmpty()) {
-                card.addView(host.bodyText("No published timetable has "
-                        + "synced to this device yet. Sync online, then "
-                        + "it is available without internet."));
-            }
-            body.addView(card);
-            // Portal timetable is a grid: one table per day,
-            // Period | Time | Subject | Class | Teacher | Room.
-            String currentDay = null;
-            List<String[]> dayRows = new ArrayList<String[]>();
-            for (int i = 0; i <= rows.size(); i++) {
-                String day = i < rows.size() ? rows.get(i).day : null;
-                if (currentDay != null && !currentDay.equals(day)) {
-                    LinearLayout dayCard = sectionCard("TIMETABLE",
-                            currentDay, dayRows.size() + " lessons");
-                    dayCard.addView(table(new String[]{"Period", "Time",
-                            "Subject", "Class", "Teacher", "Room"}, dayRows),
-                            new LinearLayout.LayoutParams(
-                                    LinearLayout.LayoutParams.MATCH_PARENT,
-                                    host.dp(Math.min(420,
-                                            72 + dayRows.size() * 48))));
-                    body.addView(dayCard);
-                    dayRows = new ArrayList<String[]>();
+        loadDb(status, database -> {
+            TimetableData data = new TimetableData();
+            data.periods = database.v2Dao().timetablePeriods(
+                    host.accountId, 500);
+            java.util.Collections.sort(data.periods,
+                    new java.util.Comparator<com.mukuyujuniorschool.portal
+                            .structured.TimetablePeriodEntity>() {
+                        @Override public int compare(
+                                com.mukuyujuniorschool.portal.structured
+                                        .TimetablePeriodEntity a,
+                                com.mukuyujuniorschool.portal.structured
+                                        .TimetablePeriodEntity b) {
+                            return a.sortOrder - b.sortOrder;
+                        }
+                    });
+            data.entries = database.v2Dao().timetableEntries(
+                    host.accountId, 2000);
+            // Portal scopes the grid to a year/term; use the shell
+            // selection when it matches synced rows, else show all.
+            if (host.selection.yearId != null
+                    && host.selection.termId != null) {
+                java.util.List<com.mukuyujuniorschool.portal.structured
+                        .TimetableEntryEntity> scoped =
+                        new ArrayList<com.mukuyujuniorschool.portal
+                                .structured.TimetableEntryEntity>();
+                for (com.mukuyujuniorschool.portal.structured
+                        .TimetableEntryEntity e : data.entries) {
+                    if (host.selection.yearId.equals(e.yearId)
+                            && host.selection.termId.equals(e.termId)) {
+                        scoped.add(e);
+                    }
                 }
-                if (i < rows.size()) {
-                    V2Repository.Row row = rows.get(i);
-                    currentDay = row.day;
-                    dayRows.add(new String[]{row.period, row.time,
-                            row.subject, row.classLabel, row.teacher,
-                            row.room});
+                if (!scoped.isEmpty()) {
+                    data.entries = scoped;
+                    java.util.List<com.mukuyujuniorschool.portal
+                            .structured.TimetablePeriodEntity> periods =
+                            new ArrayList<com.mukuyujuniorschool.portal
+                                    .structured
+                                    .TimetablePeriodEntity>();
+                    for (com.mukuyujuniorschool.portal.structured
+                            .TimetablePeriodEntity period : data.periods) {
+                        if (host.selection.yearId.equals(period.yearId)
+                                && host.selection.termId.equals(
+                                        period.termId)) {
+                            periods.add(period);
+                        }
+                    }
+                    if (!periods.isEmpty()) data.periods = periods;
                 }
             }
-        });
+            for (com.mukuyujuniorschool.portal.structured.SubjectEntity s
+                    : database.structureDao().subjects(host.accountId)) {
+                data.subjects.put(s.id, s.name);
+            }
+            java.util.Map<String, String> grades =
+                    new java.util.LinkedHashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.GradeEntity g
+                    : database.structureDao().grades(host.accountId)) {
+                grades.put(g.id, g.name);
+            }
+            java.util.Map<String, String> streams =
+                    new java.util.LinkedHashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.StreamEntity s
+                    : database.structureDao().streams(host.accountId)) {
+                streams.put(s.id, s.name);
+            }
+            for (com.mukuyujuniorschool.portal.structured
+                    .TimetableEntryEntity e : data.entries) {
+                data.classes.put(e.id, joinMeta(grades.get(e.gradeId),
+                        e.streamId == null ? null : streams.get(e.streamId)));
+            }
+            for (com.mukuyujuniorschool.portal.structured
+                    .StaffDirectoryEntity s
+                    : database.accountDao().staffDirectory(host.accountId)) {
+                data.teachers.put(s.id, s.fullName);
+            }
+            return data;
+        }, data -> renderTimetable(body, status, data));
         return host.scroll(column);
+    }
+
+    private void renderTimetable(final LinearLayout body,
+                                 final TextView status,
+                                 final TimetableData data) {
+        body.removeAllViews();
+        final String[] query = new String[]{""};
+        final int[] dayFilter = new int[]{0};
+        final LinearLayout dynamic = new LinearLayout(host);
+        dynamic.setOrientation(LinearLayout.VERTICAL);
+
+        // Timetable command strip (portal card, rounded-2xl p-16).
+        LinearLayout strip = PortalUi.shadowCard(host);
+        strip.addView(PortalUi.eyebrow(host, "TIMETABLE COMMAND STRIP"));
+        TextView stripTitle = PortalUi.serifHeading(host,
+                "See the week at a glance", 24);
+        PortalUi.topMargin(stripTitle, 6);
+        strip.addView(stripTitle);
+        TextView stripSub = PortalUi.muted(host,
+                "Use quick filters and device-saved views without "
+                        + "changing the official schedule.");
+        PortalUi.topMargin(stripSub, 6);
+        strip.addView(stripSub);
+        final EditText search = new EditText(host);
+        search.setHint("Search lesson, teacher, room\u2026");
+        search.setContentDescription("Search timetable");
+        search.setSingleLine(true);
+        PortalUi.styleInput(search);
+        strip.addView(search);
+        LinearLayout quick = PortalUi.row(host);
+        PortalUi.topMargin(quick, 10);
+        quick.addView(smallGhost("Show today", () -> {
+            dayFilter[0] = todayTimetableDay();
+            renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
+        }), PortalUi.weighted());
+        Button fullWeek = smallGhost("Show full week", () -> {
+            dayFilter[0] = 0;
+            renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
+        });
+        LinearLayout.LayoutParams fullParams = PortalUi.weighted();
+        fullParams.leftMargin = host.dp(8);
+        quick.addView(fullWeek, fullParams);
+        strip.addView(quick);
+        strip.addView(host.actionButton("Clear filters", () -> {
+            query[0] = "";
+            dayFilter[0] = 0;
+            search.setText("");
+            renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
+        }));
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,
+                    int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s,
+                    int start, int before, int count) {
+                query[0] = s == null ? "" : s.toString();
+                renderTimetableGrid(dynamic, data, query[0],
+                        dayFilter[0]);
+            }
+            @Override public void afterTextChanged(
+                    android.text.Editable s) { }
+        });
+        body.addView(strip);
+        body.addView(dynamic);
+        renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
+
+        // Editing is manager work in the portal and is never queued
+        // offline: exact Step headings, honest online-only labels.
+        if ("super_admin".equals(host.role) || "admin".equals(host.role)) {
+            body.addView(onlineOnlyCard("STEP 1", "Bell periods",
+                    "Breaks are their own columns, not lessons. Tick the "
+                            + "box for first break, second break, or lunch.",
+                    "timetable"));
+            body.addView(onlineOnlyCard("STEP 2", "Lessons",
+                    "A teacher, class, or room cannot be double-booked. "
+                            + "Linked blocks cannot cross breaks.",
+                    "timetable"));
+            body.addView(onlineOnlyCard("STEP 3", "Email timetable PDFs",
+                    "The attachment uses the same landscape timetable "
+                            + "grid as the website view: periods across, "
+                            + "weekdays down, breaks highlighted, rooms "
+                            + "and class details included.",
+                    "timetable"));
+        } else {
+            TextView note = PortalUi.muted(host,
+                    "Timetable editing stays in the school portal.");
+            PortalUi.topMargin(note, 12);
+            body.addView(note);
+        }
+    }
+
+    private void renderTimetableGrid(LinearLayout dynamic,
+                                     TimetableData data, String query,
+                                     int dayFilter) {
+        dynamic.removeAllViews();
+        String needle = query == null ? ""
+                : query.trim().toLowerCase(java.util.Locale.UK);
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity> visible =
+                new ArrayList<com.mukuyujuniorschool.portal.structured
+                        .TimetableEntryEntity>();
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity e : data.entries) {
+            if (dayFilter != 0 && e.dayOfWeek != dayFilter) continue;
+            if (!needle.isEmpty()) {
+                String haystack = (joinMeta(data.subjects.get(e.subjectId),
+                        data.classes.get(e.id),
+                        data.teachers.get(e.teacherUserId), e.room)
+                        ).toLowerCase(java.util.Locale.UK);
+                if (!haystack.contains(needle)) continue;
+            }
+            visible.add(e);
+        }
+        int covered = 0;
+        int[] perDay = new int[6];
+        java.util.Set<String> rooms = new java.util.HashSet<String>();
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity e : visible) {
+            int block = Math.max(1, e.blockLength);
+            covered += block;
+            if (e.dayOfWeek >= 1 && e.dayOfWeek <= 5) {
+                perDay[e.dayOfWeek] += block;
+            }
+            if (e.room != null && !e.room.trim().isEmpty()) {
+                rooms.add(e.room.trim());
+            }
+        }
+        String[] dayNames = {"", "Monday", "Tuesday", "Wednesday",
+                "Thursday", "Friday"};
+        int busiest = 0;
+        for (int d = 1; d <= 5; d++) {
+            if (perDay[d] > perDay[busiest]) busiest = d;
+        }
+        int today = todayTimetableDay();
+        int todayCovered = 0;
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity e : data.entries) {
+            if (e.dayOfWeek == today) {
+                todayCovered += Math.max(1, e.blockLength);
+            }
+        }
+        LinearLayout kpiRow1 = PortalUi.row(host);
+        PortalUi.topMargin(kpiRow1, 12);
+        kpiTile(kpiRow1, "Filtered periods covered",
+                Integer.toString(covered),
+                "in " + visible.size() + " block(s), across "
+                        + data.entries.size() + " total");
+        kpiTile(kpiRow1, "Busiest day",
+                busiest == 0 ? "\u2014" : dayNames[busiest],
+                perDay[busiest] + " covered periods");
+        dynamic.addView(kpiRow1);
+        LinearLayout kpiRow2 = PortalUi.row(host);
+        PortalUi.topMargin(kpiRow2, 8);
+        kpiTile(kpiRow2, "Rooms in use", Integer.toString(rooms.size()),
+                "unique rooms in view");
+        kpiTile(kpiRow2, "Today", dayNames[today],
+                todayCovered + " covered periods");
+        dynamic.addView(kpiRow2);
+
+        LinearLayout card = PortalUi.shadowCard(host);
+        TextView title = PortalUi.cardTitle(host, "Weekly master timetable");
+        card.addView(title);
+        String periodLabel = joinMeta(host.selection.termLabel,
+                host.selection.yearLabel);
+        TextView sub = PortalUi.muted(host, visible.size()
+                + " scheduled block(s) covering " + covered + " period(s)"
+                + (periodLabel.isEmpty() ? "" : " \u00b7 " + periodLabel));
+        PortalUi.topMargin(sub, 6);
+        card.addView(sub);
+        if (data.periods.isEmpty()) {
+            TextView empty = PortalUi.muted(host,
+                    "Nothing is scheduled for this filter yet. No bell "
+                            + "periods have synced to this device yet; "
+                            + "sync online, then the timetable is "
+                            + "available without internet.");
+            PortalUi.topMargin(empty, 12);
+            card.addView(empty);
+        } else if (visible.isEmpty()) {
+            TextView empty = PortalUi.muted(host,
+                    "Nothing is scheduled for this filter yet.");
+            PortalUi.topMargin(empty, 12);
+            card.addView(empty);
+        } else {
+            // Weekly grid: days down, bell periods across (portal
+            // sheet). Breaks are their own labelled columns.
+            String[] headers = new String[data.periods.size() + 1];
+            headers[0] = "";
+            for (int i = 0; i < data.periods.size(); i++) {
+                com.mukuyujuniorschool.portal.structured
+                        .TimetablePeriodEntity p = data.periods.get(i);
+                headers[i + 1] = p.label + "\n" + p.startTime
+                        + "\u2013" + p.endTime;
+            }
+            String[] shortDays = {"Mo", "Tu", "We", "Th", "Fr"};
+            List<String[]> rows = new ArrayList<String[]>();
+            for (int day = 1; day <= 5; day++) {
+                if (dayFilter != 0 && day != dayFilter) continue;
+                String[] row = new String[headers.length];
+                row[0] = shortDays[day - 1];
+                for (int i = 0; i < data.periods.size(); i++) {
+                    com.mukuyujuniorschool.portal.structured
+                            .TimetablePeriodEntity p = data.periods.get(i);
+                    if (p.isBreak) {
+                        row[i + 1] = p.label;
+                        continue;
+                    }
+                    StringBuilder cell = new StringBuilder();
+                    for (com.mukuyujuniorschool.portal.structured
+                            .TimetableEntryEntity e : visible) {
+                        if (e.dayOfWeek != day
+                                || !p.id.equals(e.periodId)) continue;
+                        if (cell.length() > 0) cell.append("\n\u2014\n");
+                        String subject = data.subjects.get(e.subjectId);
+                        cell.append(subject == null ? "Lesson" : subject);
+                        String who = joinMeta(data.classes.get(e.id),
+                                initials(data.teachers.get(
+                                        e.teacherUserId)),
+                                e.room == null || e.room.trim().isEmpty()
+                                        ? null : e.room.trim());
+                        if (!who.isEmpty()) cell.append("\n").append(who);
+                        if (e.blockLength > 1) {
+                            cell.append("\n").append(e.blockLength == 2
+                                    ? "Double" : "Triple")
+                                    .append(" \u00b7 ")
+                                    .append(e.blockLength)
+                                    .append(" periods");
+                        }
+                        if (e.locked) cell.append("\nPinned");
+                    }
+                    row[i + 1] = cell.toString();
+                }
+                rows.add(row);
+            }
+            card.addView(table(headers, rows),
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            host.dp(Math.min(460,
+                                    96 + rows.size() * 72))));
+            TextView hint = PortalUi.muted(host,
+                    "Scroll sideways for the full week. Breaks are "
+                            + "their own columns, not lessons.");
+            hint.setTextSize(12);
+            PortalUi.topMargin(hint, 8);
+            card.addView(hint);
+        }
+        dynamic.addView(card);
+    }
+
+    private static int todayTimetableDay() {
+        int day = java.util.Calendar.getInstance()
+                .get(java.util.Calendar.DAY_OF_WEEK);
+        // Calendar: Sunday=1 .. Saturday=7; portal DAYS Mon=1..Fri=5,
+        // weekend falls back to Monday like the portal.
+        int portalDay = day - 1;
+        return portalDay >= 1 && portalDay <= 5 ? portalDay : 1;
     }
 
     // ------------------------------------------------------------------
@@ -168,355 +495,2730 @@ final class ParityScreens {
 
     View analysis() {
         LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("ANALYSIS"));
-        column.addView(host.heading("Analysis"));
-        column.addView(host.bodyText("Performance from marks on this "
-                + "device. Missing marks are excluded, never counted "
-                + "as zero."));
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
-        column.addView(picker("analysis", () -> loadAnalysis(status, body),
-                ShellSelectionView.Field.YEAR, ShellSelectionView.Field.TERM,
-                ShellSelectionView.Field.GRADE, ShellSelectionView.Field.EXAM));
         column.addView(status);
         column.addView(body);
-        loadAnalysis(status, body);
+        final AnalysisState state = new AnalysisState(host);
+        loadAnalysis(state, status, body);
         return host.scroll(column);
     }
 
-    private void loadAnalysis(final TextView status, final LinearLayout body) {
-        if (!periodChosen(status)) return;
-        final ShellSelection selection = host.selection.copy();
-        load(status, repository -> repository.analysis(selection.gradeId,
-                        selection.yearId, selection.termId, selection.examId),
-                data -> {
-                    body.removeAllViews();
-                    LinearLayout summary = sectionCard("SCHOOL OVERVIEW",
-                            data.scopeLabel + " \u00b7 " + periodLabel(selection),
-                            data.recordedMarks + " of " + data.expectedMarks
-                                    + " expected scores are in"
-                                    + percentSuffix(data.recordedMarks,
-                                            data.expectedMarks) + ".");
-                    LinearLayout tiles = PortalUi.row(host);
-                    PortalUi.topMargin(tiles, 12);
-                    tile(tiles, "Learners in selected scope",
-                            Integer.toString(data.learnerCount));
-                    tile(tiles, "Mean", ParityAnalytics.formatMean(data.mean));
-                    summary.addView(tiles);
-                    summary.addView(progressBar(data.recordedMarks,
-                            data.expectedMarks));
-                    if (data.recordedMarks == 0) {
-                        summary.addView(host.bodyText("No marks are recorded "
-                                + "for this period on this device yet."));
-                    }
-                    body.addView(summary);
+    /** Analysis screen state (portal analysis-view.tsx useState set). */
+    private static final class AnalysisState {
+        String yearId;
+        String termId;
+        String gradeId;
+        String streamId;
+        /** Null = Average; "__unset__" = first exam default. */
+        String examId = "__unset__";
+        String rankingMode = "marks";
+        boolean viewSaved;
+        String tab = "selections";
+        String search = "";
+        String levelFilter = "all";
+        String rankSort = "performance";
+        boolean showAdmission = true;
+        // Export settings: draft vs applied (portal Selections tab).
+        String draftFormat = "points-pdf";
+        String draftOrientation = "landscape";
+        boolean draftUnmarked = true;
+        boolean draftAnalytics = true;
+        boolean draftLevels = true;
+        boolean draftPoints = true;
+        String format = "points-pdf";
+        String orientation = "landscape";
+        boolean includeUnmarked = true;
+        boolean includeAnalytics = true;
+        boolean includeLevels = true;
+        boolean includePoints = true;
+        boolean exportSaved;
+        boolean binding;
 
-                    LinearLayout subjects = sectionCard("PERFORMANCE",
-                            data.scopeLabel + " subject means",
-                            "Best first; subjects with no marks yet show "
-                                    + "no mean.");
-                    for (ParityAnalytics.GroupMean mean : data.subjectMeans) {
-                        subjects.addView(barRow(mean));
-                    }
-                    body.addView(subjects);
+        AnalysisState(NativeShellActivity host) {
+            yearId = host.selection.yearId;
+            termId = host.selection.termId;
+            android.content.SharedPreferences view = host
+                    .getSharedPreferences("mukuyu.analysis.view.settings",
+                            android.content.Context.MODE_PRIVATE);
+            String mode = view.getString("mode", null);
+            if (mode != null) {
+                examId = "avg".equals(mode) ? null : mode;
+            }
+            if ("points".equals(view.getString("rankingMode", null))) {
+                rankingMode = "points";
+            }
+            android.content.SharedPreferences export = host
+                    .getSharedPreferences("analysis-export-settings",
+                            android.content.Context.MODE_PRIVATE);
+            format = draftFormat = export.getString("format", format);
+            orientation = draftOrientation =
+                    export.getString("orientation", orientation);
+            includeUnmarked = draftUnmarked =
+                    export.getBoolean("includeUnmarked", true);
+            includeAnalytics = draftAnalytics =
+                    export.getBoolean("includeAnalytics", true);
+            includeLevels = draftLevels =
+                    export.getBoolean("includeSubjectLevels", true);
+            includePoints = draftPoints =
+                    export.getBoolean("includeSubjectPoints", true);
+        }
 
-                    LinearLayout grades = sectionCard("DATA QUALITY",
-                            "Grade performance ranking",
-                            "Every grade on this device for this period.");
-                    if (data.gradeMeans.isEmpty()) {
-                        grades.addView(host.bodyText("No grade marks yet."));
-                    }
-                    for (ParityAnalytics.GroupMean mean : data.gradeMeans) {
-                        grades.addView(barRow(mean));
-                    }
-                    body.addView(grades);
+        boolean exportDirty() {
+            return !draftFormat.equals(format)
+                    || !draftOrientation.equals(orientation)
+                    || draftUnmarked != includeUnmarked
+                    || draftAnalytics != includeAnalytics
+                    || draftLevels != includeLevels
+                    || draftPoints != includePoints;
+        }
 
-                    LinearLayout top = sectionCard("PERFORMANCE",
-                            "Top five learners",
-                            "By average over recorded marks in "
-                                    + data.scopeLabel + ".");
-                    if (data.topLearners.isEmpty()) {
-                        top.addView(host.bodyText("No learner has recorded "
-                                + "marks for this period yet."));
-                    }
-                    for (MarksCalculator.LearnerResult result : data.topLearners) {
-                        top.addView(listRow(
-                                result.position + ". " + result.fullName,
-                                result.recordedCount + " subjects recorded",
-                                ParityAnalytics.formatMean(result.average)
-                                        + levelSuffix(result.grade)));
-                    }
-                    body.addView(top);
+        String formatLabel() {
+            for (String[] item : ANALYSIS_FORMATS) {
+                if (item[0].equals(format)) return item[1];
+            }
+            return "Analysis report";
+        }
+    }
 
-                    LinearLayout distribution = sectionCard("DATA QUALITY",
-                            "Performance distribution",
-                            "Learner averages by level in " + data.scopeLabel
-                                    + ". " + data.incompleteLearners
-                                    + " learners have incomplete marks.");
-                    for (Map.Entry<String, Integer> entry
-                            : data.bandDistribution.entrySet()) {
-                        distribution.addView(listRow(entry.getKey(),
-                                "learners", Integer.toString(entry.getValue())));
-                    }
-                    body.addView(distribution);
+    private static final String[][] ANALYSIS_FORMATS = {
+            {"points-pdf", "General Merit List · PDF"},
+            {"points-only-pdf", "Points Merit List · PDF"},
+            {"merit-pdf", "Merit list · PDF"},
+            {"subject-levels-pdf", "Subject levels · PDF"},
+            {"merit-excel", "Merit list · Excel"},
+            {"merit-csv", "Merit list · CSV"},
+    };
 
-                    LinearLayout gender = sectionCard("DATA QUALITY",
-                            "Performance by gender",
-                            "Mean of recorded marks in " + data.scopeLabel + ".");
-                    for (ParityAnalytics.GroupMean mean : data.genderMeans) {
-                        gender.addView(barRow(mean));
+    private void loadAnalysis(final AnalysisState state,
+            final TextView status, final LinearLayout body) {
+        if (host.gateway == null) {
+            status.setText("Offline mode is not set up on this device "
+                    + "yet, so there are no native records to show.");
+            return;
+        }
+        final int token = host.loadToken;
+        status.setText("Loading records from this device…");
+        host.gateway.loadDatabase(
+                new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                    @Override public void onResult(
+                            final MukuyuNativeDatabase database) {
+                        if (database == null) {
+                            status.setText("Offline records are not "
+                                    + "available on this device yet.");
+                            return;
+                        }
+                        final Object[] holder = new Object[1];
+                        host.gateway.runBackground(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    AnalysisAnalytics.Scope scope =
+                                            new AnalysisAnalytics.Scope();
+                                    scope.yearId = state.yearId;
+                                    scope.termId = state.termId;
+                                    scope.gradeId = state.gradeId;
+                                    scope.streamId = state.streamId;
+                                    scope.examId = state.examId;
+                                    scope.rankingMode = state.rankingMode;
+                                    holder[0] = new OverviewRepository(
+                                            database, host.accountId,
+                                            host.schoolId)
+                                            .loadAnalysis(scope);
+                                } catch (Exception failure) {
+                                    holder[0] = failure;
+                                }
+                            }
+                        }, new ShellDataGateway.Callback<Boolean>() {
+                            @Override public void onResult(Boolean done) {
+                                if (token != host.loadToken) return;
+                                if (holder[0] instanceof Exception) {
+                                    String message = ((Exception) holder[0])
+                                            .getMessage();
+                                    status.setText(message == null
+                                            || message.trim().isEmpty()
+                                            ? "Records could not be "
+                                                    + "loaded. Nothing was "
+                                                    + "changed."
+                                            : message);
+                                    return;
+                                }
+                                status.setText("");
+                                AnalysisAnalytics.Result result =
+                                        (AnalysisAnalytics.Result)
+                                                holder[0];
+                                // Adopt resolved defaults.
+                                state.yearId = result.yearId;
+                                state.termId = result.termId;
+                                state.gradeId = result.gradeId;
+                                state.examId = result.examId;
+                                renderAnalysis(state, result, status,
+                                        body);
+                            }
+
+                            @Override public void onError(String message) {
+                                if (token == host.loadToken) {
+                                    status.setText(message);
+                                }
+                            }
+                        });
                     }
-                    body.addView(gender);
+
+                    @Override public void onError(String message) {
+                        if (token == host.loadToken) {
+                            status.setText(message);
+                        }
+                    }
                 });
     }
+
+    private boolean analysisCanDownload() {
+        return "super_admin".equals(host.role)
+                || "admin".equals(host.role)
+                || "teacher".equals(host.role);
+    }
+
+    private void renderAnalysis(final AnalysisState state,
+            final AnalysisAnalytics.Result result,
+            final TextView status, final LinearLayout body) {
+        state.binding = true;
+        body.removeAllViews();
+        final Runnable reload = () -> loadAnalysis(state, status, body);
+        final Runnable rerender = () ->
+                renderAnalysis(state, result, status, body);
+
+        // Header (portal: serif 30 + subtitle + Print analysis).
+        body.addView(host.heading("Analysis"));
+        TextView subtitle = PortalUi.muted(host,
+                "Merit order for one year and term. Compare CAT 1, "
+                        + "CAT 2, or the average, and see the other terms "
+                        + "beside it.");
+        PortalUi.topMargin(subtitle, 4);
+        body.addView(subtitle);
+        if (analysisCanDownload()) {
+            Button print = new Button(host);
+            print.setText("Print analysis");
+            print.setAllCaps(false);
+            print.setTextSize(14);
+            print.setTypeface(PortalUi.sans(host, 600));
+            print.setTextColor(0xFFFFFFFF);
+            print.setBackground(PortalUi.rounded(0xFFB45309, 0xFF92400E,
+                    PortalUi.RADIUS_MD, host));
+            print.setPadding(host.dp(12), host.dp(8), host.dp(12),
+                    host.dp(8));
+            print.setOnClickListener(view -> printAnalysis(state, result));
+            PortalUi.topMargin(print, 12);
+            body.addView(print);
+        } else {
+            TextView disabled = PortalUi.muted(host,
+                    "Downloads and printing are disabled by the Super "
+                            + "Admin for your role.");
+            PortalUi.topMargin(disabled, 12);
+            body.addView(disabled);
+        }
+
+        if (analysisCanDownload()) {
+            body.addView(analysisDownloads(state, result, reload,
+                    rerender));
+        }
+
+        // PeriodBar: year/term selects + Closing/Opening line.
+        LinearLayout periodBar = new LinearLayout(host);
+        periodBar.setOrientation(LinearLayout.VERTICAL);
+        PortalUi.topMargin(periodBar, 24);
+        periodBar.addView(analysisSpinner(state, "Academic year",
+                namedOptions(result.years), state.yearId,
+                id -> {
+                    state.yearId = id;
+                    reload.run();
+                }));
+        periodBar.addView(analysisSpinner(state, "Academic term",
+                namedOptions(result.terms), state.termId,
+                id -> {
+                    state.termId = id;
+                    reload.run();
+                }));
+        TextView periodLine = PortalUi.muted(host, result.periodLine);
+        periodLine.setTextSize(12);
+        PortalUi.topMargin(periodLine, 8);
+        periodBar.addView(periodLine);
+        body.addView(periodBar);
+        TextView unmarkedHelp = PortalUi.muted(host,
+                "No marks means no score recorded for this year, term "
+                        + "and active assessments. This option changes "
+                        + "downloads only; the screen roster and counts "
+                        + "remain unchanged.");
+        unmarkedHelp.setTextSize(12);
+        PortalUi.topMargin(unmarkedHelp, 12);
+        body.addView(unmarkedHelp);
+
+        // Term tiles (selected navy).
+        if (result.termTiles != null && !result.termTiles.isEmpty()) {
+            LinearLayout termRow = PortalUi.row(host);
+            PortalUi.topMargin(termRow, 16);
+            for (int i = 0; i < result.termTiles.size(); i++) {
+                final OverviewAnalytics.Row tile = result.termTiles.get(i);
+                final OverviewAnalytics.NamedRow term =
+                        result.terms.get(i);
+                boolean selected = "selected".equals(tile.detail);
+                LinearLayout view = new LinearLayout(host);
+                view.setOrientation(LinearLayout.VERTICAL);
+                view.setBackground(PortalUi.rounded(
+                        selected ? BrandTokens.NAVY : BrandTokens.CARD,
+                        selected ? 0 : BrandTokens.LINE,
+                        PortalUi.RADIUS_MD, host));
+                view.setPadding(host.dp(12), host.dp(8), host.dp(12),
+                        host.dp(8));
+                TextView label = PortalUi.muted(host, tile.label);
+                label.setTextSize(12);
+                label.setAllCaps(true);
+                if (selected) label.setTextColor(BrandTokens.PAPER);
+                view.addView(label);
+                TextView value = PortalUi.serifHeading(host, tile.value,
+                        24);
+                if (selected) value.setTextColor(BrandTokens.PAPER);
+                view.addView(value);
+                view.setOnClickListener(view2 -> {
+                    state.termId = term.id;
+                    reload.run();
+                });
+                LinearLayout.LayoutParams params = PortalUi.weighted();
+                if (i > 0) params.leftMargin = host.dp(8);
+                termRow.addView(view, params);
+            }
+            body.addView(termRow);
+        }
+
+        // Filters: grade, stream, exam segmented + Average,
+        // Position learners by, Save analysis settings.
+        LinearLayout filters = new LinearLayout(host);
+        filters.setOrientation(LinearLayout.VERTICAL);
+        PortalUi.topMargin(filters, 16);
+        filters.addView(analysisSpinner(state, "Grade",
+                namedOptions(result.grades), state.gradeId,
+                id -> {
+                    state.gradeId = id;
+                    state.streamId = null;
+                    reload.run();
+                }));
+        List<String[]> streamOptions = new ArrayList<String[]>();
+        streamOptions.add(new String[]{null, "All streams"});
+        streamOptions.addAll(namedOptions(result.streams));
+        filters.addView(analysisSpinner(state, "Stream", streamOptions,
+                state.streamId,
+                id -> {
+                    state.streamId = id;
+                    reload.run();
+                }));
+        LinearLayout examRow = PortalUi.row(host);
+        examRow.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        examRow.setPadding(host.dp(4), host.dp(4), host.dp(4),
+                host.dp(4));
+        PortalUi.topMargin(examRow, 12);
+        for (OverviewAnalytics.NamedRow exam : result.exams) {
+            examRow.addView(examSegment(state, exam.name,
+                    exam.id != null && exam.id.equals(state.examId),
+                    () -> {
+                        state.examId = exam.id;
+                        reload.run();
+                    }), PortalUi.weighted());
+        }
+        examRow.addView(examSegment(state, "Average",
+                state.examId == null,
+                () -> {
+                    state.examId = null;
+                    reload.run();
+                }), PortalUi.weighted());
+        filters.addView(examRow);
+        List<String[]> rankingOptions = new ArrayList<String[]>();
+        rankingOptions.add(new String[]{"marks", "Total marks"});
+        rankingOptions.add(new String[]{"points",
+                "Total subject points"});
+        filters.addView(analysisSpinner(state, "Position learners by",
+                rankingOptions, state.rankingMode,
+                id -> {
+                    state.rankingMode = id;
+                    state.viewSaved = false;
+                    reload.run();
+                }));
+        Button saveView = PortalUi.smallPrimaryButton(host,
+                state.viewSaved ? "Settings saved"
+                        : "Save analysis settings");
+        saveView.setTextSize(14);
+        saveView.setOnClickListener(view -> {
+            host.getSharedPreferences("mukuyu.analysis.view.settings",
+                    android.content.Context.MODE_PRIVATE).edit()
+                    .putString("mode",
+                            state.examId == null ? "avg" : state.examId)
+                    .putString("rankingMode", state.rankingMode)
+                    .apply();
+            state.viewSaved = true;
+            rerender.run();
+        });
+        PortalUi.topMargin(saveView, 12);
+        filters.addView(saveView);
+        body.addView(filters);
+
+        // Find learner card.
+        final LinearLayout rankingHost = new LinearLayout(host);
+        rankingHost.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout findCard = analysisCard(null, null);
+        PortalUi.topMargin(findCard, 16);
+        TextView findLabel = PortalUi.filterLabel(host, "Find learner");
+        findCard.addView(findLabel);
+        final EditText searchField = new EditText(host);
+        searchField.setHint("Name, admission number or roll no.");
+        searchField.setText(state.search);
+        searchField.setSingleLine(true);
+        searchField.setContentDescription("Find learner");
+        PortalUi.styleInput(searchField);
+        PortalUi.topMargin(searchField, 4);
+        findCard.addView(searchField);
+        List<String> levels = new ArrayList<String>();
+        for (AnalysisAnalytics.LearnerRowOut row : result.rows) {
+            String level = row.board.level == null ? "Unassigned"
+                    : row.board.level;
+            if (!levels.contains(level)) levels.add(level);
+        }
+        Collections.sort(levels);
+        List<String[]> levelOptions = new ArrayList<String[]>();
+        levelOptions.add(new String[]{"all", "All levels"});
+        for (String level : levels) {
+            levelOptions.add(new String[]{level, level});
+        }
+        findCard.addView(analysisSpinner(state, "Filter level",
+                levelOptions, state.levelFilter,
+                id -> {
+                    state.levelFilter = id;
+                    renderRankingTable(state, result, rankingHost);
+                }));
+        List<String[]> sortOptions = new ArrayList<String[]>();
+        sortOptions.add(new String[]{"performance", "Best to lowest"});
+        sortOptions.add(new String[]{"name", "Name A–Z"});
+        sortOptions.add(new String[]{"roll", "Roll number"});
+        findCard.addView(analysisSpinner(state, "Sort learners",
+                sortOptions, state.rankSort,
+                id -> {
+                    state.rankSort = id;
+                    renderRankingTable(state, result, rankingHost);
+                }));
+        CheckBox admission = analysisCheck("Show admission numbers",
+                state.showAdmission, true,
+                checked -> {
+                    state.showAdmission = checked;
+                    renderRankingTable(state, result, rankingHost);
+                });
+        PortalUi.topMargin(admission, 8);
+        findCard.addView(admission);
+        Button reset = PortalUi.smallGhostButton(host, "Reset filters");
+        reset.setTextSize(14);
+        reset.setOnClickListener(view -> {
+            state.search = "";
+            state.levelFilter = "all";
+            state.rankSort = "performance";
+            state.showAdmission = true;
+            rerender.run();
+        });
+        PortalUi.topMargin(reset, 8);
+        findCard.addView(reset);
+        final TextView showing = PortalUi.muted(host, "");
+        showing.setTextSize(12);
+        showing.setTag("analysis-showing");
+        PortalUi.topMargin(showing, 8);
+        findCard.addView(showing);
+        body.addView(findCard);
+        searchField.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s,
+                            int start, int count, int after) { }
+
+                    @Override public void onTextChanged(CharSequence s,
+                            int start, int before, int count) { }
+
+                    @Override public void afterTextChanged(
+                            android.text.Editable s) {
+                        if (state.binding) return;
+                        state.search = s.toString();
+                        renderRankingTable(state, result, rankingHost);
+                        updateShowing(state, result, showing);
+                    }
+                });
+
+        // KPI Info tiles (2x2 on phone).
+        for (int i = 0; i < result.kpiTiles.size(); i += 2) {
+            LinearLayout row = PortalUi.row(host);
+            PortalUi.topMargin(row, i == 0 ? 24 : 12);
+            row.addView(analysisInfoTile(result.kpiTiles.get(i)),
+                    tileParams(true));
+            if (i + 1 < result.kpiTiles.size()) {
+                row.addView(analysisInfoTile(result.kpiTiles.get(i + 1)),
+                        tileParams(false));
+            } else {
+                row.addView(new LinearLayout(host), tileParams(false));
+            }
+            body.addView(row);
+        }
+
+        // Charts as native info bars.
+        body.addView(analysisChart("Subject means",
+                result.subjectMeans));
+        body.addView(analysisChart("Stream means", result.streamMeans));
+
+        // Stream performance summary table.
+        LinearLayout summary = analysisCard(
+                "Stream performance summary",
+                "Mean, learner count and top performer for each stream "
+                        + "in this grade.");
+        PortalUi.topMargin(summary, 16);
+        List<String[]> summaryRows = new ArrayList<String[]>();
+        for (AnalysisAnalytics.StreamRow row : result.streamSummary) {
+            summaryRows.add(new String[]{row.name,
+                    Integer.toString(row.learnerCount),
+                    OverviewAnalytics.fmt(row.mean), row.topLearner});
+        }
+        summary.addView(table(new String[]{"Stream", "Learners", "Mean",
+                "Top learner"}, summaryRows),
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        host.dp(Math.min(420,
+                                72 + summaryRows.size() * 48))));
+        body.addView(summary);
+
+        // Advanced learner analytics.
+        LinearLayout advanced = analysisCard("Advanced learner analytics",
+                "More than ten decision-support indicators calculated "
+                        + "from the selected grade, academic year and "
+                        + "term. Use these to plan intervention; they do "
+                        + "not replace teacher judgement.");
+        PortalUi.topMargin(advanced, 16);
+        for (int i = 0; i < result.advancedInsights.size(); i += 2) {
+            LinearLayout row = PortalUi.row(host);
+            PortalUi.topMargin(row, i == 0 ? 16 : 12);
+            row.addView(analysisInsightTile(
+                    result.advancedInsights.get(i)), tileParams(true));
+            if (i + 1 < result.advancedInsights.size()) {
+                row.addView(analysisInsightTile(
+                        result.advancedInsights.get(i + 1)),
+                        tileParams(false));
+            } else {
+                row.addView(new LinearLayout(host), tileParams(false));
+            }
+            advanced.addView(row);
+        }
+        advanced.addView(analysisSubCard(result.topSupport, true));
+        advanced.addView(analysisSubCard(result.subjectCoverage, false));
+        advanced.addView(analysisSubCard(result.awards, true));
+        advanced.addView(analysisSubCard(result.scoreDistribution,
+                false));
+        LinearLayout trendCard = analysisSubCard(null, true);
+        TextView trendTitle = PortalUi.bodySemibold(host,
+                "Term trend snapshot");
+        trendTitle.setTextColor(BrandTokens.NAVY);
+        trendCard.addView(trendTitle);
+        TextView trend = PortalUi.muted(host,
+                result.trend == null || result.trend.isEmpty()
+                        ? "No term results available." : result.trend);
+        PortalUi.topMargin(trend, 8);
+        trendCard.addView(trend);
+        TextView reviewTitle = PortalUi.bodySemibold(host,
+                "Learners needing review");
+        reviewTitle.setTextColor(BrandTokens.NAVY);
+        PortalUi.topMargin(reviewTitle, 16);
+        trendCard.addView(reviewTitle);
+        TextView review = PortalUi.body(host,
+                result.learnersNeedingReview);
+        PortalUi.topMargin(review, 4);
+        trendCard.addView(review);
+        advanced.addView(trendCard);
+        body.addView(advanced);
+
+        // Ranking table.
+        PortalUi.topMargin(rankingHost, 16);
+        body.addView(rankingHost);
+        renderRankingTable(state, result, rankingHost);
+        updateShowing(state, result, showing);
+        state.binding = false;
+    }
+
+    private LinearLayout.LayoutParams tileParams(boolean first) {
+        LinearLayout.LayoutParams params = PortalUi.weighted();
+        if (first) params.rightMargin = host.dp(12);
+        return params;
+    }
+
+    private List<String[]> namedOptions(
+            List<OverviewAnalytics.NamedRow> rows) {
+        List<String[]> options = new ArrayList<String[]>();
+        if (rows != null) {
+            for (OverviewAnalytics.NamedRow row : rows) {
+                options.add(new String[]{row.id, row.name});
+            }
+        }
+        return options;
+    }
+
+    private interface AnalysisPick {
+        void pick(String id);
+    }
+
+    private LinearLayout analysisSpinner(final AnalysisState state,
+            String label, final List<String[]> options, String selectedId,
+            final AnalysisPick pick) {
+        LinearLayout block = new LinearLayout(host);
+        block.setOrientation(LinearLayout.VERTICAL);
+        PortalUi.topMargin(block, 12);
+        block.addView(PortalUi.filterLabel(host, label));
+        Spinner spinner = new Spinner(host);
+        PortalUi.styleSpinner(spinner);
+        PortalUi.topMargin(spinner, 4);
+        spinner.setContentDescription(label);
+        List<String> labels = new ArrayList<String>();
+        int selected = 0;
+        for (int i = 0; i < options.size(); i++) {
+            labels.add(options.get(i)[1]);
+            if (selectedId == null ? options.get(i)[0] == null
+                    : selectedId.equals(options.get(i)[0])) {
+                selected = i;
+            }
+        }
+        spinner.setAdapter(PortalUi.spinnerAdapter(host, labels));
+        spinner.setSelection(selected);
+        spinner.setOnItemSelectedListener(
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            AdapterView<?> parent, View view,
+                            int position, long id) {
+                        if (state.binding
+                                || position >= options.size()) return;
+                        pick.pick(options.get(position)[0]);
+                    }
+
+                    @Override public void onNothingSelected(
+                            AdapterView<?> parent) { }
+                });
+        block.addView(spinner);
+        return block;
+    }
+
+    private Button examSegment(AnalysisState state, String label,
+            boolean selected, final Runnable action) {
+        Button button = new Button(host);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setMinHeight(host.dp(36));
+        button.setPadding(host.dp(12), host.dp(6), host.dp(12),
+                host.dp(6));
+        button.setTextColor(selected ? BrandTokens.PAPER
+                : BrandTokens.INK);
+        button.setBackground(PortalUi.rounded(
+                selected ? BrandTokens.NAVY : 0, 0, PortalUi.RADIUS_MD,
+                host));
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    private interface AnalysisCheck {
+        void changed(boolean checked);
+    }
+
+    private CheckBox analysisCheck(String label, boolean checked,
+            boolean enabled, final AnalysisCheck listener) {
+        CheckBox box = new CheckBox(host);
+        box.setText(label);
+        box.setTextSize(14);
+        box.setTextColor(BrandTokens.INK);
+        box.setChecked(checked);
+        box.setEnabled(enabled);
+        box.setBackground(PortalUi.rounded(BrandTokens.PAPER,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        box.setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(8));
+        box.setOnCheckedChangeListener(
+                (buttonView, isChecked) -> listener.changed(isChecked));
+        return box;
+    }
+
+    private LinearLayout analysisCard(String title, String subtitle) {
+        LinearLayout card = PortalUi.card(host);
+        if (title != null) {
+            card.addView(PortalUi.cardTitle(host, title));
+        }
+        if (subtitle != null) {
+            TextView sub = PortalUi.muted(host, subtitle);
+            sub.setTextSize(12);
+            PortalUi.topMargin(sub, 4);
+            card.addView(sub);
+        }
+        return card;
+    }
+
+    private LinearLayout analysisInfoTile(OverviewAnalytics.Tile tile) {
+        LinearLayout view = new LinearLayout(host);
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        view.setPadding(host.dp(16), host.dp(16), host.dp(16),
+                host.dp(16));
+        TextView label = PortalUi.muted(host, tile.title);
+        label.setTextSize(12);
+        view.addView(label);
+        TextView value = PortalUi.serifHeading(host, tile.value, 24);
+        PortalUi.topMargin(value, 4);
+        view.addView(value);
+        if (tile.detail != null && !tile.detail.isEmpty()) {
+            TextView hint = PortalUi.muted(host, tile.detail);
+            hint.setTextSize(12);
+            view.addView(hint);
+        }
+        return view;
+    }
+
+    private LinearLayout analysisInsightTile(
+            OverviewAnalytics.Tile tile) {
+        LinearLayout view = new LinearLayout(host);
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.setBackground(PortalUi.rounded(BrandTokens.PAPER,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        view.setPadding(host.dp(12), host.dp(12), host.dp(12),
+                host.dp(12));
+        TextView label = PortalUi.muted(host, tile.title);
+        label.setTextSize(12);
+        label.setTypeface(PortalUi.sans(host, 600));
+        label.setAllCaps(true);
+        view.addView(label);
+        TextView value = PortalUi.bodySemibold(host, tile.value);
+        value.setTextSize(18);
+        value.setTextColor(BrandTokens.NAVY);
+        PortalUi.topMargin(value, 4);
+        view.addView(value);
+        if (tile.detail != null && !tile.detail.isEmpty()) {
+            TextView detail = PortalUi.muted(host, tile.detail);
+            detail.setTextSize(12);
+            PortalUi.topMargin(detail, 4);
+            view.addView(detail);
+        }
+        return view;
+    }
+
+    private LinearLayout analysisChart(String title,
+            List<ParityAnalytics.GroupMean> means) {
+        LinearLayout card = analysisCard(title, null);
+        PortalUi.topMargin(card, 16);
+        if (means != null) {
+            for (ParityAnalytics.GroupMean mean : means) {
+                LinearLayout block = new LinearLayout(host);
+                block.setOrientation(LinearLayout.VERTICAL);
+                PortalUi.topMargin(block, 12);
+                LinearLayout row = PortalUi.row(host);
+                TextView label = PortalUi.body(host, mean.label);
+                row.addView(label, PortalUi.weighted());
+                TextView value = PortalUi.bodySemibold(host,
+                        OverviewAnalytics.fmt(mean.mean));
+                value.setTextColor(BrandTokens.NAVY);
+                row.addView(value);
+                block.addView(row);
+                block.addView(progressBar(mean.mean));
+                card.addView(block);
+            }
+        }
+        return card;
+    }
+
+    private LinearLayout analysisSubCard(OverviewAnalytics.Section section,
+            boolean paper) {
+        LinearLayout card = new LinearLayout(host);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(PortalUi.rounded(
+                paper ? BrandTokens.PAPER : BrandTokens.CARD,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        card.setPadding(host.dp(12), host.dp(12), host.dp(12),
+                host.dp(12));
+        PortalUi.topMargin(card, 16);
+        if (section == null) return card;
+        TextView title = PortalUi.bodySemibold(host, section.title);
+        title.setTextColor(BrandTokens.NAVY);
+        card.addView(title);
+        for (OverviewAnalytics.Row row : section.rows) {
+            if (row.barPercent != null) {
+                LinearLayout block = new LinearLayout(host);
+                block.setOrientation(LinearLayout.VERTICAL);
+                PortalUi.topMargin(block, 8);
+                LinearLayout line = PortalUi.row(host);
+                line.addView(PortalUi.body(host, row.label),
+                        PortalUi.weighted());
+                TextView value = PortalUi.bodySemibold(host, row.value);
+                value.setTextColor(BrandTokens.NAVY);
+                line.addView(value);
+                block.addView(line);
+                block.addView(progressBar(
+                        (int) Math.round(row.barPercent), 100));
+                card.addView(block);
+            } else {
+                TextView line = PortalUi.body(host, "");
+                line.setText(analysisBold(row.label + " ", row.value));
+                PortalUi.topMargin(line, 8);
+                card.addView(line);
+            }
+        }
+        return card;
+    }
+
+    private CharSequence analysisBold(String bold, String rest) {
+        android.text.SpannableString text =
+                new android.text.SpannableString(
+                        bold + (rest == null ? "" : rest));
+        text.setSpan(new android.text.style.TypefaceSpan(
+                PortalUi.sans(host, 700)), 0, bold.length(), 0);
+        return text;
+    }
+
+    private List<AnalysisAnalytics.LearnerRowOut> filteredRanking(
+            AnalysisState state, AnalysisAnalytics.Result result) {
+        List<AnalysisAnalytics.LearnerRowOut> rows =
+                new ArrayList<AnalysisAnalytics.LearnerRowOut>();
+        String query = state.search == null ? ""
+                : state.search.trim().toLowerCase(Locale.US);
+        for (AnalysisAnalytics.LearnerRowOut row : result.rows) {
+            OverviewAnalytics.LearnerRow learner = row.board.learner;
+            if (!query.isEmpty()
+                    && !containsText(learner.name, query)
+                    && !containsText(learner.admissionNumber, query)
+                    && !containsText(learner.roll, query)) {
+                continue;
+            }
+            String level = row.board.level == null ? "Unassigned"
+                    : row.board.level;
+            if (!"all".equals(state.levelFilter)
+                    && !state.levelFilter.equals(level)) {
+                continue;
+            }
+            rows.add(row);
+        }
+        if ("name".equals(state.rankSort)) {
+            Collections.sort(rows,
+                    new Comparator<AnalysisAnalytics.LearnerRowOut>() {
+                        @Override public int compare(
+                                AnalysisAnalytics.LearnerRowOut a,
+                                AnalysisAnalytics.LearnerRowOut b) {
+                            return String.valueOf(a.board.learner.name)
+                                    .compareTo(String.valueOf(
+                                            b.board.learner.name));
+                        }
+                    });
+        } else if ("roll".equals(state.rankSort)) {
+            Collections.sort(rows,
+                    new Comparator<AnalysisAnalytics.LearnerRowOut>() {
+                        @Override public int compare(
+                                AnalysisAnalytics.LearnerRowOut a,
+                                AnalysisAnalytics.LearnerRowOut b) {
+                            return Double.compare(
+                                    rollValue(a.board.learner.roll),
+                                    rollValue(b.board.learner.roll));
+                        }
+                    });
+        }
+        return rows;
+    }
+
+    private static boolean containsText(String value, String query) {
+        return value != null
+                && value.toLowerCase(Locale.US).contains(query);
+    }
+
+    private void updateShowing(AnalysisState state,
+            AnalysisAnalytics.Result result, TextView showing) {
+        showing.setText("Showing "
+                + filteredRanking(state, result).size() + " of "
+                + result.rows.size() + " learners. Positions use "
+                + ("points".equals(state.rankingMode)
+                        ? "total subject points" : "total marks")
+                + " for the selected assessment mode; total marks is "
+                + "the default. Search and level filters affect this "
+                + "table only; downloads and grade-wide counts include "
+                + "everyone in the selected grade/stream, including "
+                + "learners without recorded marks.");
+    }
+
+    private void renderRankingTable(AnalysisState state,
+            AnalysisAnalytics.Result result, LinearLayout hostView) {
+        hostView.removeAllViews();
+        List<String> headers = new ArrayList<String>();
+        headers.add("Pos");
+        headers.add("No.");
+        if (state.showAdmission) headers.add("Admission No.");
+        headers.add("Learner");
+        headers.add("Stream");
+        for (OverviewAnalytics.NamedRow subject : result.subjects) {
+            headers.add(subject.shortLabel());
+        }
+        headers.add(result.rankingLabel);
+        headers.add("Dev");
+        headers.add("Level");
+        List<String[]> rows = new ArrayList<String[]>();
+        boolean pointsMode = "points".equals(state.rankingMode);
+        for (AnalysisAnalytics.LearnerRowOut row
+                : filteredRanking(state, result)) {
+            List<String> cells = new ArrayList<String>();
+            cells.add(row.position == 0 ? "—"
+                    : Integer.toString(row.position));
+            cells.add(row.board.learner.roll == null ? ""
+                    : row.board.learner.roll);
+            if (state.showAdmission) {
+                cells.add(row.board.learner.admissionNumber == null
+                        || row.board.learner.admissionNumber.isEmpty()
+                        ? "—" : row.board.learner.admissionNumber);
+            }
+            cells.add(row.board.learner.name);
+            cells.add(row.board.streamName == null ? ""
+                    : row.board.streamName);
+            for (Double score : row.subjectScores) {
+                cells.add(score == null ? "—"
+                        : state.examId == null
+                                ? String.format(Locale.US, "%.0f", score)
+                                : trimScore(score));
+            }
+            cells.add(AnalysisAnalytics.fmtDigits(row.rankingScore,
+                    pointsMode ? 0 : 2));
+            cells.add(row.rankingScore == null
+                    || result.rankingMean == null ? "—"
+                    : String.format(Locale.US, "%.1f",
+                            row.rankingScore - result.rankingMean));
+            cells.add(row.board.level == null ? "—" : row.board.level);
+            rows.add(cells.toArray(new String[cells.size()]));
+        }
+        LinearLayout card = new LinearLayout(host);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        card.addView(table(headers.toArray(new String[headers.size()]),
+                rows), new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        host.dp(Math.min(560, 72 + rows.size() * 48))));
+        hostView.addView(card);
+    }
+
+    private static String trimScore(double score) {
+        return score == Math.floor(score)
+                ? Long.toString((long) score)
+                : String.format(Locale.US, "%s", score);
+    }
+
+    // ---- Analysis downloads card ----
+
+    private LinearLayout analysisDownloads(final AnalysisState state,
+            final AnalysisAnalytics.Result result,
+            final Runnable reload, final Runnable rerender) {
+        LinearLayout card = analysisCard("Analysis downloads",
+                "Start with Selections to choose and save a report. "
+                        + "Use the next tab for a quick merit-list "
+                        + "download, or open Preview & analytics to "
+                        + "review graphs and report rows before "
+                        + "downloading.");
+        PortalUi.topMargin(card, 24);
+        List<AnalysisAnalytics.LearnerRowOut> previewRows =
+                previewRows(state, result);
+        LinearLayout tabs = PortalUi.row(host);
+        PortalUi.topMargin(tabs, 16);
+        tabs.addView(analysisTab(state, "selections", "Selections",
+                0xFF4338CA, rerender), PortalUi.weighted());
+        tabs.addView(analysisTab(state, "download",
+                "Download Merit List", 0xFF047857, rerender),
+                PortalUi.weighted());
+        tabs.addView(analysisTab(state, "preview",
+                "Preview & analytics (" + previewRows.size() + ")",
+                0xFFD97706, rerender), PortalUi.weighted());
+        card.addView(tabs);
+        if ("download".equals(state.tab)) {
+            card.addView(analysisDownloadPanel(state, result,
+                    previewRows, rerender));
+        } else if ("preview".equals(state.tab)) {
+            card.addView(analysisPreviewPanel(state, result, previewRows,
+                    rerender));
+        } else {
+            card.addView(analysisSelectionsPanel(state, result, reload,
+                    rerender));
+        }
+        return card;
+    }
+
+    private Button analysisTab(final AnalysisState state, String tab,
+            String label, int colour, final Runnable rerender) {
+        boolean selected = tab.equals(state.tab);
+        Button button = new Button(host);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(14);
+        button.setTypeface(PortalUi.sans(host, 600));
+        button.setTextColor(colour);
+        button.setBackground(PortalUi.rounded(
+                selected ? BrandTokens.withAlpha(colour, 26) : 0,
+                selected ? colour : 0, PortalUi.RADIUS_MD, host));
+        button.setPadding(host.dp(12), host.dp(8), host.dp(12),
+                host.dp(8));
+        button.setOnClickListener(view -> {
+            state.tab = tab;
+            rerender.run();
+        });
+        return button;
+    }
+
+    private List<AnalysisAnalytics.LearnerRowOut> previewRows(
+            AnalysisState state, AnalysisAnalytics.Result result) {
+        List<AnalysisAnalytics.LearnerRowOut> rows =
+                new ArrayList<AnalysisAnalytics.LearnerRowOut>();
+        for (AnalysisAnalytics.LearnerRowOut row : result.rows) {
+            if (state.includeUnmarked || row.board.avgMean != null) {
+                rows.add(row);
+            }
+        }
+        return rows;
+    }
+
+    private LinearLayout analysisSelectionsPanel(
+            final AnalysisState state,
+            final AnalysisAnalytics.Result result,
+            final Runnable reload, final Runnable rerender) {
+        LinearLayout panel = new LinearLayout(host);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        PortalUi.topMargin(panel, 16);
+        LinearLayout periodBox = new LinearLayout(host);
+        periodBox.setOrientation(LinearLayout.VERTICAL);
+        periodBox.setBackground(PortalUi.rounded(0xFFEEF2FF, 0xFFC7D2FE,
+                PortalUi.RADIUS_MD, host));
+        periodBox.setPadding(host.dp(12), host.dp(12), host.dp(12),
+                host.dp(12));
+        TextView periodTitle = PortalUi.bodySemibold(host,
+                "Download period and assessment");
+        periodTitle.setTextColor(0xFF1E1B4B);
+        periodBox.addView(periodTitle);
+        TextView periodSub = PortalUi.muted(host,
+                "Choose the academic year, term, and assessment to use "
+                        + "in the downloaded Analysis. CAT 1, CAT 2, and "
+                        + "Average recalculate marks, levels, points, "
+                        + "and positions for the selected period.");
+        periodSub.setTextSize(12);
+        PortalUi.topMargin(periodSub, 4);
+        periodBox.addView(periodSub);
+        periodBox.addView(analysisSpinner(state, "Academic year",
+                namedOptions(result.years), state.yearId,
+                id -> {
+                    state.yearId = id;
+                    reload.run();
+                }));
+        periodBox.addView(analysisSpinner(state, "Term",
+                namedOptions(result.terms), state.termId,
+                id -> {
+                    state.termId = id;
+                    reload.run();
+                }));
+        List<String[]> assessment = new ArrayList<String[]>();
+        for (OverviewAnalytics.NamedRow exam : result.exams) {
+            assessment.add(new String[]{exam.id, exam.name});
+        }
+        assessment.add(new String[]{null, "Average of CATs"});
+        periodBox.addView(analysisSpinner(state, "Assessment",
+                assessment, state.examId,
+                id -> {
+                    state.examId = id;
+                    reload.run();
+                }));
+        panel.addView(periodBox);
+
+        List<String[]> formats = new ArrayList<String[]>();
+        for (String[] item : ANALYSIS_FORMATS) formats.add(item);
+        panel.addView(analysisSpinner(state, "Report type", formats,
+                state.draftFormat,
+                id -> {
+                    state.draftFormat = id;
+                    state.exportSaved = false;
+                    rerender.run();
+                }));
+        List<String[]> layouts = new ArrayList<String[]>();
+        layouts.add(new String[]{"landscape", "Landscape"});
+        layouts.add(new String[]{"portrait", "Portrait"});
+        panel.addView(analysisSpinner(state, "Page layout", layouts,
+                state.draftOrientation,
+                id -> {
+                    state.draftOrientation = id;
+                    state.exportSaved = false;
+                }));
+        panel.addView(spacedCheck(analysisCheck(
+                "Include learners with no marks", state.draftUnmarked,
+                true, checked -> {
+                    state.draftUnmarked = checked;
+                    state.exportSaved = false;
+                })));
+        panel.addView(spacedCheck(analysisCheck(
+                "Include graphs and advanced analytics in downloaded "
+                        + "PDFs",
+                state.draftAnalytics, true, checked -> {
+                    state.draftAnalytics = checked;
+                    state.exportSaved = false;
+                })));
+        boolean general = "points-pdf".equals(state.draftFormat);
+        panel.addView(spacedCheck(analysisCheck(
+                "Include subject levels in General Merit List",
+                general && state.draftLevels, general, checked -> {
+                    state.draftLevels = checked;
+                    state.exportSaved = false;
+                })));
+        panel.addView(spacedCheck(analysisCheck(
+                "Include subject points (always included in Points "
+                        + "Merit List)",
+                "points-only-pdf".equals(state.draftFormat)
+                        || (general && state.draftPoints),
+                general, checked -> {
+                    state.draftPoints = checked;
+                    state.exportSaved = false;
+                })));
+        TextView note = PortalUi.muted(host,
+                "The General Merit List includes marks, subject points "
+                        + "and levels. Points Merit List shows marks and "
+                        + "subject points only. Every export includes "
+                        + "Total Points immediately followed by Total "
+                        + "Marks. Preview graphs remain visible; this "
+                        + "checkbox only controls whether analytics are "
+                        + "added to downloaded PDFs. Learner search only "
+                        + "filters the on-screen roster.");
+        note.setTextSize(12);
+        PortalUi.topMargin(note, 12);
+        panel.addView(note);
+        Button apply = PortalUi.smallPrimaryButton(host,
+                "Apply & save settings");
+        apply.setTextSize(14);
+        apply.setOnClickListener(view -> {
+            state.format = state.draftFormat;
+            state.orientation = state.draftOrientation;
+            state.includeUnmarked = state.draftUnmarked;
+            state.includeAnalytics = state.draftAnalytics;
+            state.includeLevels = state.draftLevels;
+            state.includePoints = state.draftPoints;
+            host.getSharedPreferences("analysis-export-settings",
+                    android.content.Context.MODE_PRIVATE).edit()
+                    .putString("format", state.format)
+                    .putString("orientation", state.orientation)
+                    .putBoolean("includeUnmarked", state.includeUnmarked)
+                    .putBoolean("includeAnalytics",
+                            state.includeAnalytics)
+                    .putBoolean("includeSubjectLevels",
+                            state.includeLevels)
+                    .putBoolean("includeSubjectPoints",
+                            state.includePoints)
+                    .apply();
+            state.exportSaved = true;
+            rerender.run();
+        });
+        PortalUi.topMargin(apply, 12);
+        panel.addView(apply);
+        TextView saved = PortalUi.muted(host, state.exportSaved
+                ? "Applied and saved for this browser."
+                : "Save applies these choices to the preview and next "
+                        + "download.");
+        if (state.exportSaved) saved.setTextColor(0xFF047857);
+        PortalUi.topMargin(saved, 8);
+        panel.addView(saved);
+        return panel;
+    }
+
+    private CheckBox spacedCheck(CheckBox box) {
+        PortalUi.topMargin(box, 12);
+        return box;
+    }
+
+    private String meritPeriod(AnalysisState state,
+            AnalysisAnalytics.Result result) {
+        return result.termLabel + " · " + result.yearLabel + " · "
+                + (state.examId == null ? "Average of CATs"
+                        : result.examLabel);
+    }
+
+    private LinearLayout analysisDownloadPanel(
+            final AnalysisState state,
+            final AnalysisAnalytics.Result result,
+            List<AnalysisAnalytics.LearnerRowOut> previewRows,
+            final Runnable rerender) {
+        LinearLayout panel = new LinearLayout(host);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(PortalUi.rounded(0xFFECFDF5, 0xFFA7F3D0,
+                PortalUi.RADIUS_MD, host));
+        panel.setPadding(host.dp(16), host.dp(16), host.dp(16),
+                host.dp(16));
+        PortalUi.topMargin(panel, 16);
+        TextView eyebrow = PortalUi.eyebrow(host,
+                "QUICK DOWNLOAD · ONE TAP", 0xFF065F46);
+        panel.addView(eyebrow);
+        TextView title = PortalUi.cardTitle(host, "Download Merit List");
+        PortalUi.topMargin(title, 4);
+        panel.addView(title);
+        TextView sub = PortalUi.muted(host,
+                "Download the selected class and stream immediately "
+                        + "using the last applied settings. You do not "
+                        + "need to open the preview first.");
+        PortalUi.topMargin(sub, 4);
+        panel.addView(sub);
+        panel.addView(analysisPill(state.formatLabel(), 0xFFE0E7FF,
+                0xFF312E81));
+        panel.addView(analysisPill(result.gradeName
+                + (state.streamId == null ? " · All streams"
+                        : " · " + result.streamName),
+                0xFFE0F2FE, 0xFF075985));
+        panel.addView(analysisPill(meritPeriod(state, result),
+                0xFFEDE9FE, 0xFF5B21B6));
+        panel.addView(analysisPill(previewRows.size() + " learners · "
+                + state.orientation, 0xFFFEF3C7, 0xFF92400E));
+        panel.addView(analysisDownloadButton(state, result,
+                previewRows));
+        if (state.exportDirty()) {
+            TextView dirty = PortalUi.muted(host,
+                    "There are unapplied changes. This quick download "
+                            + "uses your last applied settings.");
+            dirty.setBackground(PortalUi.rounded(0xFFFFFBEB, 0xFFFCD34D,
+                    PortalUi.RADIUS_MD, host));
+            dirty.setPadding(host.dp(12), host.dp(12), host.dp(12),
+                    host.dp(12));
+            PortalUi.topMargin(dirty, 12);
+            panel.addView(dirty);
+            Button open = PortalUi.smallGhostButton(host,
+                    "Open Selections to apply them.");
+            open.setOnClickListener(view -> {
+                state.tab = "selections";
+                rerender.run();
+            });
+            PortalUi.topMargin(open, 8);
+            panel.addView(open);
+        } else {
+            TextView applied = PortalUi.muted(host,
+                    "Your saved selections, include/exclude choices and "
+                            + "analytics option are applied to this "
+                            + "download.");
+            applied.setTextSize(12);
+            applied.setTextColor(0xFF065F46);
+            PortalUi.topMargin(applied, 12);
+            panel.addView(applied);
+        }
+        return panel;
+    }
+
+    private TextView analysisPill(String text, int bg, int fg) {
+        TextView pill = new TextView(host);
+        pill.setText(text);
+        pill.setTextSize(12);
+        pill.setTypeface(PortalUi.sans(host, 600));
+        pill.setTextColor(fg);
+        pill.setBackground(PortalUi.rounded(bg, 0, 999, host));
+        pill.setPadding(host.dp(10), host.dp(4), host.dp(10), host.dp(4));
+        PortalUi.topMargin(pill, 8);
+        return pill;
+    }
+
+    private View analysisDownloadButton(final AnalysisState state,
+            final AnalysisAnalytics.Result result,
+            final List<AnalysisAnalytics.LearnerRowOut> previewRows) {
+        if (!"merit-csv".equals(state.format)) {
+            // Honest online-only: no native merit PDF/Excel generator
+            // in this tranche; never a fake download button.
+            TextView note = PortalUi.muted(host,
+                    state.formatLabel() + " is generated in the school "
+                            + "portal for now. Choose Merit list · CSV "
+                            + "in Selections to download from this "
+                            + "device, or open Analysis online for PDF "
+                            + "and Excel.");
+            note.setBackground(PortalUi.rounded(BrandTokens.PAPER,
+                    BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+            note.setPadding(host.dp(12), host.dp(12), host.dp(12),
+                    host.dp(12));
+            PortalUi.topMargin(note, 16);
+            return note;
+        }
+        Button download = PortalUi.downloadButton(host,
+                "Download " + state.formatLabel(),
+                BrandTokens.DOWNLOAD_GREEN);
+        download.setEnabled(!previewRows.isEmpty());
+        download.setOnClickListener(view -> exportMeritCsv(state, result,
+                previewRows));
+        PortalUi.topMargin(download, 16);
+        return download;
+    }
+
+    private void exportMeritCsv(AnalysisState state,
+            AnalysisAnalytics.Result result,
+            List<AnalysisAnalytics.LearnerRowOut> previewRows) {
+        AnalysisAnalytics.Result export =
+                new AnalysisAnalytics.Result();
+        export.subjects = result.subjects;
+        export.rows = previewRows;
+        final String csv = AnalysisAnalytics.meritCsv(export);
+        final String fileName = slug(result.gradeName) + "-"
+                + slug(state.examId == null ? "average"
+                        : result.examLabel)
+                + "-merit-list.csv";
+        new Thread(() -> {
+            try {
+                java.io.File file = new java.io.File(host.getCacheDir(),
+                        fileName);
+                java.io.FileOutputStream out =
+                        new java.io.FileOutputStream(file);
+                try {
+                    out.write(0xEF);
+                    out.write(0xBB);
+                    out.write(0xBF);
+                    out.write(csv.getBytes("UTF-8"));
+                } finally {
+                    out.close();
+                }
+                com.mukuyujuniorschool.portal.reports.ReportFileActions
+                        .saveToDownloads(host, file, fileName, "text/csv");
+                host.runOnUiThread(() -> host.showMessage(
+                        "Analysis merit list downloaded with "
+                                + previewRows.size() + " learners, "
+                                + (state.includeUnmarked ? "including"
+                                        : "excluding")
+                                + " those without marks."));
+            } catch (Exception failure) {
+                host.runOnUiThread(() -> host.showMessage(
+                        "Merit list CSV could not be saved: "
+                                + failure.getMessage()));
+            }
+        }).start();
+    }
+
+    private static String slug(String value) {
+        if (value == null) return "";
+        return value.toLowerCase(Locale.US)
+                .replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+    }
+
+    private LinearLayout analysisPreviewPanel(final AnalysisState state,
+            final AnalysisAnalytics.Result result,
+            List<AnalysisAnalytics.LearnerRowOut> previewRows,
+            final Runnable rerender) {
+        LinearLayout panel = new LinearLayout(host);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        PortalUi.topMargin(panel, 16);
+        LinearLayout header = new LinearLayout(host);
+        header.setOrientation(LinearLayout.VERTICAL);
+        header.setBackground(PortalUi.rounded(BrandTokens.PAPER,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        header.setPadding(host.dp(12), host.dp(12), host.dp(12),
+                host.dp(12));
+        TextView format = PortalUi.bodySemibold(host,
+                state.formatLabel());
+        format.setTextColor(BrandTokens.NAVY);
+        header.addView(format);
+        TextView meta = PortalUi.muted(host, result.gradeName
+                + (state.streamId == null ? " · All streams"
+                        : " · " + result.streamName)
+                + " · " + meritPeriod(state, result) + " · "
+                + previewRows.size() + " learners · "
+                + state.orientation);
+        meta.setTextSize(12);
+        header.addView(meta);
+        header.addView(analysisDownloadButton(state, result,
+                previewRows));
+        panel.addView(header);
+        if (state.exportDirty()) {
+            TextView dirty = PortalUi.muted(host,
+                    "You have changed selections. This preview and "
+                            + "download still use the last applied "
+                            + "settings; go to Selections and choose "
+                            + "“Apply & save settings” to update them.");
+            dirty.setBackground(PortalUi.rounded(0xFFFFFBEB, 0xFFFCD34D,
+                    PortalUi.RADIUS_MD, host));
+            dirty.setPadding(host.dp(12), host.dp(12), host.dp(12),
+                    host.dp(12));
+            PortalUi.topMargin(dirty, 12);
+            panel.addView(dirty);
+        }
+
+        LinearLayout analytics = analysisCard(
+                "Advanced analytics & graphs",
+                "These selected-period insights and graphs always "
+                        + "appear in Preview. The Selections checkbox "
+                        + "controls PDF downloads only.");
+        PortalUi.topMargin(analytics, 16);
+        analytics.addView(analysisChart("Subject means",
+                result.subjectMeans));
+        analytics.addView(analysisChart("Stream means",
+                result.streamMeans));
+        for (int i = 0; i < result.advancedInsights.size(); i += 2) {
+            LinearLayout row = PortalUi.row(host);
+            PortalUi.topMargin(row, i == 0 ? 16 : 12);
+            row.addView(analysisInsightTile(
+                    result.advancedInsights.get(i)), tileParams(true));
+            if (i + 1 < result.advancedInsights.size()) {
+                row.addView(analysisInsightTile(
+                        result.advancedInsights.get(i + 1)),
+                        tileParams(false));
+            } else {
+                row.addView(new LinearLayout(host), tileParams(false));
+            }
+            analytics.addView(row);
+        }
+        analytics.addView(analysisSubCard(result.scoreDistribution,
+                true));
+        LinearLayout trendCard = analysisSubCard(null, true);
+        TextView trendTitle = PortalUi.bodySemibold(host,
+                "Term trend & learners to review");
+        trendTitle.setTextColor(BrandTokens.NAVY);
+        trendCard.addView(trendTitle);
+        TextView trend = PortalUi.muted(host,
+                result.trend == null || result.trend.isEmpty()
+                        ? "No term results available." : result.trend);
+        PortalUi.topMargin(trend, 4);
+        trendCard.addView(trend);
+        TextView review = PortalUi.body(host,
+                result.learnersNeedingReview);
+        PortalUi.topMargin(review, 12);
+        trendCard.addView(review);
+        analytics.addView(trendCard);
+        panel.addView(analytics);
+
+        TextView rowsTitle = PortalUi.serifHeading(host,
+                "Report rows preview", 18);
+        PortalUi.topMargin(rowsTitle, 16);
+        panel.addView(rowsTitle);
+        boolean points = "points-pdf".equals(state.format)
+                || "points-only-pdf".equals(state.format);
+        boolean pointsOnly = "points-only-pdf".equals(state.format);
+        TextView rowsSub = PortalUi.muted(host,
+                "One learner per row. "
+                        + (pointsOnly
+                                ? "Subject marks and points only; levels "
+                                        + "are omitted."
+                                : points
+                                        ? "General Merit List: subject "
+                                                + "marks, selected "
+                                                + "points/levels, and "
+                                                + "overall level."
+                                        : "Subject columns match the "
+                                                + "selected report type.")
+                        + " Total Points is followed by Total Marks.");
+        rowsSub.setTextSize(12);
+        PortalUi.topMargin(rowsSub, 4);
+        panel.addView(rowsSub);
+        LinearLayout key = PortalUi.row(host);
+        PortalUi.topMargin(key, 8);
+        key.addView(analysisPill("Marks · blue", 0xFFEFF6FF,
+                0xFF1E40AF));
+        key.addView(analysisPill("Points · purple", 0xFFFAF5FF,
+                0xFF6B21A8));
+        key.addView(analysisPill("Levels · orange", 0xFFFFF7ED,
+                0xFF9A3412));
+        panel.addView(key);
+
+        List<String> headers = new ArrayList<String>();
+        headers.add("Pos");
+        headers.add("No.");
+        headers.add("Admission");
+        headers.add("Learner");
+        headers.add("Stream");
+        for (OverviewAnalytics.NamedRow subject : result.subjects) {
+            headers.add(subject.shortLabel());
+        }
+        headers.add(points ? "Total points" : "Mean");
+        if (!points) headers.add("Total points");
+        headers.add("Total marks");
+        if (!pointsOnly) headers.add("Level / pts");
+        List<String[]> rows = new ArrayList<String[]>();
+        for (AnalysisAnalytics.LearnerRowOut row : previewRows) {
+            List<String> cells = new ArrayList<String>();
+            cells.add(row.position == 0 ? "—"
+                    : Integer.toString(row.position));
+            cells.add(row.board.learner.roll == null ? ""
+                    : row.board.learner.roll);
+            cells.add(row.board.learner.admissionNumber == null
+                    || row.board.learner.admissionNumber.isEmpty()
+                    ? "—" : row.board.learner.admissionNumber);
+            cells.add(row.board.learner.name);
+            cells.add(row.board.streamName == null ? ""
+                    : row.board.streamName);
+            for (int i = 0; i < row.subjectScores.size(); i++) {
+                Double score = row.subjectScores.get(i);
+                if (score == null) {
+                    cells.add("—");
+                    continue;
+                }
+                String label = String.format(Locale.US, "%.0f", score);
+                if ("points-pdf".equals(state.format)) {
+                    if (state.includeLevels) {
+                        label += "·" + (row.subjectLevels.get(i) == null
+                                ? "—" : row.subjectLevels.get(i));
+                    }
+                    if (state.includePoints) {
+                        label += "·" + (row.subjectPoints.get(i) == null
+                                ? "—" : row.subjectPoints.get(i) + "p");
+                    }
+                } else if (pointsOnly) {
+                    label += "·" + (row.subjectPoints.get(i) == null
+                            ? "—" : row.subjectPoints.get(i) + "p");
+                } else if ("subject-levels-pdf".equals(state.format)) {
+                    label = (state.examId == null ? label
+                            : trimScore(score)) + " · "
+                            + (row.subjectLevels.get(i) == null ? "—"
+                                    : row.subjectLevels.get(i));
+                } else if (state.examId != null) {
+                    label = trimScore(score);
+                }
+                cells.add(label);
+            }
+            if (points) {
+                cells.add(row.totalPoints == null ? "—"
+                        : Integer.toString(row.totalPoints));
+            } else {
+                cells.add(OverviewAnalytics.fmt(row.value));
+                cells.add(row.totalPoints == null ? "—"
+                        : Integer.toString(row.totalPoints));
+            }
+            cells.add(AnalysisAnalytics.fmtDigits(row.totalMarks, 0));
+            if (!pointsOnly) {
+                cells.add(points
+                        ? (row.board.level == null ? "—"
+                                : row.board.level) + " · "
+                                + (row.board.levelPoints == null ? "—"
+                                        : row.board.levelPoints)
+                                + " pts"
+                        : row.board.level == null ? "—"
+                                : row.board.level);
+            }
+            rows.add(cells.toArray(new String[cells.size()]));
+        }
+        panel.addView(table(headers.toArray(new String[headers.size()]),
+                rows), new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        host.dp(Math.min(560, 72 + rows.size() * 48))));
+        return panel;
+    }
+
+    private void printAnalysis(AnalysisState state,
+            AnalysisAnalytics.Result result) {
+        StringBuilder html = new StringBuilder();
+        html.append("<html><head><meta charset=\"utf-8\"><style>")
+                .append("body{font-family:sans-serif;color:#102b49}")
+                .append("table{border-collapse:collapse;width:100%}")
+                .append("th,td{border:1px solid #e3dac8;padding:4px;"
+                        + "font-size:11px;text-align:left}")
+                .append("th{background:#f7f1e5;text-transform:uppercase}")
+                .append("</style></head><body>");
+        html.append("<h1>Analysis</h1><p>")
+                .append(escapeHtml(result.gradeName)).append(" · ")
+                .append(escapeHtml(state.streamId == null
+                        ? "All streams" : result.streamName))
+                .append(" · ").append(escapeHtml(meritPeriod(state,
+                        result)))
+                .append("</p><table><tr><th>Pos</th><th>No.</th>")
+                .append("<th>Learner</th><th>Stream</th>");
+        for (OverviewAnalytics.NamedRow subject : result.subjects) {
+            html.append("<th>").append(escapeHtml(subject.shortLabel()))
+                    .append("</th>");
+        }
+        html.append("<th>").append(escapeHtml(result.rankingLabel))
+                .append("</th><th>Dev</th><th>Level</th></tr>");
+        boolean pointsMode = "points".equals(state.rankingMode);
+        for (AnalysisAnalytics.LearnerRowOut row
+                : filteredRanking(state, result)) {
+            html.append("<tr><td>")
+                    .append(row.position == 0 ? "—" : row.position)
+                    .append("</td><td>")
+                    .append(escapeHtml(row.board.learner.roll))
+                    .append("</td><td>")
+                    .append(escapeHtml(row.board.learner.name))
+                    .append("</td><td>")
+                    .append(escapeHtml(row.board.streamName))
+                    .append("</td>");
+            for (Double score : row.subjectScores) {
+                html.append("<td>").append(score == null ? "—"
+                        : state.examId == null
+                                ? String.format(Locale.US, "%.0f", score)
+                                : trimScore(score)).append("</td>");
+            }
+            html.append("<td>").append(AnalysisAnalytics.fmtDigits(
+                    row.rankingScore, pointsMode ? 0 : 2)).append("</td>");
+            html.append("<td>").append(row.rankingScore == null
+                    || result.rankingMean == null ? "—"
+                    : String.format(Locale.US, "%.1f",
+                            row.rankingScore - result.rankingMean))
+                    .append("</td>");
+            html.append("<td>").append(escapeHtml(
+                    row.board.level == null ? "—" : row.board.level))
+                    .append("</td></tr>");
+        }
+        html.append("</table></body></html>");
+        android.webkit.WebView webView = new android.webkit.WebView(host);
+        webView.setWebViewClient(new android.webkit.WebViewClient() {
+            @Override public void onPageFinished(
+                    android.webkit.WebView view, String url) {
+                android.print.PrintManager manager =
+                        (android.print.PrintManager) host.getSystemService(
+                                android.content.Context.PRINT_SERVICE);
+                if (manager != null) {
+                    manager.print("Analysis",
+                            view.createPrintDocumentAdapter("Analysis"),
+                            new android.print.PrintAttributes.Builder()
+                                    .setMediaSize(android.print
+                                            .PrintAttributes.MediaSize
+                                            .ISO_A4.asLandscape())
+                                    .build());
+                    host.showMessage(
+                            "Print dialog opened for the class "
+                                    + "analysis.");
+                } else {
+                    host.showMessage(
+                            "Printing is unavailable on this device.");
+                }
+            }
+        });
+        webView.loadDataWithBaseURL(null, html.toString(), "text/html",
+                "UTF-8", null);
+    }
+
+    private static String escapeHtml(String value) {
+        if (value == null) return "";
+        return value.replace("&", "&amp;").replace("<", "&lt;")
+                .replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
+    // ------------------------------------------------------------------
+    // Mark lists / Students progress / My results
+    // (only these sections of ParityScreens were edited in this tranche)
+    // ------------------------------------------------------------------
+
+    private interface DbWork<T> {
+        T run(MukuyuNativeDatabase database) throws Exception;
+    }
+
+    /** Load from Room off the main thread (marklists/progress/results). */
+
+    private android.widget.Spinner labelledSpinner(LinearLayout parent,
+                                                   String label,
+                                                   List<String> options) {
+        TextView caption = PortalUi.filterLabel(host, label);
+        PortalUi.topMargin(caption, 12);
+        parent.addView(caption);
+        android.widget.Spinner spinner = new android.widget.Spinner(host);
+        PortalUi.styleSpinner(spinner);
+        PortalUi.topMargin(spinner, 4);
+        spinner.setContentDescription(label);
+        spinner.setAdapter(PortalUi.spinnerAdapter(host, options));
+        parent.addView(spinner);
+        return spinner;
+    }
+
+    private static String scoreText(Double score) {
+        if (score == null) return "";
+        return score.doubleValue() == Math.floor(score.doubleValue())
+                ? Long.toString(Math.round(score.doubleValue()))
+                : String.format(java.util.Locale.US, "%.1f", score);
+    }
+
+    private static int rollValue(String roll) {
+        if (roll == null) return Integer.MAX_VALUE;
+        try {
+            double value = Double.parseDouble(roll.trim());
+            return value == Math.floor(value) && value >= 1
+                    ? (int) value : Integer.MAX_VALUE;
+        } catch (NumberFormatException e) {
+            return Integer.MAX_VALUE;
+        }
+    }
+
+    private static String safe(String value) {
+        return value == null ? "" : value;
+    }
+
+    // ------------------------------------------------------------------
+    // Mark lists: compact download form, NO preview table (portal)
+    // ------------------------------------------------------------------
 
     View markLists() {
         LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("MARK LISTS"));
         column.addView(host.heading("Mark lists"));
-        column.addView(host.bodyText("Class merit from marks on this "
-                + "device. Learners with no recorded marks are unranked, "
-                + "never last with zero."));
-        final LinearLayout body = new LinearLayout(host);
-        body.setOrientation(LinearLayout.VERTICAL);
+        column.addView(host.bodyText("Download the complete stream "
+                + "roster as a paginated PDF or a real Excel workbook. "
+                + "Choose page orientation for either format."));
         final TextView status = host.bodyText("");
-        column.addView(picker("marklists", () -> loadMarkList(status, body),
+        final TextView rosterLine = host.bodyText("");
+        final List<ShellDataGateway.Option> subjectOptions =
+                new ArrayList<ShellDataGateway.Option>();
+        final android.widget.Spinner[] subjectSpinner =
+                new android.widget.Spinner[1];
+        final android.widget.Spinner[] orientationSpinner =
+                new android.widget.Spinner[1];
+        final android.widget.CheckBox[] includeMarks =
+                new android.widget.CheckBox[1];
+        final EditText[] blankRowsField = new EditText[1];
+        final Runnable[] refreshRoster = new Runnable[1];
+        refreshRoster[0] = new Runnable() {
+            @Override public void run() {
+                ShellSelection selection = host.selection;
+                if (selection.gradeId == null
+                        || selection.streamId == null) {
+                    rosterLine.setText("Choose grade and stream.");
+                    return;
+                }
+                final String gradeId = selection.gradeId;
+                final String streamId = selection.streamId;
+                loadDb(status, database -> database.learnerDao()
+                                .classRosterCount(host.accountId, gradeId,
+                                        streamId),
+                        count -> rosterLine.setText(count
+                                + " learner(s) in this stream will be "
+                                + "included. Long lists automatically "
+                                + "continue on additional PDF pages."));
+            }
+        };
+        column.addView(picker("marklists", refreshRoster[0],
                 ShellSelectionView.Field.YEAR, ShellSelectionView.Field.TERM,
                 ShellSelectionView.Field.GRADE, ShellSelectionView.Field.STREAM,
                 ShellSelectionView.Field.EXAM));
+        LinearLayout card = PortalUi.card(host);
+        PortalUi.topMargin(card, 16);
+        column.addView(card);
+        List<String> subjectLabels = new ArrayList<String>();
+        subjectLabels.add("All subjects");
+        subjectSpinner[0] = labelledSpinner(card, "Subject", subjectLabels);
+        List<String> orientations = new ArrayList<String>();
+        orientations.add("Portrait");
+        orientations.add("Landscape");
+        orientationSpinner[0] = labelledSpinner(card, "Page orientation",
+                orientations);
+        orientationSpinner[0].setSelection(1);
+        includeMarks[0] = new android.widget.CheckBox(host);
+        includeMarks[0].setText("Include marks already entered");
+        includeMarks[0].setTextSize(14);
+        includeMarks[0].setTextColor(BrandTokens.INK);
+        includeMarks[0].setTypeface(PortalUi.sans(host, 400));
+        includeMarks[0].setChecked(true);
+        includeMarks[0].setMinHeight(host.dp(48));
+        PortalUi.topMargin(includeMarks[0], 8);
+        card.addView(includeMarks[0]);
+        TextView blankLabel = PortalUi.filterLabel(host,
+                "Extra blank rows");
+        PortalUi.topMargin(blankLabel, 12);
+        card.addView(blankLabel);
+        blankRowsField[0] = new EditText(host);
+        blankRowsField[0].setText("0");
+        blankRowsField[0].setInputType(
+                android.text.InputType.TYPE_CLASS_NUMBER);
+        blankRowsField[0].setContentDescription("Extra blank rows");
+        PortalUi.styleInput(blankRowsField[0]);
+        PortalUi.topMargin(blankRowsField[0], 4);
+        card.addView(blankRowsField[0]);
+        column.addView(rosterLine);
         column.addView(status);
-        column.addView(body);
-        loadMarkList(status, body);
+        Button downloadPdf = PortalUi.downloadButton(host,
+                "Download PDF mark list", BrandTokens.DOWNLOAD_ROSE);
+        downloadPdf.setOnClickListener(view -> downloadMarkList(status,
+                subjectOptions, subjectSpinner[0], orientationSpinner[0],
+                includeMarks[0], blankRowsField[0], true));
+        column.addView(downloadPdf);
+        Button downloadExcel = PortalUi.downloadButton(host,
+                "Download Excel workbook (.xlsx)",
+                BrandTokens.DOWNLOAD_BLUE);
+        downloadExcel.setOnClickListener(view -> downloadMarkList(status,
+                subjectOptions, subjectSpinner[0], orientationSpinner[0],
+                includeMarks[0], blankRowsField[0], false));
+        column.addView(downloadExcel);
+        if (host.gateway != null) {
+            host.gateway.loadStructure(
+                    new ShellDataGateway.Callback<
+                            ShellDataGateway.Structure>() {
+                        @Override public void onResult(
+                                ShellDataGateway.Structure structure) {
+                            subjectOptions.clear();
+                            List<String> labels =
+                                    new ArrayList<String>();
+                            labels.add("All subjects");
+                            if (structure.subjects != null) {
+                                subjectOptions.addAll(structure.subjects);
+                                for (ShellDataGateway.Option subject
+                                        : structure.subjects) {
+                                    labels.add(subject.label);
+                                }
+                            }
+                            subjectSpinner[0].setAdapter(
+                                    PortalUi.spinnerAdapter(host, labels));
+                        }
+                        @Override public void onError(String message) {
+                            status.setText(message);
+                        }
+                    });
+        }
+        refreshRoster[0].run();
         return host.scroll(column);
     }
 
-    private void loadMarkList(final TextView status, final LinearLayout body) {
-        ShellSelection selection = host.selection;
-        if (selection.gradeId == null || selection.streamId == null) {
-            status.setText("Choose class and stream to load the mark list.");
+    private void downloadMarkList(final TextView status,
+            final List<ShellDataGateway.Option> subjectOptions,
+            final android.widget.Spinner subjectSpinner,
+            final android.widget.Spinner orientationSpinner,
+            final android.widget.CheckBox includeMarks,
+            final EditText blankRowsField, final boolean pdf) {
+        final ShellSelection selection = host.selection.copy();
+        if (selection.gradeId == null || selection.streamId == null
+                || selection.yearId == null || selection.termId == null
+                || selection.examId == null) {
+            status.setText("Choose year, term, grade, stream and "
+                    + "assessment first.");
             return;
         }
-        if (!periodChosen(status)) return;
-        final ShellSelection chosen = selection.copy();
-        load(status, repository -> repository.markList(chosen.gradeId,
-                        chosen.streamId, chosen.yearId, chosen.termId,
-                        chosen.examId),
-                data -> {
-                    body.removeAllViews();
-                    LinearLayout summary = sectionCard("MARK LIST",
-                            chosen.classLabel() + " \u00b7 "
-                                    + periodLabel(chosen),
-                            data.recordedMarks + " of " + data.expectedMarks
-                                    + " expected scores are in"
-                                    + percentSuffix(data.recordedMarks,
-                                            data.expectedMarks) + ".");
-                    LinearLayout tiles = PortalUi.row(host);
-                    PortalUi.topMargin(tiles, 12);
-                    tile(tiles, "Learners", Integer.toString(data.learnerCount));
-                    tile(tiles, "Class mean",
-                            ParityAnalytics.formatMean(data.classMean));
-                    summary.addView(tiles);
-                    body.addView(summary);
-
-                    DenseTableView table = new DenseTableView(host);
-                    table.setCompact(host.flags.compactDensity());
-                    table.setZoom(host.flags.tableZoom());
-                    List<String[]> rows = new ArrayList<String[]>();
-                    for (MarksCalculator.LearnerResult result : data.merit) {
-                        rows.add(new String[]{
-                                result.position == 0 ? "\u2014"
-                                        : Integer.toString(result.position),
-                                result.fullName,
-                                ParityAnalytics.formatScore(result.total),
-                                ParityAnalytics.formatMean(result.average),
-                                result.grade == null ? "\u2014" : result.grade,
-                                Integer.toString(result.recordedCount)});
+        int blankRows = 0;
+        try {
+            blankRows = Integer.parseInt(
+                    blankRowsField.getText().toString().trim());
+        } catch (Exception ignored) {
+            blankRows = 0;
+        }
+        final int extraBlankRows = Math.max(0, Math.min(40, blankRows));
+        final boolean filled = includeMarks.isChecked();
+        final boolean landscape =
+                orientationSpinner.getSelectedItemPosition() == 1;
+        int subjectIndex = subjectSpinner.getSelectedItemPosition() - 1;
+        final String subjectId = subjectIndex >= 0
+                && subjectIndex < subjectOptions.size()
+                ? subjectOptions.get(subjectIndex).id : null;
+        final String subjectLabel = subjectIndex >= 0
+                && subjectIndex < subjectOptions.size()
+                ? subjectOptions.get(subjectIndex).label : "All subjects";
+        status.setText(pdf ? "Preparing PDF mark list\u2026"
+                : "Preparing Excel workbook\u2026");
+        loadDb(status, database -> {
+            List<com.mukuyujuniorschool.portal.structured.LearnerEntity>
+                    roster = new ArrayList<
+                    com.mukuyujuniorschool.portal.structured.LearnerEntity>(
+                    database.learnerDao().classRosterPage(host.accountId,
+                            selection.gradeId, selection.streamId,
+                            20000, 0));
+            java.util.Collections.sort(roster,
+                    new java.util.Comparator<
+                            com.mukuyujuniorschool.portal.structured
+                                    .LearnerEntity>() {
+                        @Override public int compare(
+                                com.mukuyujuniorschool.portal.structured
+                                        .LearnerEntity a,
+                                com.mukuyujuniorschool.portal.structured
+                                        .LearnerEntity b) {
+                            int byRoll = Integer.compare(rollValue(a.roll),
+                                    rollValue(b.roll));
+                            return byRoll != 0 ? byRoll
+                                    : safe(a.fullName).compareToIgnoreCase(
+                                            safe(b.fullName));
+                        }
+                    });
+            List<com.mukuyujuniorschool.portal.structured.SubjectEntity>
+                    subjects = database.structureDao().subjectsPage(
+                            host.accountId, 500, 0);
+            Map<String, Double> scores =
+                    new java.util.HashMap<String, Double>();
+            if (filled) {
+                for (com.mukuyujuniorschool.portal.structured.MarkEntity
+                        mark : database.marksDao().marksForPeriodExam(
+                                host.accountId, selection.yearId,
+                                selection.termId, selection.examId,
+                                20000, 0)) {
+                    if (mark.score != null) {
+                        scores.put(mark.learnerId + "|" + mark.subjectId,
+                                mark.score);
                     }
-                    table.setData(new String[]{"Position", "Learner", "Total",
-                            "Average", "Level", "Subjects"}, rows);
-                    LinearLayout tableCard = sectionCard("MERIT LIST",
-                            "Best to lowest",
-                            "Totals and averages cover recorded marks only.");
-                    tableCard.addView(table, new LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            host.dp(Math.min(420,
-                                    72 + rows.size() * 48))));
-                    body.addView(tableCard);
-
-                    LinearLayout subjects = sectionCard("SUBJECT MEANS",
-                            chosen.classLabel() + " subject means",
-                            "Best first; no mean means no marks yet.");
-                    for (ParityAnalytics.GroupMean mean : data.subjectMeans) {
-                        subjects.addView(barRow(mean));
+                }
+            }
+            com.mukuyujuniorschool.portal.reports.MarkListFileWriter.Sheet
+                    sheet = new com.mukuyujuniorschool.portal.reports
+                            .MarkListFileWriter.Sheet();
+            com.mukuyujuniorschool.portal.structured.SchoolProfileEntity
+                    profile = database.structureDao().schoolProfile(
+                            host.accountId);
+            if (profile != null && profile.name != null
+                    && !profile.name.trim().isEmpty()) {
+                sheet.schoolName = profile.name.trim();
+            }
+            sheet.title = safe(selection.gradeLabel) + " "
+                    + safe(selection.streamLabel) + " mark list";
+            sheet.subtitle = safe(selection.termLabel) + " "
+                    + safe(selection.yearLabel) + " \u00b7 "
+                    + safe(selection.examLabel) + " \u00b7 " + subjectLabel;
+            sheet.landscape = landscape;
+            sheet.blankRows = extraBlankRows;
+            List<String> headers = new ArrayList<String>();
+            headers.add("Roll");
+            headers.add("Admission Number");
+            headers.add("Learner Name");
+            headers.add("Gender");
+            if (subjectId != null) {
+                headers.add("Score");
+            } else {
+                for (com.mukuyujuniorschool.portal.structured.SubjectEntity
+                        subject : subjects) {
+                    headers.add(subject.name);
+                }
+            }
+            sheet.headers = headers.toArray(new String[0]);
+            sheet.rows = new ArrayList<String[]>();
+            for (com.mukuyujuniorschool.portal.structured.LearnerEntity
+                    learner : roster) {
+                List<String> row = new ArrayList<String>();
+                row.add(rollValue(learner.roll) == Integer.MAX_VALUE
+                        ? "" : learner.roll.trim());
+                row.add(safe(learner.admissionNumber));
+                row.add(safe(learner.fullName));
+                row.add(safe(learner.gender));
+                if (subjectId != null) {
+                    row.add(scoreText(scores.get(
+                            learner.id + "|" + subjectId)));
+                } else {
+                    for (com.mukuyujuniorschool.portal.structured
+                            .SubjectEntity subject : subjects) {
+                        row.add(scoreText(scores.get(
+                                learner.id + "|" + subject.id)));
                     }
-                    body.addView(subjects);
-                });
+                }
+                sheet.rows.add(row.toArray(new String[0]));
+            }
+            String stem = (safe(selection.gradeLabel) + "-"
+                    + safe(selection.streamLabel) + "-"
+                    + safe(selection.yearLabel) + "-"
+                    + safe(selection.termLabel) + "-"
+                    + (subjectId == null ? "all" : subjectLabel)
+                    + "-marklist").replaceAll("[^A-Za-z0-9._-]+", "_");
+            if (pdf) {
+                java.io.File file = com.mukuyujuniorschool.portal.reports
+                        .MarkListFileWriter.writePdf(host, sheet,
+                                stem + ".pdf");
+                com.mukuyujuniorschool.portal.reports.ReportFileActions
+                        .saveToDownloads(host, file, stem + ".pdf",
+                                "application/pdf");
+                return "PDF mark list downloaded in "
+                        + (landscape ? "landscape" : "portrait")
+                        + " orientation with " + roster.size()
+                        + " learner row(s), saved to Downloads/"
+                        + "Mukuyu Junior School.";
+            }
+            java.io.File file = com.mukuyujuniorschool.portal.reports
+                    .ReportFileActions.reportFile(host, stem + ".xlsx");
+            java.io.FileOutputStream out =
+                    new java.io.FileOutputStream(file);
+            try {
+                out.write(com.mukuyujuniorschool.portal.reports
+                        .MarkListFileWriter.xlsxBytes(sheet));
+            } finally {
+                out.close();
+            }
+            com.mukuyujuniorschool.portal.reports.ReportFileActions
+                    .saveToDownloads(host, file, stem + ".xlsx",
+                            "application/vnd.openxmlformats-officedocument"
+                                    + ".spreadsheetml.sheet");
+            return "Excel workbook downloaded with " + roster.size()
+                    + " learner row(s), saved to Downloads/"
+                    + "Mukuyu Junior School.";
+        }, message -> status.setText(message));
+    }
+
+    // ------------------------------------------------------------------
+    // Students progress: portal filter card + exam columns table
+    // ------------------------------------------------------------------
+
+    private static final class ProgressData {
+        List<String> examLabels = new ArrayList<String>();
+        // Each row: name, admission, grade, stream, values..., change
+        List<String[]> tableRows = new ArrayList<String[]>();
+        List<String[]> csvRows = new ArrayList<String[]>();
+        List<String[]> pdfRows = new ArrayList<String[]>();
+        List<String> gradeIds = new ArrayList<String>();
+        List<String> streamIds = new ArrayList<String>();
+        String strip = "";
+        int studentCount;
     }
 
     View studentsProgress() {
         LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("STUDENTS PROGRESS"));
+        column.addView(PortalUi.eyebrow(host, "TEACHER AND ADMIN VIEW",
+                0xFF047857));
         column.addView(host.heading("Students progress"));
-        column.addView(host.bodyText("One learner across every term on "
-                + "this device."));
+        column.addView(host.bodyText("Compare students across any "
+                + "combination of academic years, terms, exams, subjects, "
+                + "grades, and streams. Positive change compares the "
+                + "first selected exam with the latest selected exam."));
+        final TextView pill = PortalUi.chip(host, "0 students",
+                0xFFD1FAE5, 0xFF065F46);
+        PortalUi.topMargin(pill, 8);
+        column.addView(pill);
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
-        column.addView(picker("students-progress",
-                () -> loadProgress(status, body),
-                ShellSelectionView.Field.GRADE, ShellSelectionView.Field.STREAM,
-                ShellSelectionView.Field.LEARNER));
+        final List<ShellDataGateway.Option> subjectOptions =
+                new ArrayList<ShellDataGateway.Option>();
+        final android.widget.Spinner[] subjectSpinner =
+                new android.widget.Spinner[1];
+        final ProgressData[] current = new ProgressData[1];
+        final Runnable[] reload = new Runnable[1];
+        reload[0] = new Runnable() {
+            @Override public void run() {
+                loadProgress(status, body, pill, subjectOptions,
+                        subjectSpinner[0], current);
+            }
+        };
+        column.addView(picker("students-progress", reload[0],
+                ShellSelectionView.Field.YEAR, ShellSelectionView.Field.TERM,
+                ShellSelectionView.Field.GRADE,
+                ShellSelectionView.Field.STREAM));
+        LinearLayout card = PortalUi.card(host);
+        PortalUi.topMargin(card, 16);
+        column.addView(card);
+        List<String> subjectLabels = new ArrayList<String>();
+        subjectLabels.add("All subjects (overall)");
+        subjectSpinner[0] = labelledSpinner(card, "Subject",
+                subjectLabels);
+        subjectSpinner[0].setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            android.widget.AdapterView<?> parent, View view,
+                            int position, long id) {
+                        reload[0].run();
+                    }
+                    @Override public void onNothingSelected(
+                            android.widget.AdapterView<?> parent) { }
+                });
+        TextView note = PortalUi.muted(host,
+                "Tap a selector to check or uncheck as many years, "
+                        + "terms, and exams as needed. On this device one "
+                        + "year and term are chosen above and every exam "
+                        + "for the term is shown.");
+        note.setTextSize(12);
+        PortalUi.topMargin(note, 8);
+        card.addView(note);
+        String[][] downloads = {
+                {"Download class progress CSV", "class", "csv"},
+                {"Download stream progress CSV", "stream", "csv"},
+                {"Download grade progress CSV", "grade", "csv"},
+                {"Download class progress PDF", "class", "pdf"},
+                {"Download stream progress PDF", "stream", "pdf"},
+                {"Download grade progress PDF", "grade", "pdf"}};
+        int[] colours = {BrandTokens.DOWNLOAD_GREEN,
+                BrandTokens.DOWNLOAD_BLUE, 0xFF6D28D9,
+                BrandTokens.DOWNLOAD_ROSE, BrandTokens.DOWNLOAD_ROSE,
+                BrandTokens.DOWNLOAD_ROSE};
+        for (int i = 0; i < downloads.length; i++) {
+            final String scope = downloads[i][1];
+            final boolean pdf = "pdf".equals(downloads[i][2]);
+            Button button = PortalUi.downloadButton(host, downloads[i][0],
+                    colours[i]);
+            button.setOnClickListener(view -> downloadProgress(status,
+                    current[0], scope, pdf));
+            card.addView(button);
+        }
         column.addView(status);
         column.addView(body);
-        loadProgress(status, body);
+        column.addView(host.bodyText("Progress and downloads use every "
+                + "selected year\u2013term\u2013exam combination. Student "
+                + "results remain subject to the existing marks-view "
+                + "permissions."));
+        if (host.gateway != null) {
+            host.gateway.loadStructure(
+                    new ShellDataGateway.Callback<
+                            ShellDataGateway.Structure>() {
+                        @Override public void onResult(
+                                ShellDataGateway.Structure structure) {
+                            subjectOptions.clear();
+                            List<String> labels =
+                                    new ArrayList<String>();
+                            labels.add("All subjects (overall)");
+                            if (structure.subjects != null) {
+                                subjectOptions.addAll(structure.subjects);
+                                for (ShellDataGateway.Option subject
+                                        : structure.subjects) {
+                                    labels.add(subject.label);
+                                }
+                            }
+                            subjectSpinner[0].setAdapter(
+                                    PortalUi.spinnerAdapter(host, labels));
+                        }
+                        @Override public void onError(String message) {
+                            status.setText(message);
+                        }
+                    });
+        }
+        reload[0].run();
         return host.scroll(column);
     }
 
-    private void loadProgress(final TextView status, final LinearLayout body) {
-        if (host.selection.learnerId == null) {
-            status.setText("Choose class, stream and learner.");
+    private void loadProgress(final TextView status,
+            final LinearLayout body, final TextView pill,
+            final List<ShellDataGateway.Option> subjectOptions,
+            final android.widget.Spinner subjectSpinner,
+            final ProgressData[] current) {
+        final ShellSelection selection = host.selection.copy();
+        if (selection.yearId == null || selection.termId == null
+                || selection.gradeId == null
+                || selection.streamId == null) {
+            status.setText("Choose year, term, grade and stream.");
             return;
         }
-        final String learnerId = host.selection.learnerId;
-        load(status, repository -> repository.progress(learnerId), data -> {
+        int subjectIndex = subjectSpinner == null ? -1
+                : subjectSpinner.getSelectedItemPosition() - 1;
+        final String subjectId = subjectIndex >= 0
+                && subjectIndex < subjectOptions.size()
+                ? subjectOptions.get(subjectIndex).id : null;
+        final String subjectLabel = subjectIndex >= 0
+                && subjectIndex < subjectOptions.size()
+                ? subjectOptions.get(subjectIndex).label
+                : "All subjects (overall)";
+        status.setText("Loading records from this device\u2026");
+        loadDb(status, database -> {
+            ProgressData data = new ProgressData();
+            List<com.mukuyujuniorschool.portal.structured.ExamEntity>
+                    exams = database.structureDao().exams(host.accountId);
+            Map<String, String> gradeNames =
+                    new java.util.HashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.GradeEntity grade
+                    : database.structureDao().grades(host.accountId)) {
+                gradeNames.put(grade.id, grade.name);
+            }
+            Map<String, String> streamNames =
+                    new java.util.HashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.StreamEntity stream
+                    : database.structureDao().streams(host.accountId)) {
+                streamNames.put(stream.id, stream.name);
+            }
+            // learner|exam -> recorded scores (missing excluded)
+            Map<String, List<Double>> scores =
+                    new java.util.HashMap<String, List<Double>>();
+            for (com.mukuyujuniorschool.portal.structured.ExamEntity exam
+                    : exams) {
+                data.examLabels.add(safe(selection.yearLabel) + " \u00b7 "
+                        + safe(selection.termLabel) + " \u00b7 "
+                        + exam.name);
+                for (com.mukuyujuniorschool.portal.structured.MarkEntity
+                        mark : database.marksDao().marksForPeriodExam(
+                                host.accountId, selection.yearId,
+                                selection.termId, exam.id, 20000, 0)) {
+                    if (mark.score == null) continue;
+                    if (subjectId != null
+                            && !subjectId.equals(mark.subjectId)) {
+                        continue;
+                    }
+                    String key = mark.learnerId + "|" + exam.id;
+                    List<Double> values = scores.get(key);
+                    if (values == null) {
+                        values = new ArrayList<Double>();
+                        scores.put(key, values);
+                    }
+                    values.add(mark.score);
+                }
+            }
+            List<com.mukuyujuniorschool.portal.structured.LearnerEntity>
+                    learners = database.learnerDao().learnersForGrade(
+                            host.accountId, selection.gradeId, 20000, 0);
+            for (com.mukuyujuniorschool.portal.structured.LearnerEntity
+                    learner : learners) {
+                if (!"active".equals(safe(learner.status))
+                        && !safe(learner.status).isEmpty()) {
+                    continue;
+                }
+                List<Double> values = new ArrayList<Double>();
+                for (com.mukuyujuniorschool.portal.structured.ExamEntity
+                        exam : exams) {
+                    List<Double> recorded = scores.get(
+                            learner.id + "|" + exam.id);
+                    if (recorded == null || recorded.isEmpty()) {
+                        values.add(null);
+                    } else {
+                        double sum = 0;
+                        for (Double value : recorded) sum += value;
+                        values.add(sum / recorded.size());
+                    }
+                }
+                Double first = null;
+                Double last = null;
+                int recordedCount = 0;
+                for (Double value : values) {
+                    if (value != null) {
+                        if (first == null) first = value;
+                        last = value;
+                        recordedCount++;
+                    }
+                }
+                Double change = recordedCount > 1 && first != null
+                        && last != null ? last - first : null;
+                String gradeName = safe(gradeNames.get(learner.gradeId));
+                String streamName = safe(streamNames.get(learner.streamId));
+                boolean inStream = selection.streamId.equals(
+                        learner.streamId);
+                List<String> table = new ArrayList<String>();
+                table.add(safe(learner.fullName) + "\n"
+                        + (learner.admissionNumber == null
+                                || learner.admissionNumber.trim().isEmpty()
+                                ? "No admission number"
+                                : learner.admissionNumber));
+                table.add(safe(selection.yearLabel) + ": " + gradeName
+                        + " \u00b7 " + (streamName.isEmpty()
+                                ? "No stream" : streamName));
+                List<String> csv = new ArrayList<String>();
+                csv.add(safe(learner.fullName));
+                csv.add(safe(learner.admissionNumber));
+                csv.add(gradeName);
+                csv.add(streamName);
+                csv.add(subjectLabel);
+                List<String> pdf = new ArrayList<String>();
+                pdf.add(safe(learner.fullName));
+                pdf.add(gradeName + " / " + streamName);
+                for (Double value : values) {
+                    table.add(value == null ? "\u2014"
+                            : String.format(java.util.Locale.US, "%.1f",
+                                    value));
+                    csv.add(value == null ? ""
+                            : String.format(java.util.Locale.US, "%.1f",
+                                    value));
+                    pdf.add(value == null ? "\u2014"
+                            : String.format(java.util.Locale.US, "%.1f",
+                                    value));
+                }
+                String changeText = change == null ? "\u2014"
+                        : (change >= 0 ? "+" : "")
+                                + String.format(java.util.Locale.US,
+                                        "%.1f", change);
+                table.add(changeText);
+                csv.add(change == null ? ""
+                        : String.format(java.util.Locale.US, "%.1f",
+                                change));
+                pdf.add(changeText);
+                // Scope tag in last hidden position is avoided: rows
+                // are filtered by caller scope below via stream/grade
+                // names stored in csv row.
+                if (inStream) {
+                    data.tableRows.add(table.toArray(new String[0]));
+                    data.studentCount++;
+                }
+                data.csvRows.add(csv.toArray(new String[0]));
+                data.pdfRows.add(pdf.toArray(new String[0]));
+                data.gradeIds.add(safe(learner.gradeId));
+                data.streamIds.add(safe(learner.streamId));
+            }
+            data.strip = "Showing " + (subjectId == null
+                    ? "all subjects (overall)" : subjectLabel)
+                    + " across " + exams.size() + " selected exam"
+                    + (exams.size() == 1 ? "" : "s");
+            return data;
+        }, data -> {
+            current[0] = data;
+            status.setText("");
+            pill.setText(data.studentCount + " students");
             body.removeAllViews();
-            if (data.learnerName == null) {
-                body.addView(sectionCard("STUDENTS PROGRESS",
-                        "Learner not on this device",
-                        "This learner is not in the synced records yet. "
-                                + "Sync online, then try again."));
-                return;
+            LinearLayout card = PortalUi.card(host);
+            card.setPadding(0, 0, 0, 0);
+            PortalUi.topMargin(card, 16);
+            TextView strip = PortalUi.bodySemibold(host, data.strip);
+            strip.setTextSize(12);
+            strip.setTextColor(0xFF065F46);
+            strip.setBackgroundColor(0xFFF0FDF4);
+            strip.setPadding(host.dp(12), host.dp(8), host.dp(12),
+                    host.dp(8));
+            card.addView(strip);
+            List<String> headers = new ArrayList<String>();
+            headers.add("Student");
+            headers.add("Grade / stream by year");
+            headers.addAll(data.examLabels);
+            headers.add("Change");
+            List<String[]> rows = data.tableRows;
+            if (rows.isEmpty() || data.examLabels.isEmpty()) {
+                rows = new ArrayList<String[]>();
+                String[] empty = new String[headers.size()];
+                empty[0] = data.examLabels.isEmpty()
+                        ? "Select at least one academic year, term, "
+                                + "and exam."
+                        : "No students or recorded exam marks match "
+                                + "this scope yet.";
+                for (int i = 1; i < empty.length; i++) empty[i] = "";
+                rows.add(empty);
             }
-            LinearLayout summary = sectionCard("LEARNER FOCUS",
-                    data.learnerName, data.classLabel);
-            LinearLayout tiles = PortalUi.row(host);
-            PortalUi.topMargin(tiles, 12);
-            tile(tiles, "Overall mean",
-                    ParityAnalytics.formatMean(data.overallMean));
-            tile(tiles, "Attendance", ParityAnalytics.attendanceFraction(
-                    data.attendancePresent, data.attendanceRecorded));
-            summary.addView(tiles);
-            summary.addView(host.bodyText(data.recordedMarks
-                    + " recorded marks on this device. Attendance is a "
-                    + "fraction of recorded days, present or late."));
-            body.addView(summary);
-
-            LinearLayout trend = sectionCard("PROGRESS",
-                    "Mean by term and exam",
-                    "Oldest first, from recorded marks only.");
-            if (data.periodMeans.isEmpty()) {
-                trend.addView(host.bodyText("No marks recorded yet."));
-            }
-            if (!data.periodMeans.isEmpty()) {
-                List<String[]> tableRows = new ArrayList<String[]>();
-                for (ParityAnalytics.GroupMean mean : data.periodMeans) {
-                    tableRows.add(new String[]{mean.label,
-                            ParityAnalytics.formatMean(mean.mean),
-                            Integer.toString(mean.recorded)});
-                }
-                trend.addView(table(new String[]{"Term / exam", "Mean",
-                        "Marks"}, tableRows),
-                        new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                host.dp(Math.min(420,
-                                        72 + tableRows.size() * 48))));
-            }
-            body.addView(trend);
-
-            LinearLayout subjects = sectionCard("SUBJECTS",
-                    "Strongest and focus next",
-                    "Subject means across every synced term, best first.");
-            if (data.subjectMeans.isEmpty()) {
-                subjects.addView(host.bodyText("No subject marks yet."));
-            }
-            if (!data.subjectMeans.isEmpty()) {
-                List<String[]> tableRows = new ArrayList<String[]>();
-                for (ParityAnalytics.GroupMean mean : data.subjectMeans) {
-                    tableRows.add(new String[]{mean.label,
-                            ParityAnalytics.formatMean(mean.mean),
-                            Integer.toString(mean.recorded)});
-                }
-                subjects.addView(table(new String[]{"Subject", "Mean",
-                        "Marks"}, tableRows),
-                        new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                host.dp(Math.min(420,
-                                        72 + tableRows.size() * 48))));
-            }
-            body.addView(subjects);
+            DenseTableView table = table(
+                    headers.toArray(new String[0]), rows);
+            card.addView(table, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    host.dp(Math.min(520, 96 + rows.size() * 56))));
+            body.addView(card);
         });
+    }
+
+    private void downloadProgress(final TextView status,
+            final ProgressData data, final String scope,
+            final boolean pdf) {
+        if (data == null) {
+            status.setText("Progress is still loading. Try again in a "
+                    + "moment.");
+            return;
+        }
+        final ShellSelection selection = host.selection.copy();
+        status.setText(pdf ? "Preparing PDF\u2026" : "Preparing CSV\u2026");
+        loadDb(status, database -> {
+            // Filter the grade-wide rows to the requested scope using
+            // the grade/stream names carried in each row.
+            List<String[]> csvRows = new ArrayList<String[]>();
+            List<String[]> pdfRows = new ArrayList<String[]>();
+            for (int i = 0; i < data.csvRows.size(); i++) {
+                String[] csv = data.csvRows.get(i);
+                boolean include;
+                if ("grade".equals(scope)) {
+                    include = safe(selection.gradeId).equals(
+                            data.gradeIds.get(i));
+                } else if ("stream".equals(scope)) {
+                    include = safe(selection.streamId).equals(
+                            data.streamIds.get(i));
+                } else {
+                    include = safe(selection.gradeId).equals(
+                            data.gradeIds.get(i))
+                            && safe(selection.streamId).equals(
+                                    data.streamIds.get(i));
+                }
+                if (include) {
+                    csvRows.add(csv);
+                    pdfRows.add(data.pdfRows.get(i));
+                }
+            }
+            com.mukuyujuniorschool.portal.reports.MarkListFileWriter.Sheet
+                    sheet = new com.mukuyujuniorschool.portal.reports
+                            .MarkListFileWriter.Sheet();
+            com.mukuyujuniorschool.portal.structured.SchoolProfileEntity
+                    profile = database.structureDao().schoolProfile(
+                            host.accountId);
+            if (profile != null && profile.name != null
+                    && !profile.name.trim().isEmpty()) {
+                sheet.schoolName = profile.name.trim();
+            }
+            String subject = csvRows.isEmpty() ? "All subjects (overall)"
+                    : csvRows.get(0)[4];
+            sheet.title = "Students progress \u00b7 " + subject;
+            sheet.subtitle = ("class".equals(scope) ? "Class"
+                    : "stream".equals(scope) ? "Stream" : "Grade")
+                    + " report \u00b7 " + csvRows.size() + " students \u00b7 "
+                    + data.examLabels.size() + " selected exams";
+            sheet.landscape = true;
+            String label = ("grade".equals(scope)
+                    ? safe(selection.gradeLabel)
+                    : "stream".equals(scope)
+                            ? safe(selection.streamLabel)
+                            : safe(selection.gradeLabel) + "-"
+                                    + safe(selection.streamLabel))
+                    .replaceAll("[^A-Za-z0-9]+", "-").toLowerCase(
+                            java.util.Locale.US);
+            String stem = "mukuyu-students-progress-" + scope + "-"
+                    + label;
+            if (pdf) {
+                List<String> headers = new ArrayList<String>();
+                headers.add("Student");
+                headers.add("Grade / stream");
+                headers.addAll(data.examLabels);
+                headers.add("Change");
+                sheet.headers = headers.toArray(new String[0]);
+                sheet.rows = pdfRows;
+                java.io.File file = com.mukuyujuniorschool.portal.reports
+                        .MarkListFileWriter.writePdf(host, sheet,
+                                stem + ".pdf");
+                com.mukuyujuniorschool.portal.reports.ReportFileActions
+                        .saveToDownloads(host, file, stem + ".pdf",
+                                "application/pdf");
+                return "Students progress PDF downloaded for the "
+                        + "selected " + scope + ", saved to Downloads/"
+                        + "Mukuyu Junior School.";
+            }
+            List<String> headers = new ArrayList<String>();
+            headers.add("Learner");
+            headers.add("Admission number");
+            headers.add("Grade");
+            headers.add("Stream");
+            headers.add("Subject");
+            headers.addAll(data.examLabels);
+            headers.add("Change");
+            sheet.headers = headers.toArray(new String[0]);
+            sheet.rows = csvRows;
+            java.io.File file = com.mukuyujuniorschool.portal.reports
+                    .ReportFileActions.reportFile(host, stem + ".csv");
+            java.io.FileOutputStream out =
+                    new java.io.FileOutputStream(file);
+            try {
+                out.write(com.mukuyujuniorschool.portal.reports
+                        .MarkListFileWriter.csv(sheet).getBytes("UTF-8"));
+            } finally {
+                out.close();
+            }
+            com.mukuyujuniorschool.portal.reports.ReportFileActions
+                    .saveToDownloads(host, file, stem + ".csv",
+                            "text/csv");
+            return "Students progress downloaded for the selected "
+                    + scope + ", saved to Downloads/Mukuyu Junior School.";
+        }, message -> status.setText(message));
+    }
+
+    // ------------------------------------------------------------------
+    // My results / family: report-card sheet from Room
+    // ------------------------------------------------------------------
+
+    private static final class FamilyData {
+        String learnerId;
+        String learnerName;
+        List<String> learnerIds = new ArrayList<String>();
+        List<String> learnerNames = new ArrayList<String>();
+        com.mukuyujuniorschool.portal.reports.ReportRepository.Bundle
+                bundle;
+        String message;
+        boolean noLinkedLearner;
     }
 
     View results() {
         LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("MY RESULTS"));
-        column.addView(host.heading("My results"));
-        column.addView(host.bodyText("Recorded marks from this device. "
-                + "Missing marks are not shown as zero."));
+        if ("student".equals(host.role)) {
+            LinearLayout banner = PortalUi.card(host);
+            banner.setOrientation(LinearLayout.HORIZONTAL);
+            banner.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            banner.setContentDescription(
+                    "Open my textbooks to see the books assigned to you");
+            TextView tile = new TextView(host);
+            tile.setBackground(PortalUi.rounded(BrandTokens.NAVY, 0,
+                    PortalUi.RADIUS_XL, host));
+            tile.setLayoutParams(new LinearLayout.LayoutParams(
+                    host.dp(48), host.dp(48)));
+            banner.addView(tile);
+            LinearLayout texts = new LinearLayout(host);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            texts.setPadding(host.dp(16), 0, 0, 0);
+            texts.addView(PortalUi.cardTitle(host, "My textbooks"));
+            TextView bannerSub = PortalUi.muted(host,
+                    "View the books your teachers have assigned to you.");
+            PortalUi.topMargin(bannerSub, 4);
+            texts.addView(bannerSub);
+            banner.addView(texts, PortalUi.weighted());
+            TextView arrow = PortalUi.bodySemibold(host, "\u2192");
+            arrow.setTextColor(BrandTokens.INFO);
+            banner.addView(arrow);
+            banner.setOnClickListener(view ->
+                    host.selectRoute("textbooks", true));
+            column.addView(banner);
+        }
+        final TextView slip = PortalUi.muted(host, "");
+        slip.setTextSize(12);
+        PortalUi.topMargin(slip, 16);
+        column.addView(slip);
+        column.addView(host.heading("parent".equals(host.role)
+                ? "Your children" : "My results"));
+        final TextView sub = host.bodyText("");
+        column.addView(sub);
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
-        column.addView(body);
         final TextView status = host.bodyText("");
+        final String[] selectedLearnerId = new String[1];
+        final android.widget.Spinner[] learnerSpinner =
+                new android.widget.Spinner[1];
+        final LinearLayout learnerHolder = new LinearLayout(host);
+        learnerHolder.setOrientation(LinearLayout.VERTICAL);
+        final Runnable[] reload = new Runnable[1];
+        reload[0] = new Runnable() {
+            @Override public void run() {
+                loadFamilyResults(status, body, slip, sub, learnerHolder,
+                        learnerSpinner, selectedLearnerId, reload[0]);
+            }
+        };
+        column.addView(picker("results", reload[0],
+                ShellSelectionView.Field.YEAR,
+                ShellSelectionView.Field.TERM));
+        column.addView(learnerHolder);
+        Button download = PortalUi.downloadButton(host,
+                "Download report card (PDF)", BrandTokens.DOWNLOAD_BLUE);
+        download.setOnClickListener(view -> familyReportFile(status,
+                selectedLearnerId[0], false));
+        column.addView(download);
+        Button print = PortalUi.secondaryButton(host,
+                "Print / Save as PDF");
+        print.setOnClickListener(view -> familyReportFile(status,
+                selectedLearnerId[0], true));
+        column.addView(print);
+        LinearLayout rangeCard = PortalUi.card(host);
+        PortalUi.topMargin(rangeCard, 16);
+        column.addView(rangeCard);
+        rangeCard.addView(PortalUi.cardTitle(host,
+                "Report-card download options"));
+        TextView rangeLabel = PortalUi.filterLabel(host, "Download range");
+        PortalUi.topMargin(rangeLabel, 12);
+        rangeCard.addView(rangeLabel);
+        android.widget.Spinner rangeSpinner =
+                new android.widget.Spinner(host);
+        PortalUi.styleSpinner(rangeSpinner);
+        PortalUi.topMargin(rangeSpinner, 4);
+        rangeSpinner.setContentDescription("Download range");
+        List<String> rangeOptions = new ArrayList<String>();
+        rangeOptions.add("Current selected term");
+        rangeSpinner.setAdapter(PortalUi.spinnerAdapter(host,
+                rangeOptions));
+        rangeCard.addView(rangeSpinner);
+        TextView rangeNote = PortalUi.muted(host,
+                "Whole academic year and chosen-terms combined reports "
+                        + "are generated in the online portal for now. "
+                        + "QR report links are not available offline "
+                        + "yet, so no QR box is shown on the sheet.");
+        rangeNote.setTextSize(12);
+        PortalUi.topMargin(rangeNote, 6);
+        rangeCard.addView(rangeNote);
         column.addView(status);
-        load(status, repository -> repository.results(), data -> {
-            if (data.noLinkedLearner) {
-                body.addView(unavailableCard("MY RESULTS",
-                        "No learner linked on this device",
-                        "This account has no learner linked in the synced "
-                                + "records yet, so there are no results to "
-                                + "show offline. Sync online or ask the "
-                                + "school office to link the learner.",
-                        "results"));
-                return;
-            }
-            LinearLayout summary = sectionCard("MY RESULTS", data.learnerName,
-                    data.classLabel);
-            LinearLayout tiles = PortalUi.row(host);
-            PortalUi.topMargin(tiles, 12);
-            tile(tiles, "Mean", ParityAnalytics.formatMean(data.mean));
-            tile(tiles, "Recorded marks", Integer.toString(data.rows.size()));
-            summary.addView(tiles);
-            body.addView(summary);
-            LinearLayout marks = sectionCard("MARKS", "Subject marks",
-                    "Every recorded mark on this device, by term.");
-            if (data.rows.isEmpty()) {
-                marks.addView(host.bodyText("No marks are recorded for "
-                        + "this learner on this device yet."));
-            }
-            if (!data.rows.isEmpty()) {
-                List<String[]> tableRows = new ArrayList<String[]>();
-                for (ParityRepository.ResultRow row : data.rows) {
-                    tableRows.add(new String[]{row.subjectName,
-                            row.periodLabel,
-                            ParityAnalytics.formatScore(row.score)
-                                    + levelSuffix(row.level)});
-                }
-                marks.addView(table(new String[]{"Subject", "Period",
-                        "Score"}, tableRows),
-                        new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                host.dp(Math.min(420,
-                                        72 + tableRows.size() * 48))));
-            }
-            body.addView(marks);
-            body.addView(host.actionButton("Documents",
-                    () -> host.selectRoute("documents", true)));
-        });
+        column.addView(body);
+        reload[0].run();
         return host.scroll(column);
     }
 
+    private void loadFamilyResults(final TextView status,
+            final LinearLayout body, final TextView slip,
+            final TextView sub, final LinearLayout learnerHolder,
+            final android.widget.Spinner[] learnerSpinner,
+            final String[] selectedLearnerId, final Runnable reload) {
+        final ShellSelection selection = host.selection.copy();
+        slip.setText("Official result slip \u00b7 "
+                + safe(selection.termLabel) + " "
+                + safe(selection.yearLabel));
+        if (selection.yearId == null || selection.termId == null) {
+            status.setText("Choose year and term.");
+            return;
+        }
+        status.setText("Loading records from this device\u2026");
+        loadDb(status, database -> {
+            FamilyData data = new FamilyData();
+            com.mukuyujuniorschool.portal.structured.AccountProfileEntity
+                    profile = database.accountDao().accountProfile(
+                            host.accountId);
+            List<String> ids = new ArrayList<String>();
+            if (profile != null && profile.learnerId != null
+                    && !profile.learnerId.isEmpty()) {
+                ids.add(profile.learnerId);
+            }
+            for (com.mukuyujuniorschool.portal.structured.ParentLinkEntity
+                    link : database.learnerDao().parentLinks(
+                            host.accountId)) {
+                if (link.learnerId != null && !link.learnerId.isEmpty()
+                        && !ids.contains(link.learnerId)) {
+                    ids.add(link.learnerId);
+                }
+            }
+            for (String id : ids) {
+                com.mukuyujuniorschool.portal.structured.LearnerEntity
+                        learner = database.learnerDao().learner(
+                                host.accountId, id);
+                if (learner != null) {
+                    data.learnerIds.add(learner.id);
+                    data.learnerNames.add(learner.fullName);
+                }
+            }
+            if (data.learnerIds.isEmpty()) {
+                data.noLinkedLearner = true;
+                return data;
+            }
+            data.learnerId = selectedLearnerId[0] != null
+                    && data.learnerIds.contains(selectedLearnerId[0])
+                    ? selectedLearnerId[0] : data.learnerIds.get(0);
+            data.learnerName = data.learnerNames.get(
+                    data.learnerIds.indexOf(data.learnerId));
+            List<String> examIds = new ArrayList<String>();
+            for (com.mukuyujuniorschool.portal.structured.ExamEntity exam
+                    : database.structureDao().exams(host.accountId)) {
+                examIds.add(exam.id);
+            }
+            if (examIds.isEmpty()) {
+                data.message = "No exams are saved on this device yet. "
+                        + "Sync first, then try again.";
+                return data;
+            }
+            com.mukuyujuniorschool.portal.reports.ReportRepository
+                    repository = new com.mukuyujuniorschool.portal.reports
+                            .ReportRepository(database, host.accountId,
+                                    com.mukuyujuniorschool.portal.reports
+                                            .ReportFlags.fromContext(host));
+            com.mukuyujuniorschool.portal.reports.ReportRepository.Options
+                    options = new com.mukuyujuniorschool.portal.reports
+                            .ReportRepository.Options();
+            options.generatedAtLabel = new java.text.SimpleDateFormat(
+                    "d MMM yyyy, HH:mm", java.util.Locale.UK).format(
+                            new java.util.Date());
+            try {
+                data.bundle = repository.individual(
+                        new com.mukuyujuniorschool.portal.reports
+                                .ReportPeriod(selection.yearId,
+                                        selection.termId, examIds),
+                        data.learnerId, options);
+            } catch (Exception failure) {
+                String message = failure.getMessage();
+                data.message = message != null
+                        && message.contains("No marks are recorded")
+                        ? "Marks for this term have not been entered."
+                        : message;
+            }
+            return data;
+        }, data -> {
+            body.removeAllViews();
+            status.setText("");
+            if (data.noLinkedLearner) {
+                sub.setText("");
+                body.addView(unavailableCard("MY RESULTS",
+                        "No learner linked on this device",
+                        "No learner is linked to this login yet. Ask "
+                                + "the school office. Sync online or ask "
+                                + "the school office to link the learner.",
+                        "results"));
+                return;
+            }
+            selectedLearnerId[0] = data.learnerId;
+            learnerHolder.removeAllViews();
+            if (data.learnerIds.size() > 1) {
+                learnerSpinner[0] = labelledSpinner(learnerHolder,
+                        "Learner", data.learnerNames);
+                learnerSpinner[0].setSelection(
+                        data.learnerIds.indexOf(data.learnerId));
+                learnerSpinner[0].setOnItemSelectedListener(
+                        new android.widget.AdapterView
+                                .OnItemSelectedListener() {
+                            @Override public void onItemSelected(
+                                    android.widget.AdapterView<?> parent,
+                                    View view, int position, long id) {
+                                String chosen = data.learnerIds.get(
+                                        position);
+                                if (!chosen.equals(selectedLearnerId[0])) {
+                                    selectedLearnerId[0] = chosen;
+                                    reload.run();
+                                }
+                            }
+                            @Override public void onNothingSelected(
+                                    android.widget.AdapterView<?> parent) {
+                            }
+                        });
+            }
+            if (data.bundle == null || data.bundle.toRender.isEmpty()) {
+                sub.setText(data.learnerName);
+                body.addView(host.bodyText(data.message == null
+                        ? "Marks for this term have not been entered."
+                        : data.message));
+                return;
+            }
+            com.mukuyujuniorschool.portal.reports.ReportCalculator
+                    .LearnerReport report = data.bundle.toRender.get(0);
+            StringBuilder line = new StringBuilder();
+            Integer position = report.streamPosition != null
+                    ? report.streamPosition : report.gradePosition;
+            int outOf = report.streamPosition != null
+                    ? report.streamOutOf : report.gradeOutOf;
+            if (position != null) {
+                line.append("Position ").append(position)
+                        .append(" of ").append(outOf).append(" \u00b7 ");
+            }
+            line.append("mean ").append(report.avgMean == null ? "\u2014"
+                    : String.format(java.util.Locale.US, "%.2f",
+                            report.avgMean));
+            line.append(" \u00b7 ").append(report.overallLevel == null
+                    ? "\u2014" : report.overallLevel);
+            sub.setText(line.toString());
+            final com.mukuyujuniorschool.portal.reports
+                    .ReportSheetPreviewView sheet =
+                    new com.mukuyujuniorschool.portal.reports
+                            .ReportSheetPreviewView(host);
+            android.graphics.Bitmap logo = null;
+            try {
+                logo = android.graphics.BitmapFactory.decodeResource(
+                        host.getResources(),
+                        com.mukuyujuniorschool.portal.R.drawable
+                                .mukuyu_school_brand);
+            } catch (Exception ignored) {
+                logo = null;
+            }
+            sheet.show(data.bundle, logo);
+            PortalUi.topMargin(sheet, 16);
+            body.addView(sheet, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            final Button zoom = host.actionButton("Zoom in", null);
+            zoom.setOnClickListener(view ->
+                    zoom.setText(sheet.cycleZoom()));
+            body.addView(zoom);
+            if (data.bundle.hasPendingChanges) {
+                body.addView(host.bodyText("Some marks are still "
+                        + "waiting to sync, so figures may change after "
+                        + "syncing."));
+            }
+        });
+    }
+
+    private void familyReportFile(final TextView status,
+                                  final String learnerId,
+                                  final boolean print) {
+        final ShellSelection selection = host.selection.copy();
+        if (learnerId == null || selection.yearId == null
+                || selection.termId == null) {
+            status.setText("Choose year and term, and wait for the "
+                    + "report card to load.");
+            return;
+        }
+        status.setText(print ? "Preparing report card to print\u2026"
+                : "Preparing report card PDF\u2026");
+        loadDb(status, database -> {
+            List<String> examIds = new ArrayList<String>();
+            for (com.mukuyujuniorschool.portal.structured.ExamEntity exam
+                    : database.structureDao().exams(host.accountId)) {
+                examIds.add(exam.id);
+            }
+            com.mukuyujuniorschool.portal.reports.ReportRepository
+                    repository = new com.mukuyujuniorschool.portal.reports
+                            .ReportRepository(database, host.accountId,
+                                    com.mukuyujuniorschool.portal.reports
+                                            .ReportFlags.fromContext(host));
+            com.mukuyujuniorschool.portal.reports.ReportRepository.Options
+                    options = new com.mukuyujuniorschool.portal.reports
+                            .ReportRepository.Options();
+            options.generatedAtLabel = new java.text.SimpleDateFormat(
+                    "d MMM yyyy, HH:mm", java.util.Locale.UK).format(
+                            new java.util.Date());
+            com.mukuyujuniorschool.portal.reports.ReportRepository.Bundle
+                    bundle = repository.individual(
+                            new com.mukuyujuniorschool.portal.reports
+                                    .ReportPeriod(selection.yearId,
+                                            selection.termId, examIds),
+                            learnerId, options);
+            String name = bundle.toRender.isEmpty() ? "report-card"
+                    : bundle.toRender.get(0).learner.fullName;
+            String stem = name.replaceAll("\\s+", "_");
+            java.io.File file = com.mukuyujuniorschool.portal.reports
+                    .ReportFileActions.reportFile(host, stem + ".pdf");
+            com.mukuyujuniorschool.portal.reports.ReportPdfWriter.write(
+                    bundle, file, null, host);
+            if (print) {
+                return new Object[]{file, name};
+            }
+            com.mukuyujuniorschool.portal.reports.ReportFileActions
+                    .saveToDownloads(host, file, stem + ".pdf",
+                            "application/pdf");
+            return "Report card PDF downloaded, saved to Downloads/"
+                    + "Mukuyu Junior School.";
+        }, result -> {
+            if (result instanceof Object[]) {
+                Object[] pair = (Object[]) result;
+                try {
+                    com.mukuyujuniorschool.portal.reports
+                            .ReportFileActions.print(host,
+                                    (java.io.File) pair[0],
+                                    "Report card - " + pair[1]);
+                    status.setText("Report card sent to print.");
+                } catch (Exception failure) {
+                    status.setText("Printing is not available on this "
+                            + "device. Download the PDF instead.");
+                }
+            } else {
+                status.setText(String.valueOf(result));
+            }
+        });
+    }
+
     // ------------------------------------------------------------------
-    // Staff / Notifications / Newsletters
+    // Staff (staff-view.tsx) / Notifications / Newsletters
+    // (communications-view.tsx)
     // ------------------------------------------------------------------
 
     View staff() {
         LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("STAFF"));
         column.addView(host.heading("Staff and roles"));
-        column.addView(host.bodyText("Staff directory from records on this "
-                + "device. Adding or editing staff accounts stays in the "
-                + "school portal."));
+        column.addView(host.bodyText("Admins set each password. The super "
+                + "admin decides which admin can edit the report, the "
+                + "dates, imports, and other teachers."));
         final EditText search = new EditText(host);
         search.setHint("Search name");
         search.setSingleLine(true);
@@ -548,161 +3250,270 @@ final class ParityScreens {
                            final String query) {
         load(status, repository -> repository.staff(query), rows -> {
             body.removeAllViews();
-            LinearLayout card = sectionCard("STAFF DIRECTORY",
-                    rows.size() + (rows.size() == 1 ? " person" : " people"),
-                    "Synced staff directory for this account.");
-            if (rows.isEmpty()) {
-                card.addView(host.bodyText(query == null || query.trim().isEmpty()
-                        ? "No staff records are on this device yet. They "
-                                + "appear after the next sync."
-                        : "No staff match \"" + query.trim() + "\" on this "
+            // Account creation/reset needs email + a password: those
+            // are never synced or queued offline, so the exact portal
+            // forms are shown disabled-labelled online-only.
+            if ("super_admin".equals(host.role)) {
+                body.addView(onlineOnlyCard(null, "Role-change approvals",
+                        "Teacher-to-admin and admin-to-teacher changes "
+                                + "require approval from both the super "
+                                + "admin and one deputy super admin. The "
+                                + "role changes only after both approvals.",
+                        "staff"));
+            }
+            if ("super_admin".equals(host.role)
+                    || "admin".equals(host.role)) {
+                LinearLayout reset = portalCard("Reset a password",
+                        "Enter the account email. Parent passwords can be "
+                                + "reset only by the Super Admin or a "
+                                + "deputy.");
+                reset.addView(disabledField("Email address"));
+                reset.addView(onlineOnlyNote(
+                        "Send new password \u2014 online only. Temporary "
+                                + "passwords are never stored on this "
                                 + "device."));
+                body.addView(reset);
+                LinearLayout create = portalCard("New account", null);
+                create.addView(disabledField("Full name"));
+                create.addView(disabledField("Email"));
+                create.addView(disabledField(
+                        "Initial password (12+ characters; blank "
+                                + "generates one)"));
+                create.addView(disabledField("Admin / Teacher"));
+                create.addView(onlineOnlyNote(
+                        "Admin grants: Edit the report card \u00b7 Years "
+                                + "and dates \u00b7 Import learners "
+                                + "\u00b7 Add teachers. Teacher kinds: "
+                                + "Class teacher \u00b7 Subject teacher "
+                                + "\u00b7 Head of subject (HOD) \u00b7 "
+                                + "Director of Studies (D.O.S.). Create "
+                                + "account \u2014 online only; staff "
+                                + "accounts and passwords are not created "
+                                + "offline."));
+                body.addView(create);
             }
-            if (!rows.isEmpty()) {
-                List<String[]> tableRows = new ArrayList<String[]>();
-                for (ParityRepository.StaffRow row : rows) {
-                    tableRows.add(new String[]{row.fullName, row.roleLabel,
-                            row.title == null ? "" : row.title.trim(),
-                            row.active ? "Active" : "Inactive"});
+            if (rows.isEmpty()) {
+                LinearLayout empty = portalCard(
+                        rows.size() + " people", null);
+                empty.addView(PortalUi.muted(host,
+                        query == null || query.trim().isEmpty()
+                                ? "No staff records are on this device "
+                                        + "yet. They appear after the "
+                                        + "next sync."
+                                : "No staff match \"" + query.trim()
+                                        + "\" on this device."));
+                body.addView(empty);
+            }
+            for (ParityRepository.StaffRow row : rows) {
+                LinearLayout card = PortalUi.card(host);
+                LinearLayout titleRow = PortalUi.row(host);
+                TextView name = PortalUi.bodySemibold(host, row.fullName);
+                name.setTextColor(BrandTokens.NAVY);
+                titleRow.addView(name, PortalUi.weighted());
+                titleRow.addView(PortalUi.chip(host, row.roleLabel));
+                card.addView(titleRow);
+                String meta = joinMeta(
+                        row.title == null ? null : row.title.trim(),
+                        row.active ? null : "disabled");
+                if (!meta.isEmpty()) {
+                    TextView metaView = PortalUi.muted(host, meta);
+                    metaView.setTextSize(13);
+                    PortalUi.topMargin(metaView, 4);
+                    card.addView(metaView);
                 }
-                card.addView(table(new String[]{"Name", "Role", "Title",
-                        "Status"}, tableRows),
-                        new LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.MATCH_PARENT,
-                                host.dp(Math.min(520,
-                                        72 + tableRows.size() * 48))));
+                body.addView(card);
             }
-            body.addView(card);
+            TextView note = PortalUi.muted(host,
+                    "Staff email addresses, privileges, initials and "
+                            + "account changes stay in the school portal; "
+                            + "they are not part of offline sync.");
+            PortalUi.topMargin(note, 12);
+            body.addView(note);
         });
     }
 
     View notifications() {
-        LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("NOTIFICATIONS"));
-        column.addView(host.heading("Notifications"));
-        column.addView(host.bodyText("In-app notices, parent messages and "
-                + "read receipts"));
-        final LinearLayout body = new LinearLayout(host);
-        body.setOrientation(LinearLayout.VERTICAL);
-        column.addView(body);
-        final TextView status = host.bodyText("");
-        column.addView(status);
-        load(status, repository -> repository.notifications(), rows -> {
-            int unread = 0;
-            for (NotificationEntity row : rows) if (!row.isRead) unread++;
-            LinearLayout summary = PortalUi.card(host);
-            LinearLayout row = PortalUi.row(host);
-            row.addView(PortalUi.cardTitle(host, "Notifications"),
-                    PortalUi.weighted());
-            row.addView(PortalUi.chip(host, unread + " unread"));
-            summary.addView(row);
-            TextView note = PortalUi.muted(host,
-                    "Notices synced to this device, newest first. "
-                            + "Marking read and sending work offline and "
-                            + "sync when a connection returns. "
-                            + "Class-parent notices are sent online.");
-            PortalUi.topMargin(note, 6);
-            summary.addView(note);
-            body.addView(summary);
-            if (rows.isEmpty()) {
-                body.addView(sectionCard("NOTIFICATIONS", "No notifications",
-                        "No notices are on this device yet. They appear "
-                                + "after the next sync."));
-            }
-            for (NotificationEntity notice : rows) {
-                LinearLayout card = PortalUi.card(host);
-                LinearLayout titleRow = PortalUi.row(host);
-                titleRow.addView(PortalUi.cardTitle(host,
-                        notice.title == null || notice.title.trim().isEmpty()
-                                ? "Notification" : notice.title.trim()),
-                        PortalUi.weighted());
-                if (!notice.isRead) {
-                    titleRow.addView(PortalUi.chip(host, "Unread"));
-                }
-                card.addView(titleRow);
-                String meta = joinMeta(notice.audience, notice.publishedAt);
-                if (!meta.isEmpty()) {
-                    TextView metaView = PortalUi.muted(host, meta);
-                    PortalUi.topMargin(metaView, 4);
-                    card.addView(metaView);
-                }
-                if (notice.body != null && !notice.body.trim().isEmpty()) {
-                    TextView text = PortalUi.body(host, notice.body.trim());
-                    PortalUi.topMargin(text, 8);
-                    card.addView(text);
-                }
-                if (!notice.isRead) {
-                    final String noticeId = notice.id;
-                    card.addView(host.actionButton("Mark read", () ->
-                            writeV2(status, repository ->
-                                    repository.markNotificationRead(noticeId),
-                                    "Marked read. It will sync when online.",
-                                    () -> host.selectRoute("notifications", false))));
-                }
-                body.addView(card);
-            }
-            if (host.isStaff()) {
-                body.addView(host.actionButton("Message all staff", () ->
-                        composeDialog(status, "notification", "staff", null,
-                                "All teachers and admins")));
-            }
-            if ("admin".equals(host.role) || "super_admin".equals(host.role)) {
-                body.addView(host.actionButton("Notice to all parents", () ->
-                        composeDialog(status, "notification", "parent", null,
-                                "All parents")));
-                body.addView(host.actionButton("Newsletter to all families", () ->
-                        composeDialog(status, "newsletter", "family", null,
-                                "All parents and students")));
-            }
-        });
-        return host.scroll(column);
+        return communications(false);
     }
 
     View newsletters() {
+        return communications(true);
+    }
+
+    private View communications(final boolean isNewsletter) {
         LinearLayout column = host.pageColumn();
-        column.addView(host.eyebrow("NEWSLETTERS"));
-        column.addView(host.heading("Newsletters"));
-        column.addView(host.bodyText("Publish class or school updates for "
-                + "parents and students"));
+        column.addView(host.eyebrow("MUKUYU JUNIOR SCHOOL \u00b7 PORTAL"));
+        column.addView(host.heading(
+                isNewsletter ? "Newsletters" : "Notifications"));
+        column.addView(host.bodyText(isNewsletter
+                ? "School and class updates for parents and students, "
+                        + "published directly to their portals."
+                : "Opening this page marks visible notifications as "
+                        + "read. Reply in the portal or use your email "
+                        + "app; senders can see per-recipient read "
+                        + "receipts."));
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         column.addView(body);
         final TextView status = host.bodyText("");
         column.addView(status);
         load(status, repository -> repository.notifications(), rows -> {
-            int shown = 0;
-            for (NotificationEntity notice : rows) {
-                if (!"newsletter".equals(notice.kind)) continue;
-                shown++;
-                LinearLayout card = sectionCard("NEWSLETTER",
-                        notice.title == null || notice.title.trim().isEmpty()
-                                ? "Newsletter" : notice.title.trim(),
-                        joinMeta(notice.scopeLabel, notice.createdAt));
-                if (notice.body != null && !notice.body.trim().isEmpty()) {
-                    card.addView(host.bodyText(notice.body.trim()));
+            // Compose card first, like the portal. Class-targeted and
+            // one-person audiences and email copies stay online-only;
+            // whole-audience sends queue through the outbox.
+            if (!isNewsletter && "parent".equals(host.role)) {
+                body.addView(onlineOnlyCard(null, "Message a teacher",
+                        "Only teachers assigned to a learner linked to "
+                                + "your parent account are available. "
+                                + "Messages stay in the portal.",
+                        "notifications"));
+            }
+            if (host.isStaff()) {
+                LinearLayout compose = PortalUi.shadowCard(host);
+                TextView composeTitle = PortalUi.cardTitle(host,
+                        isNewsletter ? "Write a newsletter"
+                                : "Send a notification");
+                compose.addView(composeTitle);
+                TextView composeSub = PortalUi.muted(host, isNewsletter
+                        ? "Teachers can publish to their assigned "
+                                + "classes. Administrators can publish to "
+                                + "a class or all parents and students. "
+                                + "Newsletters appear in both family "
+                                + "portals; email is optional."
+                        : "Messages are in-app by default. Email is sent "
+                                + "only when you explicitly select the "
+                                + "optional email copy.");
+                PortalUi.topMargin(composeSub, 6);
+                compose.addView(composeSub);
+                if (isNewsletter) {
+                    if ("admin".equals(host.role)
+                            || "super_admin".equals(host.role)) {
+                        compose.addView(host.primaryButton(
+                                "Publish newsletter", () -> composeDialog(
+                                        status, "newsletter", "family",
+                                        null, "All parents and students")));
+                    } else {
+                        compose.addView(onlineOnlyNote(
+                                "Class newsletters are published online "
+                                        + "for now."));
+                    }
+                } else {
+                    compose.addView(host.primaryButton(
+                            "Send notification", () -> composeDialog(
+                                    status, "notification", "staff", null,
+                                    "All teachers and admins")));
+                    if ("admin".equals(host.role)
+                            || "super_admin".equals(host.role)) {
+                        compose.addView(host.actionButton(
+                                "Send to all parents", () -> composeDialog(
+                                        status, "notification", "parent",
+                                        null, "All parents")));
+                    }
                 }
-                body.addView(card);
+                compose.addView(onlineOnlyNote(
+                        "Audience: one specific person, parents of an "
+                                + "assigned class, and email copies are "
+                                + "online only. Sends above save offline "
+                                + "and sync when a connection returns."));
+                body.addView(compose);
             }
-            if (shown == 0) {
-                body.addView(sectionCard("NEWSLETTER INBOX",
-                        "No newsletters on this device yet",
-                        "Family newsletters synced to this device appear "
-                                + "here and read offline. Class newsletters "
-                                + "are sent online for now."));
+
+            java.util.List<NotificationEntity> inbox =
+                    new ArrayList<NotificationEntity>();
+            int unread = 0;
+            for (NotificationEntity row : rows) {
+                boolean newsletter = "newsletter".equals(row.kind);
+                if (newsletter != isNewsletter) continue;
+                inbox.add(row);
+                if (!row.isRead) unread++;
             }
-            if ("admin".equals(host.role) || "super_admin".equals(host.role)) {
-                body.addView(host.actionButton("New family newsletter", () ->
-                        composeDialog(status, "newsletter", "family", null,
-                                "All parents and students")));
+            LinearLayout inboxCard = PortalUi.shadowCard(host);
+            LinearLayout headRow = PortalUi.row(host);
+            headRow.addView(PortalUi.cardTitle(host, isNewsletter
+                    ? "Family newsletters" : "Your notifications"),
+                    PortalUi.weighted());
+            headRow.addView(PortalUi.chip(host, unread + " unread"));
+            inboxCard.addView(headRow);
+            if (inbox.isEmpty()) {
+                TextView empty = PortalUi.muted(host, "Nothing here yet.");
+                PortalUi.topMargin(empty, 12);
+                inboxCard.addView(empty);
             }
-            body.addView(host.actionButton("Open notifications",
-                    () -> host.selectRoute("notifications", true)));
+            body.addView(inboxCard);
+            for (NotificationEntity notice : inbox) {
+                body.addView(messageCard(status, notice, isNewsletter));
+            }
+            TextView note = PortalUi.muted(host,
+                    "Sender names, replies, sent history and read "
+                            + "receipts stay in the school portal; only "
+                            + "messages addressed to this account sync "
+                            + "to the device.");
+            PortalUi.topMargin(note, 12);
+            body.addView(note);
         });
         return host.scroll(column);
     }
 
+    /** Portal message card: unread = info border/tint + Unread pill. */
+    private LinearLayout messageCard(final TextView status,
+                                     final NotificationEntity notice,
+                                     final boolean isNewsletter) {
+        LinearLayout card = PortalUi.card(host,
+                PortalUi.RADIUS_XL, false);
+        if (!notice.isRead) {
+            card.setBackground(PortalUi.rounded(
+                    BrandTokens.withAlpha(BrandTokens.INFO, 13),
+                    BrandTokens.withAlpha(BrandTokens.INFO, 102),
+                    PortalUi.RADIUS_XL, host));
+        }
+        LinearLayout titleRow = PortalUi.row(host);
+        TextView title = PortalUi.bodySemibold(host,
+                notice.title == null || notice.title.trim().isEmpty()
+                        ? (isNewsletter ? "Newsletter" : "Notification")
+                        : notice.title.trim());
+        title.setTextColor(BrandTokens.NAVY);
+        titleRow.addView(title, PortalUi.weighted());
+        if (!notice.isRead) {
+            TextView pill = PortalUi.chip(host, "Unread",
+                    BrandTokens.INFO, BrandTokens.WHITE);
+            LinearLayout.LayoutParams pillParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            pillParams.leftMargin = host.dp(8);
+            titleRow.addView(pill, pillParams);
+        }
+        card.addView(titleRow);
+        String meta = joinMeta(notice.scopeLabel,
+                fmtDate(notice.createdAt != null ? notice.createdAt
+                        : notice.publishedAt));
+        if (!meta.isEmpty()) {
+            TextView metaView = PortalUi.muted(host, meta);
+            metaView.setTextSize(12);
+            PortalUi.topMargin(metaView, 4);
+            card.addView(metaView);
+        }
+        if (notice.body != null && !notice.body.trim().isEmpty()) {
+            TextView text = PortalUi.body(host, notice.body.trim());
+            PortalUi.topMargin(text, 12);
+            card.addView(text);
+        }
+        if (!notice.isRead) {
+            final String noticeId = notice.id;
+            card.addView(host.actionButton("Mark as read", () ->
+                    writeV2(status, repository ->
+                                    repository.markNotificationRead(noticeId),
+                            "Marked read. It will sync when online.",
+                            () -> host.selectRoute(isNewsletter
+                                    ? "newsletters" : "notifications",
+                                    false))));
+        }
+        return card;
+    }
+
     // ------------------------------------------------------------------
-    // School Services hub / Settings cards
+    // School Services hub (school-services-view.tsx) / Settings cards
+    // (settings-view.tsx) / Mail log (mail-view.tsx)
     // ------------------------------------------------------------------
 
     View servicesHub(boolean readOnly) {
@@ -732,15 +3543,16 @@ final class ParityScreens {
         heroSub.setTextColor(0xFFD8DEE8);
         PortalUi.topMargin(heroSub, 8);
         hero.addView(heroSub);
+        // Portal hero tiles: value over label, white/10 fill, 2x2 phone.
         final LinearLayout heroTiles = PortalUi.row(host);
-        PortalUi.topMargin(heroTiles, 16);
-        final TextView attendanceTile = tile(heroTiles, "Attendance", "\u2014");
-        final TextView homeworkTile = tile(heroTiles, "Homework", "\u2014");
+        PortalUi.topMargin(heroTiles, 20);
+        final TextView attendanceTile = heroTile(heroTiles, "Attendance");
+        final TextView homeworkTile = heroTile(heroTiles, "Homework");
         hero.addView(heroTiles);
         LinearLayout heroTiles2 = PortalUi.row(host);
         PortalUi.topMargin(heroTiles2, 8);
-        final TextView eventsTile = tile(heroTiles2, "Events", "\u2014");
-        final TextView meetingsTile = tile(heroTiles2, "Meeting requests", "\u2014");
+        final TextView eventsTile = heroTile(heroTiles2, "Events");
+        final TextView meetingsTile = heroTile(heroTiles2, "Meeting requests");
         hero.addView(heroTiles2);
         column.addView(hero);
 
@@ -749,65 +3561,98 @@ final class ParityScreens {
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         column.addView(body);
+        final boolean admin = "admin".equals(host.role)
+                || "super_admin".equals(host.role);
         load(status, repository -> repository.services(), data -> {
-            attendanceTile.setText(data.markedToday == 0 ? "Not marked"
-                    : data.presentToday + "/" + data.markedToday);
+            attendanceTile.setText(Integer.toString(data.markedToday));
             body.removeAllViews();
-            body.addView(serviceSection("01 \u00b7 DAILY ROLL",
-                    "Learner attendance",
-                    host.isStaff()
-                            ? "Daily register from records on this device. "
-                                    + data.presentToday + " present or late "
-                                    + "of " + data.markedToday + " marked today."
-                            : "Attendance registers are for staff accounts.",
-                    host.isStaff() ? "Open attendance register" : null,
-                    host.isStaff() ? () -> host.selectRoute(
-                            ShellRoutes.ATTENDANCE, true) : null));
+            if (host.isStaff()) {
+                body.addView(serviceSection("01 \u00b7 DAILY ROLL",
+                        "Learner attendance",
+                        "Separate from end-of-term attendance notes. "
+                                + "Individual daily records stay "
+                                + "staff-only. " + data.presentToday
+                                + " present or late of " + data.markedToday
+                                + " marked today on this device.",
+                        "Open attendance register",
+                        () -> host.selectRoute(
+                                ShellRoutes.ATTENDANCE, true)));
+            }
             body.addView(serviceSection("02 \u00b7 ASSIGN AND FOLLOW UP",
                     "Homework tracker",
-                    "Homework tasks and learner progress from records "
-                            + "on this device; works offline.",
+                    "Work is tracked separately from CAT marks; "
+                            + "completion is a learner/parent self-report.",
                     "Open homework",
                     () -> host.selectRoute(ShellRoutes.HOMEWORK, true)));
             body.addView(serviceSection("03 \u00b7 LEARNING HISTORY",
                     "Longitudinal progress transcript",
-                    "Learner progress across terms from marks and "
-                            + "attendance on this device.",
+                    "Download a period-by-period CSV from saved "
+                            + "assessment marks. Missing subject results "
+                            + "are labeled, not treated as zero.",
                     host.isStaff() ? "Open students progress" : null,
                     host.isStaff() ? () -> host.selectRoute(
                             "students-progress", true) : null));
             body.addView(serviceSection(
                     "04 \u00b7 TERM DATES ARE UNCHANGED",
                     "School events calendar",
-                    "School events from records on this device; works offline.",
+                    "Standalone events; no email or portal message is "
+                            + "sent automatically.",
                     "Open events",
                     () -> host.selectRoute(ShellRoutes.EVENTS, true)));
-            body.addView(serviceSection("05 \u00b7 RESTRICTED",
-                    "Guardian contacts and communication log",
-                    data.guardians + " guardian records are on this device. "
-                            + "Contact details and the communication log "
-                            + "stay in the school portal.",
-                    null, null));
+            if (admin) {
+                body.addView(unavailableSection(
+                        "05 \u00b7 RESTRICTED STAFF RECORDS",
+                        "Guardian contacts and communication log",
+                        "Contact details are limited to administrators "
+                                + "and assigned class teachers; not "
+                                + "included in family portals or reports. "
+                                + data.guardians + " guardian records "
+                                + "are on this device; contact details "
+                                + "and the communication log stay in the "
+                                + "school portal."));
+            }
             body.addView(serviceSection("06 \u00b7 FAMILY ENGAGEMENT",
                     "Parent\u2013teacher meeting requests",
-                    "Meeting requests from records on this device; "
-                            + "requests and responses work offline.",
+                    "Requests are linked-child scoped; this does not "
+                            + "book a timetable slot or send an automatic "
+                            + "message.",
                     "Open meeting requests",
                     () -> host.selectRoute(ShellRoutes.MEETINGS, true)));
-            body.addView(unavailableSection("07 \u00b7 STAFF SUPPORT",
-                    "Staff absence requests",
-                    "Staff absence requests are not part of offline sync yet."));
-            body.addView(unavailableSection("08 \u00b7 RESTRICTED",
-                    "Internal follow-up log",
-                    "Support follow-up records stay in the school portal."));
-            body.addView(unavailableSection("09 \u00b7 EMERGENCY READINESS",
-                    "Emergency contact & critical health note",
-                    "Emergency and health records stay in the school "
-                            + "portal and are never shown from a stale "
-                            + "offline copy."));
-            body.addView(unavailableSection("10 \u00b7 GOVERNANCE",
-                    "Privileged admin activity history",
-                    "Admin activity history stays in the school portal."));
+            if (host.isStaff()) {
+                body.addView(unavailableSection("07 \u00b7 STAFF SUPPORT",
+                        "Staff absence requests",
+                        "Requests are separate from timetable "
+                                + "availability; approval does not "
+                                + "automatically arrange cover or alter a "
+                                + "published schedule. Absence requests "
+                                + "are not part of offline sync yet."));
+            }
+            if (admin) {
+                body.addView(unavailableSection(
+                        "08 \u00b7 RESTRICTED LEARNER SUPPORT",
+                        "Internal follow-up log",
+                        "Confidential notes are currently visible only "
+                                + "to super admin/deputy super admin; they "
+                                + "are not shared to families or report "
+                                + "cards. They stay in the school portal."));
+                body.addView(unavailableSection(
+                        "09 \u00b7 EMERGENCY READINESS",
+                        "Emergency contact & critical health note",
+                        "Optional and short; restricted to "
+                                + "administrators and the learner\u2019s "
+                                + "assigned class teacher. Not part of "
+                                + "the general learner record. Emergency "
+                                + "and health records stay in the school "
+                                + "portal and are never shown from a stale "
+                                + "offline copy."));
+                body.addView(unavailableSection("10 \u00b7 GOVERNANCE",
+                        "Privileged admin activity history",
+                        "Read-only history of the new services\u2019 key "
+                                + "updates. No credentials, scores, email "
+                                + "bodies, or case text are stored in audit "
+                                + "summaries. It stays in the school "
+                                + "portal."));
+            }
             if (host.online) {
                 body.addView(host.actionButton(
                         "Open School Services in school portal",
@@ -822,53 +3667,330 @@ final class ParityScreens {
         return host.scroll(column);
     }
 
-    /** Account + school cards appended to the Settings page. */
+    /** Portal hero stat tile: value 18 semibold over label 12. */
+    private TextView heroTile(LinearLayout row, String label) {
+        LinearLayout tile = new LinearLayout(host);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setBackground(PortalUi.rounded(
+                BrandTokens.withAlpha(BrandTokens.WHITE, 26),
+                BrandTokens.withAlpha(BrandTokens.WHITE, 26), 12, host));
+        tile.setPadding(host.dp(12), host.dp(8), host.dp(12), host.dp(8));
+        TextView valueView = PortalUi.bodySemibold(host, "\u2014");
+        valueView.setTextSize(18);
+        valueView.setTextColor(BrandTokens.WHITE);
+        tile.addView(valueView);
+        TextView labelView = PortalUi.muted(host, label);
+        labelView.setTextSize(12);
+        labelView.setTextColor(BrandTokens.withAlpha(
+                BrandTokens.WHITE, 179));
+        tile.addView(labelView);
+        LinearLayout.LayoutParams params = PortalUi.weighted();
+        if (row.getChildCount() > 0) params.leftMargin = host.dp(8);
+        row.addView(tile, params);
+        return valueView;
+    }
+
+    /**
+     * Settings sections in portal render order (settings-view.tsx),
+     * appended under the shell header. Synced values are read-only on
+     * device: no server push policy for editing school setup from the
+     * app is proven in this codebase, so editing is labelled online
+     * only rather than queued into conflicts.
+     */
     void fillSettings(final LinearLayout column) {
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         column.addView(body);
         final TextView status = host.bodyText("");
         column.addView(status);
-        load(status, repository -> repository.settings(), data -> {
-            LinearLayout account = sectionCard("ACCOUNT", "Your account",
-                    "From the synced account record on this device.");
-            if (data.profile == null) {
-                account.addView(host.bodyText("No account record is on "
-                        + "this device yet."));
-            } else {
-                account.addView(listRow(data.profile.fullName,
-                        ParityAnalytics.roleLabel(data.profile.role)
-                                + (data.profile.isDeputy ? " \u00b7 Deputy" : ""),
-                        null));
-                if (data.profile.email != null
-                        && !data.profile.email.trim().isEmpty()) {
-                    account.addView(listRow("Email",
-                            data.profile.email.trim(), null));
-                }
+        loadDb(status, database -> {
+            SettingsData data = new SettingsData();
+            data.profile = database.accountDao().accountProfile(
+                    host.accountId);
+            data.school = database.structureDao().schoolProfile(
+                    host.accountId);
+            data.streams = database.structureDao().streams(host.accountId);
+            data.subjects = database.structureDao().subjects(
+                    host.accountId);
+            data.exams = database.structureDao().exams(host.accountId);
+            data.bands = database.structureDao().gradingBands(
+                    host.accountId);
+            data.years = database.structureDao().years(host.accountId);
+            data.terms = database.structureDao().terms(host.accountId);
+            for (com.mukuyujuniorschool.portal.structured.GradeEntity g
+                    : database.structureDao().grades(host.accountId)) {
+                data.grades.put(g.id, g.name);
             }
-            body.addView(account);
+            for (com.mukuyujuniorschool.portal.structured
+                    .AcademicYearEntity y : data.years) {
+                data.termDates.addAll(database.structureDao().termDates(
+                        host.accountId, y.id));
+            }
+            return data;
+        }, data -> renderSettings(body, data));
+    }
 
-            LinearLayout school = sectionCard("SCHOOL", "School profile",
-                    data.learners + " learners and " + data.staff
-                            + " staff records on this device.");
-            if (data.school == null) {
-                school.addView(host.bodyText("No school profile is on "
-                        + "this device yet."));
-            } else {
-                school.addView(listRow(data.school.name,
-                        data.school.motto, null));
-                if (data.school.address != null
-                        && !data.school.address.trim().isEmpty()) {
-                    school.addView(listRow("Address",
-                            data.school.address.trim(), null));
-                }
-                String contact = joinMeta(data.school.phone, data.school.email);
-                if (!contact.isEmpty()) {
-                    school.addView(listRow("Contact", contact, null));
-                }
+    private static final class SettingsData {
+        com.mukuyujuniorschool.portal.structured.AccountProfileEntity
+                profile;
+        com.mukuyujuniorschool.portal.structured.SchoolProfileEntity
+                school;
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .StreamEntity> streams = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .StreamEntity>();
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .SubjectEntity> subjects = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .SubjectEntity>();
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .ExamEntity> exams = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .ExamEntity>();
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .GradingBandEntity> bands = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .GradingBandEntity>();
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .AcademicYearEntity> years = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .AcademicYearEntity>();
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TermEntity> terms = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .TermEntity>();
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TermDateEntity> termDates = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .TermDateEntity>();
+        final java.util.Map<String, String> grades =
+                new java.util.LinkedHashMap<String, String>();
+    }
+
+    private void renderSettings(LinearLayout body, SettingsData data) {
+        body.removeAllViews();
+        boolean superAdmin = "super_admin".equals(host.role);
+        boolean admin = superAdmin || "admin".equals(host.role);
+        // 1. Your password (all roles, portal first card).
+        LinearLayout password = portalCard("Your password",
+                data.profile == null ? null
+                        : joinMeta(data.profile.fullName,
+                                ParityAnalytics.roleLabel(data.profile.role)
+                                        + (data.profile.isDeputy
+                                                ? " \u00b7 Deputy" : "")));
+        password.addView(onlineOnlyNote(
+                "Change the password for this account in the school "
+                        + "portal. Passwords are never stored on this "
+                        + "device."));
+        body.addView(password);
+        // 2. Admin / super-admin portal sections, in portal order.
+        if (admin) {
+            body.addView(onlineOnlyCard(null, "School records backup",
+                    "This export includes private school and learner "
+                            + "records, parent and guardian contact "
+                            + "details, and support information. "
+                            + "Passwords and password hashes are "
+                            + "excluded.",
+                    "settings"));
+        }
+        if (superAdmin) {
+            String[] superSections = {
+                    "Role-group viewing and downloads",
+                    "Successful parent logins",
+                    "Laptop pairing & device access",
+                    "Offline sync (Android app)",
+                    "Admission-number appearance",
+                    "School name on downloaded documents",
+                    "Welcome screen designer",
+                    "School app icon",
+                    "PWA installation popup",
+                    "Portal backdrop scenes",
+                    "Scanned-report parent messages",
+                    "Automatic backup delivery",
+                    "Parent WhatsApp group invitation",
+                    "Advanced report layout",
+                    "Lock or allow marks by year, term and CAT"};
+            for (String heading : superSections) {
+                body.addView(onlineOnlyCard(null, heading, null,
+                        "settings"));
             }
-            body.addView(school);
-        });
+        }
+        if (!admin) {
+            // Portal shows school setup only with the settings
+            // permission; other roles get the password card above.
+            return;
+        }
+        // 3. School setup (settings permission): synced, read-only.
+        LinearLayout school = portalCard("Report card and school details",
+                data.school == null
+                        ? "No school profile is on this device yet."
+                        : null);
+        if (data.school != null) {
+            school.addView(dlRow("School name", data.school.name));
+            school.addView(dlRow("P.O. Box", data.school.poBox));
+            school.addView(dlRow("Motto", data.school.motto));
+            school.addView(dlRow("Mission", data.school.mission));
+            school.addView(dlRow("Vision", data.school.vision));
+            school.addView(dlRow("Head teacher", data.school.headTeacher));
+            school.addView(dlRow("Location", data.school.location));
+            school.addView(dlRow("Phone", data.school.phone));
+            school.addView(dlRow("Email", data.school.email));
+            school.addView(dlRow("Academic year",
+                    data.school.academicYear));
+            school.addView(dlRow("Term", data.school.termName));
+            school.addView(dlRow("Closing date", data.school.closingDate));
+            school.addView(dlRow("Opening date",
+                    data.school.resumptionDate));
+        }
+        school.addView(onlineOnlyNote("Save report card \u2014 online only."));
+        body.addView(school);
+
+        LinearLayout streams = portalCard("Streams",
+                data.streams.isEmpty()
+                        ? "No streams are on this device yet." : null);
+        for (com.mukuyujuniorschool.portal.structured.StreamEntity s
+                : data.streams) {
+            streams.addView(listRow(
+                    joinMeta(data.grades.get(s.gradeId), s.name),
+                    s.classTeacherLabel == null ? null
+                            : "Class teacher: " + s.classTeacherLabel,
+                    null));
+        }
+        streams.addView(onlineOnlyNote(
+                "Add stream / Save / Delete \u2014 online only."));
+        body.addView(streams);
+
+        LinearLayout subjects = portalCard("Learning areas",
+                data.subjects.isEmpty()
+                        ? "No learning areas are on this device yet."
+                        : null);
+        for (com.mukuyujuniorschool.portal.structured.SubjectEntity s
+                : data.subjects) {
+            subjects.addView(listRow(s.name,
+                    s.code == null ? null : "Short: " + s.code, null));
+        }
+        subjects.addView(onlineOnlyNote(
+                "New learning area / Save subjects \u2014 online only."));
+        body.addView(subjects);
+
+        LinearLayout exams = portalCard("Exams",
+                data.exams.isEmpty()
+                        ? "No exams are on this device yet." : null);
+        for (com.mukuyujuniorschool.portal.structured.ExamEntity e
+                : data.exams) {
+            exams.addView(listRow(e.name, null, null));
+        }
+        exams.addView(onlineOnlyNote("Save exams \u2014 online only."));
+        body.addView(exams);
+
+        LinearLayout cats = portalCard("CATs for a specific year and term",
+                "Exams above are the CATs offered each term; which CATs "
+                        + "run in a chosen year and term is set online.");
+        cats.addView(onlineOnlyNote(
+                "Save CATs for this term \u2014 online only."));
+        body.addView(cats);
+
+        LinearLayout bands = portalCard("Grading scale",
+                data.bands.isEmpty()
+                        ? "No grading scale is on this device yet." : null);
+        if (!data.bands.isEmpty()) {
+            List<String[]> rows = new ArrayList<String[]>();
+            for (com.mukuyujuniorschool.portal.structured
+                    .GradingBandEntity b : data.bands) {
+                rows.add(new String[]{b.code,
+                        b.minScore == null ? ""
+                                : trimNumber(b.minScore),
+                        b.points == null ? ""
+                                : Integer.toString(b.points),
+                        b.descriptor == null ? "" : b.descriptor});
+            }
+            bands.addView(table(new String[]{"Level", "From", "Pts",
+                    "Subject remark"}, rows),
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            host.dp(Math.min(420,
+                                    72 + rows.size() * 48))));
+        }
+        bands.addView(onlineOnlyNote(
+                "Save grading scale \u2014 online only. Missing marks "
+                        + "are excluded, never counted as zero."));
+        body.addView(bands);
+
+        // 4. Calendar (last in portal).
+        LinearLayout dates = portalCard(
+                "Report dates for a selected year and term",
+                data.termDates.isEmpty()
+                        ? "No term dates are on this device yet." : null);
+        java.util.Map<String, String> yearNames =
+                new java.util.LinkedHashMap<String, String>();
+        for (com.mukuyujuniorschool.portal.structured
+                .AcademicYearEntity y : data.years) {
+            yearNames.put(y.id, y.name);
+        }
+        java.util.Map<String, String> termNames =
+                new java.util.LinkedHashMap<String, String>();
+        for (com.mukuyujuniorschool.portal.structured.TermEntity t
+                : data.terms) {
+            termNames.put(t.id, t.name);
+        }
+        for (com.mukuyujuniorschool.portal.structured.TermDateEntity d
+                : data.termDates) {
+            dates.addView(listRow(joinMeta(yearNames.get(d.yearId),
+                    termNames.get(d.termId)),
+                    joinMeta(d.endsOn == null ? null
+                                    : "Closing " + d.endsOn,
+                            d.startsOn == null ? null
+                                    : "Opening " + d.startsOn,
+                            d.reportTitle),
+                    null));
+        }
+        dates.addView(onlineOnlyNote(
+                "Closing/opening dates, report title and requirements "
+                        + "are edited online only."));
+        body.addView(dates);
+    }
+
+    private static String trimNumber(double value) {
+        return value == Math.floor(value)
+                ? Integer.toString((int) value)
+                : Double.toString(value);
+    }
+
+    /**
+     * Mail log (mail-view.tsx). Recipient addresses and bodies are
+     * never synced to the device, so this is an honest online-only
+     * screen with the exact portal heading and subcopy.
+     * WIRING: NativeShellActivity must route "mail" here.
+     */
+    View mailLog() {
+        LinearLayout column = host.pageColumn();
+        column.addView(host.heading("Mail log"));
+        column.addView(host.bodyText("Password email events are logged "
+                + "here for accountability. Temporary passwords are "
+                + "never saved in the mail log. Portal notifications "
+                + "and newsletters are managed in their dedicated "
+                + "in-app areas and do not send email unless the "
+                + "sender opts in."));
+        LinearLayout card = PortalUi.card(host,
+                PortalUi.RADIUS_XL, false);
+        TextView note = PortalUi.muted(host,
+                "Mail records stay in the school portal. Recipient "
+                        + "addresses and message bodies are never copied "
+                        + "to this device, so there is no offline mail "
+                        + "log to show.");
+        card.addView(note);
+        if (host.online) {
+            card.addView(host.actionButton("Open in school portal",
+                    () -> host.openPortal("mail")));
+        } else {
+            TextView offline = PortalUi.muted(host,
+                    "Connect to the internet to open this in the school "
+                            + "portal.");
+            PortalUi.topMargin(offline, 12);
+            card.addView(offline);
+        }
+        column.addView(card);
+        return host.scroll(column);
     }
 
     // ------------------------------------------------------------------
@@ -1146,71 +4268,477 @@ final class ParityScreens {
                 .show();
     }
 
+    // ------------------------------------------------------------------
+    // Textbooks (textbooks-view.tsx)
+    // ------------------------------------------------------------------
+
+    private static final class TextbookData {
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity> books = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .TextbookAssignmentEntity>();
+        final java.util.Map<String, String> learners =
+                new java.util.LinkedHashMap<String, String>();
+        final java.util.Map<String, String> classes =
+                new java.util.LinkedHashMap<String, String>();
+        final java.util.Map<String, String> subjects =
+                new java.util.LinkedHashMap<String, String>();
+        final java.util.Map<String, String> staff =
+                new java.util.LinkedHashMap<String, String>();
+        /** assignmentGroupId (or title fallback) -> copy count. */
+        final java.util.Map<String, Integer> groupSizes =
+                new java.util.LinkedHashMap<String, Integer>();
+    }
+
+    private static String textbookGroupKey(
+            com.mukuyujuniorschool.portal.structured
+                    .TextbookAssignmentEntity book) {
+        return book.assignmentGroupId != null
+                && !book.assignmentGroupId.trim().isEmpty()
+                ? "g:" + book.assignmentGroupId
+                : "t:" + (book.title == null ? ""
+                        : book.title.trim().toLowerCase(
+                                java.util.Locale.UK));
+    }
+
     View textbooks() {
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
-        LinearLayout column = v2Page("MUKUYU JUNIOR SCHOOL", "Textbooks",
-                "Textbook assignments from records on this device.",
-                body, status);
-        if (host.isStaff()) {
-            column.addView(picker(ShellRoutes.TEXTBOOKS, () -> { },
-                    ShellSelectionView.Field.GRADE,
-                    ShellSelectionView.Field.STREAM,
-                    ShellSelectionView.Field.LEARNER), 3);
-        }
-        loadV2(status, repository -> repository.textbooks(), rows -> {
-            LinearLayout card = sectionCard("TEXTBOOK ASSIGNMENTS",
-                    rows.size() + (rows.size() == 1 ? " book" : " books"), "");
-            addRows(card, rows, "No textbook assignments are on this device yet.");
-            for (final V2Repository.Row row : rows) {
-                if (host.isStaff()) {
-                    card.addView(rowAction("Remove", "Remove " + row.title, () ->
-                            confirmDialog("Remove textbook assignment?",
-                                    "To change it, remove and reassign.",
-                                    () -> writeV2(status, repository ->
-                                                    repository.deleteTextbook(row.id),
-                                            "Removed. It will sync when online.",
-                                            () -> host.selectRoute(ShellRoutes.TEXTBOOKS, false)))));
-                }
+        LinearLayout column = host.pageColumn();
+        column.addView(host.eyebrow("MUKUYU JUNIOR SCHOOL"));
+        TextView heading = PortalUi.serifHeading(host, "Textbooks", 24);
+        PortalUi.topMargin(heading, 6);
+        column.addView(heading);
+        column.addView(host.bodyText("Teachers can share a textbook with "
+                + "several learners. Each learner sees only books "
+                + "linked to their own account."));
+        column.addView(body);
+        column.addView(status);
+        loadDb(status, database -> {
+            TextbookData data = new TextbookData();
+            data.books = database.v2Dao().textbookAssignments(
+                    host.accountId, 1000);
+            java.util.Map<String, String> grades =
+                    new java.util.LinkedHashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.GradeEntity g
+                    : database.structureDao().grades(host.accountId)) {
+                grades.put(g.id, g.name);
             }
-            body.addView(card);
-            if (host.isStaff()) {
-                body.addView(host.primaryButton("Assign textbook", () ->
-                        newTextbookDialog(status)));
+            java.util.Map<String, String> streams =
+                    new java.util.LinkedHashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.StreamEntity s
+                    : database.structureDao().streams(host.accountId)) {
+                streams.put(s.id, s.name);
             }
-        });
+            for (com.mukuyujuniorschool.portal.structured.LearnerEntity l
+                    : database.learnerDao().learnersPage(
+                            host.accountId, 20000, 0)) {
+                data.learners.put(l.id, l.fullName);
+                data.classes.put(l.id, joinMeta(grades.get(l.gradeId),
+                        streams.get(l.streamId)));
+            }
+            for (com.mukuyujuniorschool.portal.structured.SubjectEntity s
+                    : database.structureDao().subjects(host.accountId)) {
+                data.subjects.put(s.id, s.name);
+            }
+            for (com.mukuyujuniorschool.portal.structured
+                    .StaffDirectoryEntity s
+                    : database.accountDao().staffDirectory(host.accountId)) {
+                data.staff.put(s.id, s.fullName);
+            }
+            for (com.mukuyujuniorschool.portal.structured
+                    .TextbookAssignmentEntity b : data.books) {
+                String key = textbookGroupKey(b);
+                Integer count = data.groupSizes.get(key);
+                data.groupSizes.put(key, count == null ? 1 : count + 1);
+            }
+            return data;
+        }, data -> renderTextbooks(body, status, data));
         return host.scroll(column);
     }
 
-    private void newTextbookDialog(final TextView status) {
-        final String learnerId = host.selection.learnerId;
-        if (learnerId == null) {
-            host.showMessage("Choose class, stream and learner above, "
-                    + "then assign a textbook.");
+    private void renderTextbooks(final LinearLayout body,
+                                 final TextView status,
+                                 final TextbookData data) {
+        body.removeAllViews();
+        boolean student = "student".equals(host.role);
+        java.util.Set<String> titles = new java.util.HashSet<String>();
+        int sharedCopies = 0;
+        for (com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity b : data.books) {
+            if (b.title != null) {
+                titles.add(b.title.trim().toLowerCase(
+                        java.util.Locale.UK));
+            }
+            Integer size = data.groupSizes.get(textbookGroupKey(b));
+            if (size != null && size > 1) sharedCopies++;
+        }
+        LinearLayout kpiRow = PortalUi.row(host);
+        PortalUi.topMargin(kpiRow, 12);
+        kpiTile(kpiRow, "Titles", Integer.toString(titles.size()),
+                "Distinct books in view");
+        kpiTile(kpiRow, "Assignments",
+                Integer.toString(data.books.size()), "Learner copies");
+        body.addView(kpiRow);
+        LinearLayout kpiRow2 = PortalUi.row(host);
+        PortalUi.topMargin(kpiRow2, 8);
+        kpiTile(kpiRow2, "Shared", Integer.toString(sharedCopies),
+                "Copies from shared books");
+        // Spacer keeps Shared at half width like the tiles above.
+        View spacer = new View(host);
+        LinearLayout.LayoutParams spacerParams = PortalUi.weighted();
+        spacerParams.leftMargin = host.dp(8);
+        kpiRow2.addView(spacer, spacerParams);
+        body.addView(kpiRow2);
+
+        if (host.isStaff()) {
+            LinearLayout assign = PortalUi.shadowCard(host);
+            assign.setPadding(host.dp(20), host.dp(20), host.dp(20),
+                    host.dp(20));
+            assign.addView(PortalUi.cardTitle(host, "Assign a textbook"));
+            TextView assignSub = PortalUi.muted(host,
+                    "Choose several learners to share the same book "
+                            + "details. Each learner receives a separate "
+                            + "private assignment; learner choices are "
+                            + "restricted to your teaching scope.");
+            PortalUi.topMargin(assignSub, 6);
+            assign.addView(assignSub);
+            TextView learnersLabel = PortalUi.bodySemibold(host,
+                    "Learners (" + (host.selection.learnerId == null
+                            ? 0 : 1) + " selected)");
+            PortalUi.topMargin(learnersLabel, 12);
+            assign.addView(learnersLabel);
+            assign.addView(picker(ShellRoutes.TEXTBOOKS, () ->
+                    host.selectRoute(ShellRoutes.TEXTBOOKS, false),
+                    ShellSelectionView.Field.GRADE,
+                    ShellSelectionView.Field.STREAM,
+                    ShellSelectionView.Field.LEARNER,
+                    ShellSelectionView.Field.SUBJECT));
+            TextView scopeNote = PortalUi.muted(host,
+                    "On this device one learner is selected at a time; "
+                            + "sharing with several learners at once, "
+                            + "quick-select groups and Select filtered "
+                            + "learners are in the school portal.");
+            scopeNote.setTextSize(12);
+            PortalUi.topMargin(scopeNote, 8);
+            assign.addView(scopeNote);
+            final EditText title = labelledField(assign, "Textbook title",
+                    "e.g. Integrated Science Learner\u2019s Book");
+            final EditText author = labelledField(assign,
+                    "Author (optional)", "Author or publisher");
+            final EditText due = labelledField(assign,
+                    "Return / completion date (optional)",
+                    "yyyy-MM-dd");
+            final EditText note = labelledField(assign,
+                    "Note for the learner (optional)",
+                    "Page range or reading instruction");
+            TextView subjectNote = PortalUi.muted(host,
+                    "Subject (optional): choose it in the picker above.");
+            subjectNote.setTextSize(12);
+            PortalUi.topMargin(subjectNote, 8);
+            assign.addView(subjectNote);
+            Button share = host.primaryButton(host.selection.learnerId
+                    == null ? "Share with 0 learners"
+                    : "Share with 1 learner", () -> {
+                if (host.selection.learnerId == null) {
+                    host.showMessage("Choose a learner first.");
+                    return;
+                }
+                if (textOf(title).isEmpty()) {
+                    host.showMessage("Enter the textbook title.");
+                    return;
+                }
+                final String learnerId = host.selection.learnerId;
+                writeV2(status, repository -> repository.createTextbook(
+                                learnerId, textOf(title), textOf(author),
+                                host.selection.subjectId,
+                                textOf(due).isEmpty() ? null : textOf(due),
+                                textOf(note).isEmpty() ? null
+                                        : textOf(note)),
+                        "Textbook shared with 1 learner. It will sync "
+                                + "when online.",
+                        () -> host.selectRoute(ShellRoutes.TEXTBOOKS,
+                                false));
+            });
+            if (host.selection.learnerId == null) {
+                share.setEnabled(false);
+                share.setAlpha(0.5f);
+            }
+            assign.addView(share);
+            body.addView(assign);
+        }
+
+        final String[] shareFilter = new String[]{"all"};
+        final String[] query = new String[]{""};
+        final LinearLayout listHolder = new LinearLayout(host);
+        listHolder.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout assigned = PortalUi.shadowCard(host);
+        LinearLayout headRow = PortalUi.row(host);
+        headRow.addView(PortalUi.cardTitle(host, student
+                ? "Books assigned to you" : "Assigned textbooks"),
+                PortalUi.weighted());
+        final TextView countPill = PortalUi.chip(host, "");
+        headRow.addView(countPill);
+        assigned.addView(headRow);
+        TextView assignedSub = PortalUi.muted(host, student
+                ? "This list is private to your learner account. Shared "
+                        + "books show how many learners received the "
+                        + "same title."
+                : "Book assignments visible within your authorized "
+                        + "school scope. Shared books show every learner "
+                        + "who received the same title.");
+        PortalUi.topMargin(assignedSub, 6);
+        assigned.addView(assignedSub);
+        if (!student && !data.books.isEmpty()) {
+            TextView findLabel = PortalUi.filterLabel(host,
+                    "Find an assignment");
+            PortalUi.topMargin(findLabel, 12);
+            assigned.addView(findLabel);
+            final EditText find = new EditText(host);
+            find.setHint("Book, learner, subject, or class");
+            find.setSingleLine(true);
+            PortalUi.styleInput(find);
+            assigned.addView(find);
+            LinearLayout pills = chipRow();
+            final Button[] pillButtons = new Button[3];
+            String[][] options = {{"all", "All"}, {"shared", "Shared"},
+                    {"individual", "Individual"}};
+            for (int i = 0; i < options.length; i++) {
+                final String value = options[i][0];
+                final int index = i;
+                pillButtons[i] = filterChip(options[i][1],
+                        value.equals(shareFilter[0]), () -> {
+                            shareFilter[0] = value;
+                            for (int j = 0; j < pillButtons.length; j++) {
+                                setChipSelected(pillButtons[j],
+                                        options[j][1], j == index);
+                            }
+                            renderTextbookList(listHolder, status, data,
+                                    shareFilter[0], query[0], countPill);
+                        });
+                pills.addView(pillButtons[i]);
+            }
+            assigned.addView(scrollRow(pills));
+            assigned.addView(host.actionButton("Search", () -> {
+                query[0] = find.getText().toString();
+                renderTextbookList(listHolder, status, data,
+                        shareFilter[0], query[0], countPill);
+            }));
+            assigned.addView(host.actionButton(
+                    "Download allocation list (CSV)", () ->
+                            shareTextbookCsv(data, shareFilter[0],
+                                    query[0])));
+        }
+        assigned.addView(listHolder);
+        body.addView(assigned);
+        renderTextbookList(listHolder, status, data, shareFilter[0],
+                query[0], countPill);
+    }
+
+    private java.util.List<com.mukuyujuniorschool.portal.structured
+            .TextbookAssignmentEntity> filteredTextbooks(
+                    TextbookData data, String shareFilter, String query) {
+        String needle = query == null ? ""
+                : query.trim().toLowerCase(java.util.Locale.UK);
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity> out = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .TextbookAssignmentEntity>();
+        for (com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity b : data.books) {
+            Integer size = data.groupSizes.get(textbookGroupKey(b));
+            boolean shared = size != null && size > 1;
+            if ("shared".equals(shareFilter) && !shared) continue;
+            if ("individual".equals(shareFilter) && shared) continue;
+            if (!needle.isEmpty()) {
+                String haystack = joinMeta(b.title,
+                        data.learners.get(b.learnerId),
+                        data.subjects.get(b.subjectId),
+                        data.classes.get(b.learnerId))
+                        .toLowerCase(java.util.Locale.UK);
+                if (!haystack.contains(needle)) continue;
+            }
+            out.add(b);
+        }
+        return out;
+    }
+
+    private void renderTextbookList(final LinearLayout holder,
+                                    final TextView status,
+                                    final TextbookData data,
+                                    String shareFilter, String query,
+                                    TextView countPill) {
+        holder.removeAllViews();
+        boolean student = "student".equals(host.role);
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity> shown =
+                filteredTextbooks(data, shareFilter, query);
+        countPill.setText(shown.size() + " of " + data.books.size()
+                + (data.books.size() == 1 ? " book" : " books"));
+        if (shown.isEmpty()) {
+            TextView empty = PortalUi.muted(host, !data.books.isEmpty()
+                    ? "No assignments match this filter. Clear the "
+                            + "search or choose All to see every textbook."
+                    : student
+                            ? "No textbooks have been assigned yet. Your "
+                                    + "teacher\u2019s assignments will "
+                                    + "appear here."
+                            : "No textbook assignments yet. Assign a book "
+                                    + "above; learners will see it in "
+                                    + "their own portal.");
+            PortalUi.topMargin(empty, 12);
+            holder.addView(empty);
             return;
         }
-        final EditText title = dialogField("Book title");
-        final EditText author = dialogField("Author");
-        final EditText due = dialogField("Return by (yyyy-MM-dd)");
-        new android.app.AlertDialog.Builder(host)
-                .setTitle("Assign textbook")
-                .setView(dialogColumn(title, author, due))
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save offline", (dialog, which) -> {
-                    if (textOf(title).isEmpty()) {
-                        host.showMessage("Enter the book title.");
-                        return;
-                    }
-                    writeV2(status, repository -> repository.createTextbook(
-                                    learnerId, textOf(title), textOf(author),
-                                    host.selection.subjectId,
-                                    textOf(due).isEmpty() ? null : textOf(due),
-                                    null),
-                            "Textbook assigned. It will sync when online.",
-                            () -> host.selectRoute(ShellRoutes.TEXTBOOKS, false));
-                })
-                .show();
+        for (final com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity book : shown) {
+            Integer sizeBox = data.groupSizes.get(textbookGroupKey(book));
+            final int groupSize = sizeBox == null ? 1 : sizeBox;
+            boolean shared = groupSize > 1;
+            LinearLayout card = PortalUi.shadowCard(host);
+            TextView title = PortalUi.bodySemibold(host,
+                    book.title == null ? "" : book.title);
+            title.setTextColor(BrandTokens.NAVY);
+            card.addView(title);
+            if (book.author != null && !book.author.trim().isEmpty()) {
+                TextView author = PortalUi.muted(host, book.author.trim());
+                PortalUi.topMargin(author, 2);
+                card.addView(author);
+            }
+            LinearLayout pills = PortalUi.row(host);
+            PortalUi.topMargin(pills, 8);
+            pills.addView(shared
+                    ? PortalUi.chipInfo(host,
+                            "Shared with " + groupSize + " learners")
+                    : PortalUi.chip(host, "Individual copy"));
+            if (book.dueDate != null && !book.dueDate.trim().isEmpty()) {
+                TextView due = PortalUi.chip(host,
+                        "Due " + book.dueDate.trim());
+                LinearLayout.LayoutParams dueParams =
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                dueParams.leftMargin = host.dp(8);
+                pills.addView(due, dueParams);
+            }
+            card.addView(pills);
+            if (book.subjectId != null
+                    && data.subjects.get(book.subjectId) != null) {
+                card.addView(dlRow("Subject",
+                        data.subjects.get(book.subjectId)));
+            }
+            if (!student) {
+                card.addView(dlRow("Learner",
+                        data.learners.get(book.learnerId)));
+                card.addView(dlRow("Class",
+                        data.classes.get(book.learnerId)));
+            }
+            card.addView(dlRow("Assigned by",
+                    data.staff.get(book.assignedBy)));
+            if (book.dueDate != null && !book.dueDate.trim().isEmpty()) {
+                card.addView(dlRow("Due", book.dueDate.trim()));
+            }
+            if (book.notes != null && !book.notes.trim().isEmpty()) {
+                TextView notes = PortalUi.body(host, book.notes.trim());
+                notes.setBackground(PortalUi.rounded(BrandTokens.PAPER,
+                        0, 8, host));
+                notes.setPadding(host.dp(12), host.dp(8), host.dp(12),
+                        host.dp(8));
+                PortalUi.topMargin(notes, 12);
+                card.addView(notes);
+            }
+            if ("pending".equals(book.syncState)) {
+                TextView pending = PortalUi.muted(host,
+                        "Waiting to sync");
+                pending.setTextSize(12);
+                PortalUi.topMargin(pending, 8);
+                card.addView(pending);
+            }
+            if (host.isStaff()) {
+                card.addView(rowAction("Remove this copy",
+                        "Remove this copy of " + book.title, () ->
+                                confirmDialog("Remove textbook "
+                                                + "assignment?",
+                                        "To change it, remove and "
+                                                + "reassign.",
+                                        () -> writeV2(status,
+                                                repository -> repository
+                                                        .deleteTextbook(
+                                                                book.id),
+                                                "Removed. It will sync "
+                                                        + "when online.",
+                                                () -> host.selectRoute(
+                                                        ShellRoutes
+                                                                .TEXTBOOKS,
+                                                        false)))));
+                if (shared) {
+                    card.addView(rowAction("Remove all " + groupSize,
+                            "Remove all " + groupSize + " copies", () ->
+                                    confirmDialog("Remove shared "
+                                                    + "textbook?",
+                                            "Remove \u201c" + book.title
+                                                    + "\u201d from all "
+                                                    + groupSize
+                                                    + " learners in this "
+                                                    + "shared assignment?",
+                                            () -> removeTextbookGroup(
+                                                    status, data, book))));
+                }
+            }
+            holder.addView(card);
+        }
+    }
+
+    private void removeTextbookGroup(final TextView status,
+                                     final TextbookData data,
+                                     com.mukuyujuniorschool.portal
+                                             .structured
+                                             .TextbookAssignmentEntity book) {
+        final String key = textbookGroupKey(book);
+        final java.util.List<String> ids = new ArrayList<String>();
+        for (com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity b : data.books) {
+            if (key.equals(textbookGroupKey(b))) ids.add(b.id);
+        }
+        writeV2(status, repository -> {
+            for (String id : ids) repository.deleteTextbook(id);
+        }, "Removed " + ids.size() + " textbook assignments. They will "
+                + "sync when online.",
+                () -> host.selectRoute(ShellRoutes.TEXTBOOKS, false));
+    }
+
+    private void shareTextbookCsv(TextbookData data, String shareFilter,
+                                  String query) {
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity> shown =
+                filteredTextbooks(data, shareFilter, query);
+        StringBuilder csv = new StringBuilder("\uFEFF");
+        csv.append("Textbook,Author / Publisher,Subject,Learner,Grade,"
+                + "Stream / Class,Assigned by,Assigned date,Due date,"
+                + "Due status,Shared with learners,Learner note\r\n");
+        for (com.mukuyujuniorschool.portal.structured
+                .TextbookAssignmentEntity b : shown) {
+            String classLabel = data.classes.get(b.learnerId);
+            String grade = classLabel == null ? ""
+                    : classLabel.split(" \u00b7 ")[0];
+            String stream = classLabel == null
+                    || !classLabel.contains(" \u00b7 ") ? ""
+                    : classLabel.substring(
+                            classLabel.indexOf(" \u00b7 ") + 3);
+            Integer size = data.groupSizes.get(textbookGroupKey(b));
+            csv.append(csvRow(b.title, b.author,
+                    data.subjects.get(b.subjectId),
+                    data.learners.get(b.learnerId), grade, stream,
+                    data.staff.get(b.assignedBy), "",
+                    b.dueDate == null ? "" : b.dueDate,
+                    b.dueDate == null || b.dueDate.trim().isEmpty()
+                            ? "No due date" : "Due " + b.dueDate.trim(),
+                    size == null ? "1" : Integer.toString(size),
+                    b.notes));
+        }
+        shareText("mukuyu-textbook-allocations.csv", csv.toString(),
+                "text/csv");
     }
 
     View meetings() {
@@ -1295,38 +4823,258 @@ final class ParityScreens {
                 .show();
     }
 
+    // ------------------------------------------------------------------
+    // Parents Feedback (qr-parent-feedback-inbox.tsx)
+    // ------------------------------------------------------------------
+
     View parentFeedback() {
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
-        LinearLayout column = v2Page("PARENTS FEEDBACK", "Parents Feedback",
-                "QR parent feedback from records on this device. Replies "
-                        + "saved offline are recorded on sync; they do not "
-                        + "email the parent (the online reply does).",
-                body, status);
-        loadV2(status, repository -> repository.feedback(), rows -> {
-            LinearLayout card = sectionCard("QR PARENT FEEDBACK",
-                    rows.size() + (rows.size() == 1 ? " message" : " messages"), "");
-            addRows(card, rows, "No parent feedback is on this device yet.");
-            for (final V2Repository.Row row : rows) {
-                card.addView(rowAction("Reply", "Reply to " + row.title, () ->
-                        replyFeedbackDialog(status, row)));
+        LinearLayout column = host.pageColumn();
+        TextView eyebrow = PortalUi.eyebrow(host,
+                "FAMILY CONNECTION \u00b7 PRIVATE", 0xFF155E75);
+        column.addView(eyebrow);
+        TextView heading = PortalUi.serifHeading(host,
+                "Messages from scanned report cards", 24);
+        PortalUi.topMargin(heading, 6);
+        column.addView(heading);
+        column.addView(host.bodyText("The Super Admin can review all "
+                + "messages. Teachers see messages routed to them or "
+                + "their class assignment."));
+        column.addView(body);
+        column.addView(status);
+        loadDb(status, database -> {
+            FeedbackData data = new FeedbackData();
+            data.rows = database.v2Dao().qrParentFeedback(
+                    host.accountId, 500);
+            java.util.Map<String, String> grades =
+                    new java.util.LinkedHashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.GradeEntity g
+                    : database.structureDao().grades(host.accountId)) {
+                grades.put(g.id, g.name);
             }
-            body.addView(card);
-        });
+            java.util.Map<String, String> streams =
+                    new java.util.LinkedHashMap<String, String>();
+            for (com.mukuyujuniorschool.portal.structured.StreamEntity s
+                    : database.structureDao().streams(host.accountId)) {
+                streams.put(s.id, s.name);
+            }
+            for (com.mukuyujuniorschool.portal.structured.LearnerEntity l
+                    : database.learnerDao().learnersPage(
+                            host.accountId, 20000, 0)) {
+                data.learners.put(l.id, l.fullName);
+                data.classes.put(l.id, joinMeta(grades.get(l.gradeId),
+                        streams.get(l.streamId)));
+            }
+            return data;
+        }, data -> renderFeedback(body, status, data));
         return host.scroll(column);
     }
 
+    private static final class FeedbackData {
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .QrParentFeedbackEntity> rows = new ArrayList<
+                        com.mukuyujuniorschool.portal.structured
+                                .QrParentFeedbackEntity>();
+        final java.util.Map<String, String> learners =
+                new java.util.LinkedHashMap<String, String>();
+        final java.util.Map<String, String> classes =
+                new java.util.LinkedHashMap<String, String>();
+    }
+
+    private void renderFeedback(final LinearLayout body,
+                                final TextView status,
+                                final FeedbackData data) {
+        body.removeAllViews();
+        final String[] filter = new String[]{"all"};
+        final String[] query = new String[]{""};
+        final LinearLayout holder = new LinearLayout(host);
+        holder.setOrientation(LinearLayout.VERTICAL);
+        final EditText search = new EditText(host);
+        search.setHint("Search learner, parent, class, or message\u2026");
+        search.setContentDescription("Search parent messages");
+        search.setSingleLine(true);
+        PortalUi.styleInput(search);
+        body.addView(search);
+        int newCount = 0;
+        for (com.mukuyujuniorschool.portal.structured
+                .QrParentFeedbackEntity row : data.rows) {
+            if ("new".equals(row.status)) newCount++;
+        }
+        LinearLayout pills = chipRow();
+        String[][] options = {{"all",
+                "All statuses (" + data.rows.size() + ")"},
+                {"new", "New (" + newCount + ")"}, {"read", "Read"},
+                {"replied", "Replied"}, {"closed", "Closed"}};
+        final Button[] pillButtons = new Button[options.length];
+        for (int i = 0; i < options.length; i++) {
+            final String value = options[i][0];
+            final int index = i;
+            pillButtons[i] = filterChip(options[i][1],
+                    value.equals(filter[0]), () -> {
+                        filter[0] = value;
+                        for (int j = 0; j < pillButtons.length; j++) {
+                            setChipSelected(pillButtons[j],
+                                    options[j][1], j == index);
+                        }
+                        renderFeedbackList(holder, status, data,
+                                filter[0], query[0]);
+                    });
+            pills.addView(pillButtons[i]);
+        }
+        body.addView(scrollRow(pills));
+        body.addView(host.actionButton("Search", () -> {
+            query[0] = search.getText().toString();
+            renderFeedbackList(holder, status, data, filter[0],
+                    query[0]);
+        }));
+        TextView note = PortalUi.muted(host,
+                "Replies saved offline are recorded on sync; they do "
+                        + "not email the parent (the online reply does).");
+        note.setTextSize(12);
+        PortalUi.topMargin(note, 8);
+        body.addView(note);
+        body.addView(holder);
+        renderFeedbackList(holder, status, data, filter[0], query[0]);
+    }
+
+    private void renderFeedbackList(final LinearLayout holder,
+                                    final TextView status,
+                                    final FeedbackData data,
+                                    String filter, String query) {
+        holder.removeAllViews();
+        String needle = query == null ? ""
+                : query.trim().toLowerCase(java.util.Locale.UK);
+        int shown = 0;
+        for (final com.mukuyujuniorschool.portal.structured
+                .QrParentFeedbackEntity row : data.rows) {
+            if (!"all".equals(filter) && !filter.equals(row.status)) {
+                continue;
+            }
+            if (!needle.isEmpty()) {
+                String haystack = joinMeta(
+                        data.learners.get(row.learnerId), row.parentName,
+                        data.classes.get(row.learnerId), row.message)
+                        .toLowerCase(java.util.Locale.UK);
+                if (!haystack.contains(needle)) continue;
+            }
+            shown++;
+            LinearLayout card = PortalUi.card(host,
+                    PortalUi.RADIUS_XL, false);
+            LinearLayout titleRow = PortalUi.row(host);
+            TextView title = PortalUi.bodySemibold(host, joinMeta(
+                    data.learners.get(row.learnerId) == null
+                            ? "Learner"
+                            : data.learners.get(row.learnerId),
+                    data.classes.get(row.learnerId)));
+            title.setTextColor(BrandTokens.NAVY);
+            titleRow.addView(title, PortalUi.weighted());
+            TextView pill = PortalUi.chip(host,
+                    capitalise(row.status == null ? "" : row.status),
+                    0xFFCFFAFE, 0xFF164E63);
+            LinearLayout.LayoutParams pillParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            pillParams.leftMargin = host.dp(8);
+            titleRow.addView(pill, pillParams);
+            card.addView(titleRow);
+            TextView from = PortalUi.muted(host, "From "
+                    + (row.parentName == null ? "Parent" : row.parentName)
+                    + (fmtDate(row.createdAt).isEmpty() ? ""
+                            : " \u00b7 " + fmtDate(row.createdAt)));
+            from.setTextSize(12);
+            PortalUi.topMargin(from, 4);
+            card.addView(from);
+            if (row.recipientScope != null
+                    && !row.recipientScope.trim().isEmpty()) {
+                TextView routing = PortalUi.muted(host,
+                        "School routing: " + row.recipientScope.trim()
+                                .replace('_', ' '));
+                routing.setTextSize(12);
+                routing.setTextColor(0xFF164E63);
+                PortalUi.topMargin(routing, 4);
+                card.addView(routing);
+            }
+            if (row.message != null && !row.message.trim().isEmpty()) {
+                TextView message = PortalUi.body(host,
+                        row.message.trim());
+                PortalUi.topMargin(message, 12);
+                card.addView(message);
+            }
+            if (row.staffReply != null
+                    && !row.staffReply.trim().isEmpty()) {
+                TextView previous = PortalUi.body(host,
+                        "Previous reply: " + row.staffReply.trim());
+                previous.setBackground(PortalUi.rounded(0xFFECFDF5, 0,
+                        12, host));
+                previous.setPadding(host.dp(12), host.dp(8), host.dp(12),
+                        host.dp(8));
+                PortalUi.topMargin(previous, 12);
+                card.addView(previous);
+            }
+            if ("pending".equals(row.syncState)) {
+                TextView pending = PortalUi.muted(host,
+                        "Waiting to sync");
+                pending.setTextSize(12);
+                PortalUi.topMargin(pending, 8);
+                card.addView(pending);
+            }
+            if ("new".equals(row.status)) {
+                card.addView(host.actionButton("Mark read", () ->
+                        writeV2(status, repository ->
+                                        repository.replyFeedback(row.id,
+                                                "read", row.staffReply),
+                                "Marked read. It will sync when online.",
+                                () -> host.selectRoute("parent-feedback",
+                                        false))));
+            }
+            if (!"closed".equals(row.status)) {
+                card.addView(host.actionButton("Close", () ->
+                        writeV2(status, repository ->
+                                        repository.replyFeedback(row.id,
+                                                "closed", row.staffReply),
+                                "Closed. It will sync when online.",
+                                () -> host.selectRoute("parent-feedback",
+                                        false))));
+            } else {
+                card.addView(host.actionButton("Reopen", () ->
+                        writeV2(status, repository ->
+                                        repository.replyFeedback(row.id,
+                                                "read", row.staffReply),
+                                "Reopened. It will sync when online.",
+                                () -> host.selectRoute("parent-feedback",
+                                        false))));
+            }
+            card.addView(host.primaryButton("Reply", () ->
+                    replyFeedbackDialog(status, row)));
+            holder.addView(card);
+        }
+        if (shown == 0) {
+            LinearLayout empty = PortalUi.card(host,
+                    PortalUi.RADIUS_XL, false);
+            empty.addView(PortalUi.muted(host, data.rows.isEmpty()
+                    ? "No parent feedback is on this device yet."
+                    : "No messages match this search or status."));
+            holder.addView(empty);
+        }
+    }
+
     private void replyFeedbackDialog(final TextView status,
-                                     final V2Repository.Row row) {
-        final EditText reply = dialogField("Staff reply");
+                                     final com.mukuyujuniorschool.portal
+                                             .structured
+                                             .QrParentFeedbackEntity row) {
+        final EditText reply = dialogField(
+                "Write a short reply (saved locally as a draft; sending "
+                        + "may email the parent)");
         new android.app.AlertDialog.Builder(host)
-                .setTitle("Reply to parent feedback")
+                .setTitle("Reply")
                 .setMessage("Saved offline and recorded on sync. This "
                         + "does not email the parent.")
                 .setView(dialogColumn(reply))
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save reply", (dialog, which) -> {
+                .setPositiveButton("Reply", (dialog, which) -> {
                     if (textOf(reply).isEmpty()) {
                         host.showMessage("Enter a reply.");
                         return;
@@ -1334,105 +5082,153 @@ final class ParityScreens {
                     writeV2(status, repository -> repository.replyFeedback(
                                     row.id, "replied", textOf(reply)),
                             "Reply saved. It will sync when online.",
-                            () -> host.selectRoute("parent-feedback", false));
+                            () -> host.selectRoute("parent-feedback",
+                                    false));
                 })
                 .show();
     }
+
+    // ------------------------------------------------------------------
+    // Documents (live inventory; no documents view in rebuild-c copy)
+    // ------------------------------------------------------------------
 
     View documents() {
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
-        LinearLayout column = v2Page("SCHOOL DOCUMENTS", "Documents",
-                "School documents from records on this device. Downloaded "
-                        + "documents open offline; uploads queue and send "
-                        + "when online.",
-                body, status);
-        final EditText search = new EditText(host);
-        search.setHint("Search documents");
-        search.setSingleLine(true);
-        search.setContentDescription("Search documents by title or file name");
-        PortalUi.styleInput(search);
-        column.addView(search, 3);
-        column.addView(host.actionButton("Search", () ->
-                loadDocuments(status, body,
-                        search.getText().toString())), 4);
-        search.setImeOptions(android.view.inputmethod.EditorInfo
-                .IME_ACTION_SEARCH);
-        search.setOnEditorActionListener(
-                new TextView.OnEditorActionListener() {
-                    @Override public boolean onEditorAction(TextView view,
-                            int actionId, android.view.KeyEvent event) {
-                        loadDocuments(status, body,
-                                search.getText().toString());
-                        return true;
-                    }
-                });
-        loadDocuments(status, body, "");
+        LinearLayout column = host.pageColumn();
+        column.addView(host.heading("Documents"));
+        column.addView(host.bodyText("School documents from records on "
+                + "this device. Downloaded documents open offline; "
+                + "uploads queue and send when online."));
+        column.addView(body);
+        column.addView(status);
+        loadDocuments(status, body, "", "all");
         return host.scroll(column);
     }
 
     private void loadDocuments(final TextView status,
                                final LinearLayout body,
-                               final String query) {
+                               final String query,
+                               final String kindFilter) {
         final String needle = query == null ? ""
                 : query.trim().toLowerCase(java.util.Locale.UK);
         loadV2(status, repository -> repository.documents(), allDocs -> {
             body.removeAllViews();
-            java.util.List<com.mukuyujuniorschool.portal.structured
-                    .DocumentEntity> docs =
-                    new java.util.ArrayList<com.mukuyujuniorschool.portal
-                            .structured.DocumentEntity>();
-            for (com.mukuyujuniorschool.portal.structured.DocumentEntity doc
-                    : allDocs) {
-                String haystack = ((doc.title == null ? "" : doc.title)
-                        + " " + (doc.filename == null ? "" : doc.filename))
-                        .toLowerCase(java.util.Locale.UK);
-                if (needle.isEmpty() || haystack.contains(needle)) {
-                    docs.add(doc);
+            java.util.Set<String> kinds =
+                    new java.util.LinkedHashSet<String>();
+            for (com.mukuyujuniorschool.portal.structured.DocumentEntity
+                    doc : allDocs) {
+                if (doc.kind != null && !doc.kind.trim().isEmpty()) {
+                    kinds.add(doc.kind.trim());
                 }
             }
-            LinearLayout card = sectionCard("DOCUMENTS",
-                    docs.size() + (docs.size() == 1 ? " document" : " documents"),
-                    "PDF, Word, Excel, PowerPoint, images, text and CSV.");
-            if (docs.isEmpty()) {
-                card.addView(host.bodyText(needle.isEmpty()
-                        ? "No documents are on this device yet."
-                        : "No documents on this device match that search."));
+            if (host.isStaff()) {
+                LinearLayout upload = portalCard("Upload a document",
+                        "PDF, Word, Excel, PowerPoint, image, text or "
+                                + "CSV, up to 10 MB. Uploads queue "
+                                + "offline. Title, category and "
+                                + "file-type are set from the file name "
+                                + "on this device and can be edited in "
+                                + "the school portal.");
+                upload.addView(host.primaryButton("Upload document", () ->
+                        host.pickDocument(uri ->
+                                queueDocumentUpload(status, uri))));
+                body.addView(upload);
             }
-            for (final com.mukuyujuniorschool.portal.structured.DocumentEntity doc : docs) {
+            LinearLayout card = portalCard("Documents", null);
+            final EditText search = new EditText(host);
+            search.setHint("Search documents");
+            search.setText(query == null ? "" : query);
+            search.setSingleLine(true);
+            search.setContentDescription(
+                    "Search documents by title or file name");
+            PortalUi.styleInput(search);
+            card.addView(search);
+            LinearLayout pills = chipRow();
+            pills.addView(filterChip("All", "all".equals(kindFilter),
+                    () -> loadDocuments(status, body,
+                            search.getText().toString(), "all")));
+            for (final String kind : kinds) {
+                pills.addView(filterChip(kind, kind.equals(kindFilter),
+                        () -> loadDocuments(status, body,
+                                search.getText().toString(), kind)));
+            }
+            card.addView(scrollRow(pills));
+            card.addView(host.actionButton("Search", () ->
+                    loadDocuments(status, body,
+                            search.getText().toString(), kindFilter)));
+            search.setImeOptions(android.view.inputmethod.EditorInfo
+                    .IME_ACTION_SEARCH);
+            search.setOnEditorActionListener(
+                    new TextView.OnEditorActionListener() {
+                        @Override public boolean onEditorAction(
+                                TextView view, int actionId,
+                                android.view.KeyEvent event) {
+                            loadDocuments(status, body,
+                                    search.getText().toString(),
+                                    kindFilter);
+                            return true;
+                        }
+                    });
+            int shown = 0;
+            for (final com.mukuyujuniorschool.portal.structured
+                    .DocumentEntity doc : allDocs) {
+                if (!"all".equals(kindFilter)
+                        && !kindFilter.equals(doc.kind)) continue;
+                String haystack = ((doc.title == null ? "" : doc.title)
+                        + " " + (doc.filename == null ? "" : doc.filename)
+                        + " " + (doc.kind == null ? "" : doc.kind))
+                        .toLowerCase(java.util.Locale.UK);
+                if (!needle.isEmpty() && !haystack.contains(needle)) {
+                    continue;
+                }
+                shown++;
                 boolean cached = doc.localPath != null
                         && new java.io.File(doc.localPath).isFile();
                 card.addView(listRow(
                         doc.title == null || doc.title.isEmpty()
                                 ? doc.filename : doc.title,
-                        joinMeta(doc.filename,
+                        joinMeta(doc.kind, doc.filename,
                                 com.mukuyujuniorschool.portal.documents
-                                        .DocumentPolicy.formatSize(doc.sizeBytes)),
+                                        .DocumentPolicy
+                                        .formatSize(doc.sizeBytes),
+                                fmtDate(doc.createdAt)),
                         cached ? "Downloaded" : "Not downloaded"));
                 card.addView(host.actionButton(
                         cached ? "Open" : "Download and open",
                         () -> openDocument(status, doc)));
                 if (host.isStaff()) {
-                    card.addView(host.actionButton("Delete document", () ->
-                            confirmDialog("Delete document?",
-                                    "The document is removed for everyone "
-                                            + "when this syncs.",
-                                    () -> writeV2(status, repository ->
-                                                    repository.deleteDocument(doc.id),
-                                            "Document deleted. It will sync when online.",
-                                            () -> host.selectRoute(ShellRoutes.DOCUMENTS, false)))));
+                    card.addView(host.actionButton("Delete document",
+                            () -> confirmDialog("Delete document?",
+                                    "The document is removed for "
+                                            + "everyone when this syncs.",
+                                    () -> writeV2(status,
+                                            repository -> repository
+                                                    .deleteDocument(doc.id),
+                                            "Document deleted. It will "
+                                                    + "sync when online.",
+                                            () -> host.selectRoute(
+                                                    ShellRoutes.DOCUMENTS,
+                                                    false)))));
                 }
             }
-            if (host.isStaff()) {
-                LinearLayout upload = sectionCard("UPLOAD",
-                        "Upload a document",
-                        "PDF, Word, Excel, PowerPoint, image, text or CSV, "
-                                + "up to 10 MB. Uploads queue offline.");
-                upload.addView(host.primaryButton("Upload document", () ->
-                        host.pickDocument(uri -> queueDocumentUpload(status, uri))));
-                body.addView(upload);
+            if (shown == 0) {
+                TextView empty = PortalUi.muted(host, allDocs.isEmpty()
+                        ? "No documents yet. Documents synced to this "
+                                + "device appear here and downloaded "
+                                + "documents open offline."
+                        : "No documents on this device match that "
+                                + "search or filter.");
+                PortalUi.topMargin(empty, 12);
+                card.addView(empty);
             }
+            TextView count = PortalUi.muted(host, shown + " of "
+                    + allDocs.size()
+                    + (allDocs.size() == 1 ? " document" : " documents"));
+            count.setTextSize(12);
+            PortalUi.topMargin(count, 12);
+            card.addView(count);
             body.addView(card);
             loadUploadQueue(status, body);
         });
@@ -1658,22 +5454,35 @@ final class ParityScreens {
     private void composeDialog(final TextView status, final String kind,
                                final String toRole, final String toUser,
                                final String scopeLabel) {
-        final EditText title = dialogField("Title");
-        final EditText bodyField = dialogField("Message");
+        boolean newsletter = "newsletter".equals(kind);
+        final EditText title = dialogField(newsletter
+                ? "Newsletter title" : "Notification title");
+        final EditText bodyField = dialogField(newsletter
+                ? "Write the school or class update"
+                : "Write the message");
         new android.app.AlertDialog.Builder(host)
-                .setTitle(scopeLabel)
+                .setTitle(newsletter ? "Write a newsletter"
+                        : "Send a notification")
+                .setMessage("Audience: " + scopeLabel + ". Saved "
+                        + "offline and sent when a connection returns; "
+                        + "no email copy is sent.")
                 .setView(dialogColumn(title, bodyField))
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Send offline", (dialog, which) -> {
-                    if (textOf(title).isEmpty() || textOf(bodyField).isEmpty()) {
+                .setPositiveButton(newsletter ? "Publish newsletter"
+                        : "Send notification", (dialog, which) -> {
+                    if (textOf(title).isEmpty()
+                            || textOf(bodyField).isEmpty()) {
                         host.showMessage("Enter a title and message.");
                         return;
                     }
-                    writeV2(status, repository -> repository.composeNotification(
-                                    textOf(title), textOf(bodyField), kind,
-                                    toRole, toUser, scopeLabel),
+                    writeV2(status, repository -> repository
+                                    .composeNotification(textOf(title),
+                                            textOf(bodyField), kind,
+                                            toRole, toUser, scopeLabel),
                             "Message saved. It will sync when online.",
-                            () -> host.selectRoute("notifications", false));
+                            () -> host.selectRoute(newsletter
+                                    ? "newsletters" : "notifications",
+                                    false));
                 })
                 .show();
     }
@@ -1811,9 +5620,22 @@ final class ParityScreens {
         return card;
     }
 
+    /** Portal Services section: rounded-2xl p-20 shadow-card, gap 24. */
     private LinearLayout serviceSection(String eyebrow, String title,
             String subtitle, String buttonLabel, Runnable action) {
-        LinearLayout card = sectionCard(eyebrow, title, subtitle);
+        LinearLayout card = PortalUi.shadowCard(host);
+        card.setPadding(host.dp(20), host.dp(20), host.dp(20),
+                host.dp(20));
+        PortalUi.topMargin(card, 24);
+        card.addView(PortalUi.eyebrow(host, eyebrow));
+        TextView titleView = PortalUi.serifHeading(host, title, 24);
+        PortalUi.topMargin(titleView, 6);
+        card.addView(titleView);
+        if (subtitle != null && !subtitle.trim().isEmpty()) {
+            TextView sub = PortalUi.muted(host, subtitle);
+            PortalUi.topMargin(sub, 6);
+            card.addView(sub);
+        }
         if (buttonLabel != null && action != null) {
             card.addView(host.primaryButton(buttonLabel, action));
         }
@@ -1822,10 +5644,11 @@ final class ParityScreens {
 
     private LinearLayout unavailableSection(String eyebrow, String title,
                                             String subtitle) {
-        return sectionCard(eyebrow, title, subtitle
+        return serviceSection(eyebrow, title, subtitle
                 + (host.online
                         ? " Open School Services in the school portal below."
-                        : " It needs an internet connection for now."));
+                        : " It needs an internet connection for now."),
+                null, null);
     }
 
     /** Title + detail row with an optional right-hand value. */
@@ -1955,4 +5778,307 @@ final class ParityScreens {
         if (out.length() > 0) out.append(" \u00b7 ");
         out.append(part.trim());
     }
+
+    // ------------------------------------------------------------------
+    // Parity6-d shared pieces (timetable/textbooks/services/documents/
+    // feedback/notifications/newsletters/staff/mail/settings only)
+    // ------------------------------------------------------------------
+
+    /** Load from Room off the main thread (direct DAO reads). */
+    private <T> void loadDb(final TextView status, final DbWork<T> work,
+                            final Render<T> render) {
+        if (host.gateway == null) {
+            status.setText("Offline mode is not set up on this device "
+                    + "yet, so there are no native records to show.");
+            return;
+        }
+        final int token = host.loadToken;
+        status.setText("Loading records from this device\u2026");
+        host.gateway.loadDatabase(
+                new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
+                    @Override public void onResult(
+                            final MukuyuNativeDatabase database) {
+                        if (database == null) {
+                            status.setText("Offline records are not "
+                                    + "available on this device yet.");
+                            return;
+                        }
+                        final Object[] holder = new Object[1];
+                        host.gateway.runBackground(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    holder[0] = work.run(database);
+                                } catch (Exception failure) {
+                                    holder[0] = failure;
+                                }
+                            }
+                        }, new ShellDataGateway.Callback<Boolean>() {
+                            @Override public void onResult(Boolean done) {
+                                if (token != host.loadToken) return;
+                                if (holder[0] instanceof Exception) {
+                                    String message = ((Exception) holder[0])
+                                            .getMessage();
+                                    status.setText(message == null
+                                            || message.trim().isEmpty()
+                                            ? "Records could not be "
+                                                    + "loaded. Nothing "
+                                                    + "was changed."
+                                            : message);
+                                    return;
+                                }
+                                status.setText("");
+                                @SuppressWarnings("unchecked")
+                                T data = (T) holder[0];
+                                render.show(data);
+                            }
+                            @Override public void onError(String message) {
+                                if (token == host.loadToken) {
+                                    status.setText(message);
+                                }
+                            }
+                        });
+                    }
+                    @Override public void onError(String message) {
+                        if (token == host.loadToken) status.setText(message);
+                    }
+                });
+    }
+
+    /** Portal card: serif-20 title, muted sub, no invented eyebrow. */
+    private LinearLayout portalCard(String title, String subtitle) {
+        LinearLayout card = PortalUi.card(host);
+        card.addView(PortalUi.cardTitle(host, title));
+        if (subtitle != null && !subtitle.trim().isEmpty()) {
+            TextView sub = PortalUi.muted(host, subtitle);
+            PortalUi.topMargin(sub, 6);
+            card.addView(sub);
+        }
+        return card;
+    }
+
+    /** Exact portal heading shown as honest online-only (no fake form). */
+    private LinearLayout onlineOnlyCard(String eyebrow, String title,
+                                        String subtitle, String route) {
+        LinearLayout card = PortalUi.card(host);
+        if (eyebrow != null) {
+            card.addView(PortalUi.eyebrow(host, eyebrow));
+        }
+        TextView titleView = PortalUi.cardTitle(host, title);
+        if (eyebrow != null) PortalUi.topMargin(titleView, 6);
+        card.addView(titleView);
+        if (subtitle != null && !subtitle.trim().isEmpty()) {
+            TextView sub = PortalUi.muted(host, subtitle);
+            PortalUi.topMargin(sub, 6);
+            card.addView(sub);
+        }
+        LinearLayout pillRow = PortalUi.row(host);
+        PortalUi.topMargin(pillRow, 10);
+        pillRow.addView(PortalUi.chip(host, "Online only"));
+        card.addView(pillRow);
+        if (host.online && route != null) {
+            card.addView(host.actionButton("Open in school portal",
+                    () -> host.openPortal(route)));
+        }
+        return card;
+    }
+
+    private TextView onlineOnlyNote(String text) {
+        TextView note = PortalUi.muted(host, text);
+        note.setTextSize(12);
+        PortalUi.topMargin(note, 10);
+        return note;
+    }
+
+    /** Disabled-labelled portal field (visible exact form, not editable). */
+    private EditText disabledField(String hint) {
+        EditText field = new EditText(host);
+        field.setHint(hint + " (online only)");
+        field.setContentDescription(hint + ", online only");
+        field.setEnabled(false);
+        field.setSingleLine(true);
+        PortalUi.styleInput(field);
+        field.setAlpha(0.65f);
+        return field;
+    }
+
+    /** Portal Field: label over inputClass field. */
+    private EditText labelledField(LinearLayout parent, String label,
+                                   String hint) {
+        TextView labelView = PortalUi.body(host, label);
+        labelView.setTypeface(PortalUi.sans(host, 500));
+        PortalUi.topMargin(labelView, 12);
+        parent.addView(labelView);
+        EditText field = new EditText(host);
+        field.setHint(hint);
+        field.setContentDescription(label);
+        field.setSingleLine(true);
+        PortalUi.styleInput(field);
+        LinearLayout.LayoutParams params =
+                (LinearLayout.LayoutParams) field.getLayoutParams();
+        if (params != null) params.topMargin = host.dp(6);
+        parent.addView(field);
+        return field;
+    }
+
+    /** KPI tile: label 12, serif value, hint 12 (portal SummaryTile). */
+    private void kpiTile(LinearLayout row, String label, String value,
+                         String hint) {
+        LinearLayout tile = new LinearLayout(host);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setBackground(PortalUi.rounded(BrandTokens.CARD,
+                BrandTokens.LINE, PortalUi.RADIUS_MD, host));
+        tile.setPadding(host.dp(16), host.dp(16), host.dp(16),
+                host.dp(16));
+        TextView labelView = PortalUi.muted(host, label);
+        labelView.setTextSize(12);
+        labelView.setTypeface(PortalUi.sans(host, 600));
+        tile.addView(labelView);
+        TextView valueView = PortalUi.serifHeading(host, value,
+                value != null && value.length() > 9 ? 20 : 30);
+        PortalUi.topMargin(valueView, 8);
+        tile.addView(valueView);
+        if (hint != null && !hint.isEmpty()) {
+            TextView hintView = PortalUi.muted(host, hint);
+            hintView.setTextSize(12);
+            PortalUi.topMargin(hintView, 4);
+            tile.addView(hintView);
+        }
+        LinearLayout.LayoutParams params = PortalUi.weighted();
+        if (row.getChildCount() > 0) params.leftMargin = host.dp(8);
+        row.addView(tile, params);
+    }
+
+    private LinearLayout chipRow() {
+        LinearLayout row = PortalUi.row(host);
+        PortalUi.topMargin(row, 10);
+        return row;
+    }
+
+    private android.widget.HorizontalScrollView scrollRow(
+            LinearLayout row) {
+        android.widget.HorizontalScrollView scroll =
+                new android.widget.HorizontalScrollView(host);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(row);
+        return scroll;
+    }
+
+    /** Portal filter pill: selected navy/paper, else card/navy. */
+    private Button filterChip(String label, boolean selected,
+                              final Runnable action) {
+        Button button = new Button(host);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setTextSize(12);
+        button.setTypeface(PortalUi.sans(host, 600));
+        button.setSingleLine(true);
+        button.setMinHeight(host.dp(40));
+        button.setPadding(host.dp(12), host.dp(8), host.dp(12),
+                host.dp(8));
+        setChipSelected(button, label, selected);
+        button.setOnClickListener(view -> action.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.rightMargin = host.dp(8);
+        button.setLayoutParams(params);
+        return button;
+    }
+
+    private void setChipSelected(Button button, String label,
+                                 boolean selected) {
+        button.setTextColor(selected ? BrandTokens.PAPER
+                : BrandTokens.NAVY);
+        button.setBackground(PortalUi.rounded(selected
+                        ? BrandTokens.NAVY : BrandTokens.CARD,
+                selected ? 0 : BrandTokens.LINE, 999, host));
+        button.setContentDescription(label
+                + (selected ? ", selected" : ""));
+    }
+
+    private Button smallGhost(String label, final Runnable action) {
+        Button button = PortalUi.smallGhostButton(host, label);
+        LinearLayout.LayoutParams params =
+                (LinearLayout.LayoutParams) button.getLayoutParams();
+        if (params != null) {
+            params.width = LinearLayout.LayoutParams.WRAP_CONTENT;
+            params.topMargin = 0;
+        }
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    /** Portal dl row: 12 muted term over 14 medium value. */
+    private View dlRow(String label, String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return new View(host);
+        }
+        LinearLayout block = new LinearLayout(host);
+        block.setOrientation(LinearLayout.VERTICAL);
+        PortalUi.topMargin(block, 8);
+        TextView term = PortalUi.muted(host, label);
+        term.setTextSize(12);
+        block.addView(term);
+        TextView definition = PortalUi.body(host, value.trim());
+        definition.setTypeface(PortalUi.sans(host, 500));
+        PortalUi.topMargin(definition, 2);
+        block.addView(definition);
+        return block;
+    }
+
+    private static String fmtDate(String iso) {
+        if (iso == null || iso.trim().isEmpty()) return "";
+        String text = iso.trim().replace('T', ' ');
+        if (text.length() > 16) text = text.substring(0, 16);
+        return text;
+    }
+
+    private static String initials(String name) {
+        if (name == null || name.trim().isEmpty()) return null;
+        StringBuilder out = new StringBuilder();
+        for (String part : name.trim().split("\\s+")) {
+            if (!part.isEmpty() && out.length() < 4) {
+                out.append(Character.toUpperCase(part.charAt(0)));
+            }
+        }
+        return out.length() == 0 ? null : out.toString();
+    }
+
+    private static String capitalise(String text) {
+        return text == null || text.isEmpty() ? ""
+                : Character.toUpperCase(text.charAt(0))
+                        + text.substring(1);
+    }
+
+    private static String csvRow(String... cells) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < cells.length; i++) {
+            if (i > 0) out.append(',');
+            String cell = cells[i] == null ? "" : cells[i];
+            // Spreadsheet formula guard, like the portal CSV export.
+            if (!cell.isEmpty() && "=+-@".indexOf(cell.charAt(0)) >= 0) {
+                cell = "'" + cell;
+            }
+            out.append('"').append(cell.replace("\"", "\"\""))
+                    .append('"');
+        }
+        out.append("\r\n");
+        return out.toString();
+    }
+
+    private void shareText(String filename, String text, String mime) {
+        android.content.Intent intent = new android.content.Intent(
+                android.content.Intent.ACTION_SEND);
+        intent.setType(mime);
+        intent.putExtra(android.content.Intent.EXTRA_SUBJECT, filename);
+        intent.putExtra(android.content.Intent.EXTRA_TEXT, text);
+        try {
+            host.startActivity(android.content.Intent.createChooser(
+                    intent, filename));
+        } catch (Exception failure) {
+            host.showMessage("No app is available to save or share "
+                    + "this file.");
+        }
+    }
+
 }

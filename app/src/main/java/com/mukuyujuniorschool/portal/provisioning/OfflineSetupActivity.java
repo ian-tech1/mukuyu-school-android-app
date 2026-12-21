@@ -209,6 +209,7 @@ public final class OfflineSetupActivity extends Activity {
                     });
         });
         dialog.show();
+        NativeShellActivity.styleDialogButtons(dialog);
     }
 
     private void showResumeScreen(ProvisioningState state) {
@@ -261,6 +262,7 @@ public final class OfflineSetupActivity extends Activity {
         viewRef[0] = firstSyncView;
         firstSyncView.showStage(ProvisioningState.Stage.BOOTSTRAP,
                 "Resuming your offline download…");
+        PortalUi.applySystemBarInsets(firstSyncView);
         setContentView(firstSyncView);
         final String baseUrl = NativeSyncFlags.fromContext(this).baseUrl();
         final Map<String, Integer> applied = new HashMap<String, Integer>();
@@ -591,6 +593,7 @@ public final class OfflineSetupActivity extends Activity {
                         + "the app works exactly the same without internet. "
                         + "You will not be asked again on this phone."
                 : OfflineSetupPolicy.signInBanner(capabilities));
+        PortalUi.applySystemBarInsets(loginView);
         setContentView(loginView);
     }
 
@@ -674,6 +677,7 @@ public final class OfflineSetupActivity extends Activity {
         viewRef[0] = firstSyncView;
         firstSyncView.showStage(ProvisioningState.Stage.CAPABILITIES,
                 "Starting offline setup…");
+        PortalUi.applySystemBarInsets(firstSyncView);
         setContentView(firstSyncView);
 
         final String baseUrl = NativeSyncFlags.fromContext(this).baseUrl();
@@ -817,67 +821,42 @@ public final class OfflineSetupActivity extends Activity {
 
     private void showStatusScreen() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(BrandTokens.NAVY);
+        scroll.setBackgroundColor(BrandTokens.PAPER);
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackgroundColor(BrandTokens.NAVY);
-        int pad = dp(24);
-        column.setPadding(pad, pad, pad, pad);
-
-        titleView = new TextView(this);
-        titleView.setTextSize(24);
-        titleView.setTextColor(BrandTokens.ON_NAVY);
-        titleView.setTypeface(PortalUi.serif(this, 600));
+        // Portal main: px-16 py-24, eyebrow + serif h1 + card.
+        column.setPadding(dp(16), dp(24), dp(16), dp(24));
+        column.addView(PortalUi.eyebrow(this, "OFFLINE MODE"));
+        titleView = PortalUi.serifHeading(this, "", 30);
+        PortalUi.topMargin(titleView, 4);
         column.addView(titleView);
+        LinearLayout card = PortalUi.shadowCard(this);
+        PortalUi.topMargin(card, 16);
+        column.addView(card);
 
-        statusView = new TextView(this);
-        statusView.setTextSize(14);
-        statusView.setTypeface(PortalUi.sans(this, 400));
-        statusView.setTextColor(BrandTokens.BRASS_SOFT);
-        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        statusParams.topMargin = dp(12);
-        statusView.setLayoutParams(statusParams);
-        column.addView(statusView);
+        statusView = PortalUi.muted(this, "");
+        card.addView(statusView);
 
         progressView = new ProgressBar(this);
         progressView.setIndeterminateTintList(
-                android.content.res.ColorStateList.valueOf(BrandTokens.BRASS_SOFT));
+                android.content.res.ColorStateList.valueOf(BrandTokens.INFO));
         LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         progressParams.topMargin = dp(16);
         progressView.setLayoutParams(progressParams);
-        column.addView(progressView);
+        card.addView(progressView);
 
-        primaryButton = new Button(this);
-        primaryButton.setMinHeight(dp(48));
-        primaryButton.setBackgroundColor(BrandTokens.CARD);
-        primaryButton.setTextColor(BrandTokens.INK);
-        primaryButton.setAllCaps(false);
-        LinearLayout.LayoutParams primaryParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        primaryParams.topMargin = dp(20);
-        primaryButton.setLayoutParams(primaryParams);
-        column.addView(primaryButton);
+        primaryButton = PortalUi.primaryButton(this, "");
+        card.addView(primaryButton);
 
-        secondaryButton = new Button(this);
-        secondaryButton.setMinHeight(dp(48));
-        secondaryButton.setBackgroundColor(BrandTokens.NAVY_LIGHT);
-        secondaryButton.setTextColor(BrandTokens.ON_NAVY);
-        secondaryButton.setAllCaps(false);
-        LinearLayout.LayoutParams secondaryParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT);
-        secondaryParams.topMargin = dp(8);
-        secondaryButton.setLayoutParams(secondaryParams);
-        column.addView(secondaryButton);
+        secondaryButton = PortalUi.secondaryButton(this, "");
+        card.addView(secondaryButton);
 
         TextView licenceView = new TextView(this);
         licenceView.setTextSize(11);
-        licenceView.setTextColor(BrandTokens.BRASS_SOFT);
+        licenceView.setTextColor(BrandTokens.MUTED);
+        licenceView.setTypeface(PortalUi.sans(this, 400));
         licenceView.setText(DatabaseKeyManager.LICENCE_NOTICE);
         LinearLayout.LayoutParams licenceParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -887,6 +866,7 @@ public final class OfflineSetupActivity extends Activity {
         column.addView(licenceView);
 
         scroll.addView(column);
+        PortalUi.applySystemBarInsets(scroll);
         setContentView(scroll);
     }
 

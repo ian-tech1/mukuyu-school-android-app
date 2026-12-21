@@ -46,6 +46,8 @@ import android.webkit.WebViewClient;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import androidx.core.content.FileProvider;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import android.net.http.SslError;
 import android.widget.Button;
 import android.widget.EditText;
@@ -224,8 +226,8 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
-        getWindow().setStatusBarColor(getColorCompat(R.color.school_navy));
-        getWindow().setNavigationBarColor(getColorCompat(R.color.school_navy));
+        getWindow().setStatusBarColor(BrandTokens.NAVY);
+        getWindow().setNavigationBarColor(BrandTokens.NAVY);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         setContentView(R.layout.activity_main);
 
@@ -252,8 +254,15 @@ public class MainActivity extends Activity {
         configureWebView(portalWebView, true);
         setupDownloadReceiver();
 
-        findViewById(R.id.fullscreen_button).setOnClickListener(v -> setFullscreen(!fullscreen));
-        findViewById(R.id.fullscreen_button).setOnLongClickListener(v -> {
+        // No app top bar: the portal's own cream header is the only
+        // header online (the navy app bar duplicated the school
+        // name above it). Fullscreen/display-mode moved to the
+        // bottom app chrome; connection state is in the portal
+        // header Network pill and the Sync button description.
+        topBar.setVisibility(View.GONE);
+        View fullscreenButton = findViewById(R.id.fullscreen_bottom_button);
+        fullscreenButton.setOnClickListener(v -> setFullscreen(!fullscreen));
+        fullscreenButton.setOnLongClickListener(v -> {
             toggleDisplayMode();
             return true;
         });
@@ -273,6 +282,7 @@ public class MainActivity extends Activity {
             openNativeOfflineOrSetup();
         });
         connectionStatus.setOnClickListener(v -> showConnectionDetails());
+        styleAppChrome();
 
         // Already-enrolled devices (flags enabled only after a verified
         // READY first sync) keep background sync scheduled across
@@ -393,6 +403,33 @@ public class MainActivity extends Activity {
 
     private int getColorCompat(int colorId) {
         return getResources().getColor(colorId);
+    }
+
+    /** Portal type on the app chrome + offline/loading panels. */
+    private void styleAppChrome() {
+        if (bottomBar instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) bottomBar;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View child = group.getChildAt(i);
+                if (child instanceof Button) {
+                    Button button = (Button) child;
+                    button.setTypeface(PortalUi.sans(this, 600));
+                    button.setTextSize(getResources().getConfiguration()
+                            .fontScale > 1.1f ? 8 : 9);
+                    button.setElevation(0);
+                    button.setStateListAnimator(null);
+                }
+            }
+        }
+        Button retry = findViewById(R.id.retry_button);
+        if (retry != null) PortalUi.restyleButton(retry, true);
+        if (offlinePanelButton != null) {
+            PortalUi.restyleButton(offlinePanelButton, false);
+        }
+        if (offlineMessage != null) {
+            PortalUi.restyleText(offlineMessage, 14, 400,
+                    BrandTokens.BRASS_SOFT, false);
+        }
     }
 
     private void configureSystemBars() {
@@ -581,25 +618,27 @@ public class MainActivity extends Activity {
 
     private WebView createLoginPopup() {
         popupShell = new FrameLayout(this);
-        popupShell.setBackgroundColor(0xFFFFFFFF);
+        popupShell.setBackgroundColor(BrandTokens.PAPER);
         popupShell.setElevation(12f);
         LinearLayout popupColumn = new LinearLayout(this);
         popupColumn.setOrientation(LinearLayout.VERTICAL);
-        popupColumn.setBackgroundColor(0xFFFFFFFF);
+        popupColumn.setBackgroundColor(BrandTokens.PAPER);
         LinearLayout popupHeader = new LinearLayout(this);
         popupHeader.setGravity(Gravity.CENTER_VERTICAL);
-        popupHeader.setPadding(dp(12), 0, dp(8), 0);
-        popupHeader.setBackgroundColor(getColorCompat(R.color.school_navy));
-        TextView title = new TextView(this);
-        title.setText("Secure sign-in / new page");
-        title.setTextColor(0xFFFFFFFF);
-        title.setTextSize(14f);
-        title.setTypeface(null, 1);
-        popupHeader.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        Button close = new Button(this);
-        close.setText("Close");
-        close.setAllCaps(false);
-        popupHeader.addView(close, new LinearLayout.LayoutParams(dp(76), dp(44)));
+        // Portal header pattern: card bg, px-16 py-12, serif title,
+        // ghost close button.
+        popupHeader.setPadding(dp(16), dp(12), dp(16), dp(12));
+        popupHeader.setBackgroundColor(BrandTokens.CARD);
+        TextView title = PortalUi.serifHeading(this,
+                "Secure sign-in / new page", 20);
+        popupHeader.addView(title, new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button close = PortalUi.secondaryButton(this, "Close");
+        LinearLayout.LayoutParams closeParams =
+                new LinearLayout.LayoutParams(dp(88), dp(44));
+        closeParams.topMargin = 0;
+        closeParams.leftMargin = dp(8);
+        popupHeader.addView(close, closeParams);
         popupColumn.addView(popupHeader);
         popupWebView = new WebView(this);
         configureWebView(popupWebView, false);
@@ -1948,7 +1987,7 @@ public class MainActivity extends Activity {
 
     private void setFullscreen(boolean enabled) {
         fullscreen = enabled;
-        topBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        topBar.setVisibility(View.GONE);
         bottomBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController controller = getWindow().getInsetsController();
@@ -1972,8 +2011,10 @@ public class MainActivity extends Activity {
         } else {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         }
-        ImageButton button = findViewById(R.id.fullscreen_button);
-        button.setContentDescription(enabled ? "Exit full screen" : "Enter full screen");
+        ImageButton button = findViewById(R.id.fullscreen_bottom_button);
+        if (button != null) {
+            button.setContentDescription(enabled ? "Exit full screen" : "Enter full screen");
+        }
     }
 
     private void loadPortalHome() {

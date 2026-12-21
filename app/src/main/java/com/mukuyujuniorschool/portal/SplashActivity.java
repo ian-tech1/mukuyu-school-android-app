@@ -16,6 +16,8 @@ import android.view.animation.Animation;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import com.mukuyujuniorschool.portal.shell.BrandTokens;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -41,21 +43,25 @@ public class SplashActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().setStatusBarColor(getResources().getColor(R.color.school_navy));
-        getWindow().setNavigationBarColor(getResources().getColor(R.color.school_navy));
+        getWindow().setStatusBarColor(BrandTokens.NAVY);
+        getWindow().setNavigationBarColor(BrandTokens.NAVY);
         NativeSessionStore.removeLegacyPlaintextWorkspace(this);
         setContentView(R.layout.activity_splash);
+        PortalUi.restyleText((TextView) findViewById(R.id.splash_monogram), 28, 700, 0xFFFFF4C4, true);
+        PortalUi.restyleText((TextView) findViewById(R.id.splash_kicker), 11, 700, 0xFF8FEAFF, false);
+        PortalUi.restyleText((TextView) findViewById(R.id.splash_title), 30, 600, 0xFFFFF9E9, true);
+        PortalUi.restyleText((TextView) findViewById(R.id.splash_tagline), 16, 600, 0xFFFFD67E, false);
         View root = findViewById(R.id.splash_content);
         ImageView logo = findViewById(R.id.splash_logo);
         if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
-            int compactSize = dp(144);
+            int compactSize = dp(72);
             logo.setLayoutParams(new LinearLayout.LayoutParams(compactSize, compactSize));
             root.setPadding(dp(16), dp(16), dp(16), dp(16));
             TextView title = findViewById(R.id.splash_title);
             LinearLayout.LayoutParams titleParams = (LinearLayout.LayoutParams) title.getLayoutParams();
             titleParams.topMargin = dp(10);
             title.setLayoutParams(titleParams);
-            title.setTextSize(19);
+            title.setTextSize(22);
             TextView tagline = findViewById(R.id.splash_tagline);
             LinearLayout.LayoutParams taglineParams = (LinearLayout.LayoutParams) tagline.getLayoutParams();
             taglineParams.topMargin = dp(3);

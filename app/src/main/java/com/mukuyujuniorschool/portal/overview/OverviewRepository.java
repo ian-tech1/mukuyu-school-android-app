@@ -6,6 +6,8 @@ import com.mukuyujuniorschool.portal.structured.AcademicYearEntity;
 import com.mukuyujuniorschool.portal.structured.AssignmentEntity;
 import com.mukuyujuniorschool.portal.structured.DailyAttendanceEntity;
 import com.mukuyujuniorschool.portal.structured.ExamEntity;
+import com.mukuyujuniorschool.portal.structured.GradingBandEntity;
+import com.mukuyujuniorschool.portal.structured.TermDateEntity;
 import com.mukuyujuniorschool.portal.structured.GradeEntity;
 import com.mukuyujuniorschool.portal.structured.HomeworkProgressEntity;
 import com.mukuyujuniorschool.portal.structured.HomeworkTaskEntity;
@@ -13,6 +15,7 @@ import com.mukuyujuniorschool.portal.structured.LearnerEntity;
 import com.mukuyujuniorschool.portal.structured.MarkEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.NotificationEntity;
+import com.mukuyujuniorschool.portal.structured.SchoolProfileEntity;
 import com.mukuyujuniorschool.portal.structured.ParentLinkEntity;
 import com.mukuyujuniorschool.portal.structured.ParentMeetingRequestEntity;
 import com.mukuyujuniorschool.portal.structured.QrParentFeedbackEntity;
@@ -57,6 +60,24 @@ public final class OverviewRepository {
     }
 
     public OverviewAnalytics.Result load(OverviewAnalytics.Scope scope) {
+        return OverviewAnalytics.compute(loadInput(scope), scope);
+    }
+
+    /** Analysis tab reuses the same Room input (see AnalysisAnalytics). */
+    public AnalysisAnalytics.Result loadAnalysis(
+            AnalysisAnalytics.Scope scope) {
+        OverviewAnalytics.Scope overviewScope =
+                new OverviewAnalytics.Scope();
+        overviewScope.yearId = scope.yearId;
+        overviewScope.termId = scope.termId;
+        overviewScope.gradeId = scope.gradeId;
+        overviewScope.streamId = scope.streamId;
+        overviewScope.interventionGradeId = scope.gradeId;
+        return AnalysisAnalytics.compute(loadInput(overviewScope), scope);
+    }
+
+    public OverviewAnalytics.Input loadInput(
+            OverviewAnalytics.Scope scope) {
         OverviewAnalytics.Input input = new OverviewAnalytics.Input();
         input.today = AttendanceRepository.todayNairobi();
         input.bands = new MarksRepository(db, accountId, schoolId).bands();
@@ -65,6 +86,7 @@ public final class OverviewRepository {
             OverviewAnalytics.NamedRow named =
                     new OverviewAnalytics.NamedRow(row.id, row.name);
             named.sortOrder = row.sortOrder;
+            named.level = row.level;
             input.grades.add(named);
         }
         for (StreamEntity row : db.structureDao().streams(accountId)) {
@@ -81,6 +103,7 @@ public final class OverviewRepository {
                     new OverviewAnalytics.NamedRow(row.id, row.name);
             named.sortOrder = row.sortOrder;
             named.active = row.isActive;
+            named.shortName = row.code;
             input.subjects.add(named);
         }
         for (ExamEntity row : db.structureDao().exams(accountId)) {
@@ -91,7 +114,42 @@ public final class OverviewRepository {
             input.exams.add(named);
         }
         for (AcademicYearEntity row : db.structureDao().years(accountId)) {
-            input.years.add(new OverviewAnalytics.NamedRow(row.id, row.name));
+            OverviewAnalytics.NamedRow named =
+                    new OverviewAnalytics.NamedRow(row.id, row.name);
+            named.isCurrent = row.isCurrent;
+            if (row.isCurrent) input.currentYearId = row.id;
+            input.years.add(named);
+        }
+        for (GradingBandEntity row
+                : db.structureDao().gradingBands(accountId)) {
+            if (row.points != null) {
+                input.bandPoints.put(row.code, row.points);
+            }
+        }
+        SchoolProfileEntity profile =
+                db.structureDao().schoolProfile(accountId);
+        if (profile != null) {
+            if (profile.activeYearId != null) {
+                input.currentYearId = profile.activeYearId;
+            }
+            input.currentTermId = profile.activeTermId;
+        }
+        String dateYearId = scope.yearId != null ? scope.yearId
+                : input.currentYearId;
+        String dateTermId = scope.termId != null ? scope.termId
+                : input.currentTermId;
+        if (dateYearId != null) {
+            for (TermDateEntity row : db.structureDao()
+                    .termDates(accountId, dateYearId)) {
+                if (dateTermId != null
+                        && dateTermId.equals(row.termId)) {
+                    // LegacyImporter maps openingDate -> starts_on,
+                    // closingDate -> ends_on.
+                    input.closingDate = row.endsOn;
+                    input.openingDate = row.startsOn != null
+                            ? row.startsOn : row.reportingOn;
+                }
+            }
         }
         for (TermEntity row : db.structureDao().terms(accountId)) {
             OverviewAnalytics.NamedRow named =
@@ -117,6 +175,8 @@ public final class OverviewRepository {
             learner.gradeId = row.gradeId;
             learner.streamId = row.streamId;
             learner.status = row.status;
+            learner.cohortYear = row.cohortYear;
+            learner.roll = row.roll;
             learner.hasParentLink = parentLinked.contains(row.id);
             input.learners.add(learner);
         }
@@ -130,6 +190,8 @@ public final class OverviewRepository {
             mark.examId = row.examId;
             mark.yearId = row.yearId;
             mark.termId = row.termId;
+            mark.gradeId = row.gradeId;
+            mark.streamId = row.streamId;
             mark.score = row.score;
             input.marks.add(mark);
         }
@@ -235,7 +297,7 @@ public final class OverviewRepository {
         input.openConflicts =
                 db.syncDao().openConflictsPage(accountId, PAGE, 0).size();
 
-        return OverviewAnalytics.compute(input, scope);
+        return input;
     }
 
     private static boolean matches(String value, String filter) {

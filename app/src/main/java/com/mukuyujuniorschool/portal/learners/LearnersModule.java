@@ -65,6 +65,9 @@ public final class LearnersModule implements ShellTabModule {
                 flags.learnersCrudEnabled() && !shell.readOnly && staff;
 
         final LearnersView view = new LearnersView(shell.context);
+        view.setAdminCards("super_admin".equals(shell.role)
+                        || "admin".equals(shell.role),
+                "super_admin".equals(shell.role));
         view.setReadOnly(!writesEnabled);
         if (!flags.learnersCrudEnabled()) {
             view.showMessage("Learner records on this device (read-only). "
@@ -129,6 +132,9 @@ public final class LearnersModule implements ShellTabModule {
                                     shell.accountId, shell.schoolId,
                                     LearnerFlags.fromContext(shell.context));
                             search("");
+                            if ("super_admin".equals(shell.role)) {
+                                refreshArchived("");
+                            }
                         }
                         @Override public void onError(String message) {
                             view.showMessage(message);
@@ -357,6 +363,156 @@ public final class LearnersModule implements ShellTabModule {
             });
         }
 
+        @Override public void onBulkMove(final List<String> learnerIds,
+                                         final String gradeId,
+                                         final String streamId) {
+            if (!requireWrites()) return;
+            new AlertDialog.Builder(shell.context)
+                    .setTitle("Move selected learners")
+                    .setMessage("Move " + learnerIds.size()
+                            + " selected learner(s) to the destination "
+                            + "grade and stream? Existing marks will "
+                            + "remain unchanged. The move is saved on "
+                            + "this device and sent when it syncs.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Move",
+                            new DialogInterface.OnClickListener() {
+                                @Override public void onClick(
+                                        DialogInterface dialog, int which) {
+                                    bulkMoveConfirmed(learnerIds, gradeId,
+                                            streamId);
+                                }
+                            })
+                    .show();
+        }
+
+        private void bulkMoveConfirmed(final List<String> learnerIds,
+                                       final String gradeId,
+                                       final String streamId) {
+            run(new Work<Integer>() {
+                @Override public Integer run() {
+                    return Integer.valueOf(repository.bulkMove(learnerIds,
+                            gradeId, streamId));
+                }
+            }, new Done<Integer>() {
+                @Override public void onDone(Integer moved) {
+                    view.clearSelection();
+                    view.showMessage(moved + " learner(s) moved on this "
+                            + "device and queued to sync. Historical "
+                            + "marks were preserved.");
+                    search(lastQuery);
+                }
+            });
+        }
+
+        @Override public void onBulkArchive(
+                final List<String> learnerIds) {
+            if (!requireWrites()) return;
+            new AlertDialog.Builder(shell.context)
+                    .setTitle("Archive selected learners")
+                    .setMessage("Archive " + learnerIds.size()
+                            + " selected learner(s)? Their marks and "
+                            + "admission records will be retained but "
+                            + "hidden from active lists. The archive is "
+                            + "saved on this device and sent when it "
+                            + "syncs.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Archive selected",
+                            new DialogInterface.OnClickListener() {
+                                @Override public void onClick(
+                                        DialogInterface dialog, int which) {
+                                    bulkArchiveConfirmed(learnerIds);
+                                }
+                            })
+                    .show();
+        }
+
+        private void bulkArchiveConfirmed(
+                final List<String> learnerIds) {
+            run(new Work<Integer>() {
+                @Override public Integer run() {
+                    return Integer.valueOf(
+                            repository.bulkArchive(learnerIds));
+                }
+            }, new Done<Integer>() {
+                @Override public void onDone(Integer archived) {
+                    view.clearSelection();
+                    view.showMessage(archived + " learner(s) archived "
+                            + "on this device and queued to sync. "
+                            + "Historical marks were retained.");
+                    search(lastQuery);
+                    refreshArchived("");
+                }
+            });
+        }
+
+        @Override public void onRestoreArchived(final String learnerId) {
+            if (!requireWrites()) return;
+            new AlertDialog.Builder(shell.context)
+                    .setTitle("Restore learner")
+                    .setMessage("Restore this learner to the active "
+                            + "learner list?")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Restore learner",
+                            new DialogInterface.OnClickListener() {
+                                @Override public void onClick(
+                                        DialogInterface dialog, int which) {
+                                    restoreConfirmed(learnerId);
+                                }
+                            })
+                    .show();
+        }
+
+        private void restoreConfirmed(final String learnerId) {
+            run(new Work<Boolean>() {
+                @Override public Boolean run() {
+                    repository.restoreArchived(learnerId);
+                    return Boolean.TRUE;
+                }
+            }, new Done<Boolean>() {
+                @Override public void onDone(Boolean value) {
+                    view.showMessage("Learner restored on this device. "
+                            + "Historical records were preserved.");
+                    search(lastQuery);
+                    refreshArchived("");
+                }
+            });
+        }
+
+        @Override public void onRefreshArchived(String query) {
+            refreshArchived(query == null ? "" : query);
+        }
+
+        private void refreshArchived(final String query) {
+            if (repository == null) return;
+            // Read-only refresh runs beside the roster search, so it
+            // must not trip the write busy-guard.
+            final Object[] holder = new Object[1];
+            shell.gateway.runBackground(new Runnable() {
+                @Override public void run() {
+                    try {
+                        holder[0] = repository.archivedLearners(query);
+                    } catch (Exception failure) {
+                        holder[0] = failure;
+                    }
+                }
+            }, new ShellDataGateway.Callback<Boolean>() {
+                @Override public void onResult(Boolean ignored) {
+                    if (holder[0] instanceof Exception) {
+                        showFailure((Exception) holder[0]);
+                        return;
+                    }
+                    @SuppressWarnings("unchecked")
+                    List<LearnerRepository.Summary> archived =
+                            (List<LearnerRepository.Summary>) holder[0];
+                    view.showArchived(archived);
+                }
+                @Override public void onError(String message) {
+                    view.showMessage(message);
+                }
+            });
+        }
+
         private void archiveConfirmed(final String learnerId) {
             run(new Work<Boolean>() {
                 @Override public Boolean run() {
@@ -369,6 +525,9 @@ public final class LearnersModule implements ShellTabModule {
                     view.showMessage("Learner archived on this device and "
                             + "queued to sync.");
                     search(lastQuery);
+                    if ("super_admin".equals(shell.role)) {
+                        refreshArchived("");
+                    }
                 }
             });
         }
