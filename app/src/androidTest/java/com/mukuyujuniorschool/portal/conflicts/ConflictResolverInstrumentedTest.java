@@ -215,7 +215,11 @@ public final class ConflictResolverInstrumentedTest {
         assertEquals(0, resolver.counts().failed);
         assertEquals(1, resolver.counts().pending);
         assertNull(db.syncDao().outboxOperation(ACCOUNT, opId).nextAttemptAt);
-        assertTrue(true);
+        // Requeued means actually due now, not merely relabelled.
+        assertEquals(1, db.syncDao().dueOutbox(ACCOUNT,
+                "2026-12-21T00:00:00.000Z", 10).size());
+        assertEquals(opId, db.syncDao().dueOutbox(ACCOUNT,
+                "2026-12-21T00:00:00.000Z", 10).get(0).operationId);
     }
 
     @Test

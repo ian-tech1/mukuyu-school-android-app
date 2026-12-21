@@ -26,6 +26,9 @@ import com.mukuyujuniorschool.portal.conflicts.SyncCentreView;
 import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import com.mukuyujuniorschool.portal.marks.MarksEntryView;
 import com.mukuyujuniorschool.portal.marks.MarksRepository;
+import com.mukuyujuniorschool.portal.overview.OverviewAnalytics;
+import com.mukuyujuniorschool.portal.overview.OverviewController;
+import com.mukuyujuniorschool.portal.overview.OverviewView;
 import com.mukuyujuniorschool.portal.provisioning.FirstSyncView;
 import com.mukuyujuniorschool.portal.provisioning.OfflineSetupActivity;
 import com.mukuyujuniorschool.portal.provisioning.ProvisioningState;
@@ -106,6 +109,13 @@ public final class NativeShellActivity extends Activity {
     private String selectedRouteKey = "home";
     private final List<String> backStack = new ArrayList<String>();
     int loadToken;
+    // Overview scope state: Interventions grade scope follows the
+    // Overview grade until the user picks one in Interventions.
+    private OverviewController overviewController;
+    private Runnable overviewReload;
+    private String interventionGradeId;
+    private boolean interventionGradeChosen;
+    private boolean interventionActiveOnly = true;
 
     private abstract class ShellCallback<T> implements ShellDataGateway.Callback<T> {
         @Override public void onError(String message) {
@@ -234,6 +244,7 @@ public final class NativeShellActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (overviewController != null) overviewController.cancel();
         if (gateway != null && gateway != gatewayForTest) gateway.close();
         super.onDestroy();
     }
@@ -634,7 +645,11 @@ public final class NativeShellActivity extends Activity {
         PortalUi.topMargin(periodTitle, 6);
         period.addView(periodTitle);
         TextView periodSub = PortalUi.muted(this,
-                "The scope below is the records downloaded to this device.");
+                "KPIs and every section below follow this year, term, "
+                        + "grade and stream, computed from the records "
+                        + "on this device. Top class compares grades in "
+                        + "the selected term; Top stream compares streams "
+                        + "in the selected grade.");
         PortalUi.topMargin(periodSub, 8);
         period.addView(periodSub);
         final TextView scopeLine = PortalUi.bodySemibold(this, "");
@@ -654,6 +669,9 @@ public final class NativeShellActivity extends Activity {
                             }
                             scopeLine.setText(scopeLabel());
                             viewing.setText("Viewing " + scopeLabel());
+                            if (overviewReload != null) {
+                                overviewReload.run();
+                            }
                         }
                     },
                     ShellSelectionView.Field.YEAR,
@@ -704,6 +722,13 @@ public final class NativeShellActivity extends Activity {
         final TextView topClassTile = kpiTile(kpiRow2, "Top class", "\u2014");
         final TextView topStreamTile = kpiTile(kpiRow2, "Top stream", "\u2014");
         overviewSection.addView(kpiRow2);
+        final TextView kpiScopeNote = PortalUi.muted(this, "");
+        PortalUi.topMargin(kpiScopeNote, 8);
+        overviewSection.addView(kpiScopeNote);
+        final LinearLayout meanByYear = new LinearLayout(this);
+        meanByYear.setOrientation(LinearLayout.VERTICAL);
+        PortalUi.topMargin(meanByYear, 24);
+        overviewSection.addView(meanByYear);
 
         // Awards + mark-entry progress (filled on load)
         final LinearLayout awards = PortalUi.card(this);
@@ -717,6 +742,106 @@ public final class NativeShellActivity extends Activity {
         column.addView(dataQualitySection);
         column.addView(interventionsSection);
 
+        // Scoped Overview/Interventions figures from Room. The scope
+        // selects above reload this; Interventions has its own grade
+        // scope + active-only toggle. Errors render inline.
+        if (gateway != null) {
+            if (overviewController == null) {
+                overviewController = new OverviewController(
+                        gateway, accountId, schoolId);
+            }
+            final int dashboardToken = loadToken;
+            overviewReload = () -> {
+                if (dashboardToken != loadToken) return;
+                OverviewAnalytics.Scope scope =
+                        new OverviewAnalytics.Scope();
+                scope.yearId = selection.yearId;
+                scope.termId = selection.termId;
+                scope.gradeId = selection.gradeId;
+                scope.streamId = selection.streamId;
+                scope.interventionGradeId = interventionGradeChosen
+                        ? interventionGradeId : selection.gradeId;
+                scope.interventionActiveOnly = interventionActiveOnly;
+                final String effectiveInterventionGrade =
+                        scope.interventionGradeId;
+                overviewController.load(scope,
+                        new OverviewController.Callback() {
+                            @Override public void onResult(
+                                    OverviewAnalytics.Result result) {
+                                if (dashboardToken != loadToken) return;
+                                learnerTile.setText(Integer.toString(
+                                        result.learnerCount));
+                                meanTile.setText(result.schoolMean == null
+                                        ? "\u2014"
+                                        : formatScore(result.schoolMean));
+                                topClassTile.setText(
+                                        result.topClassLabel == null
+                                                ? "\u2014"
+                                                : result.topClassLabel
+                                                        + " \u00b7 "
+                                                        + formatScore(
+                                                                result.topClassMean));
+                                topStreamTile.setText(
+                                        result.topStreamLabel == null
+                                                ? "\u2014"
+                                                : result.topStreamLabel
+                                                        + " \u00b7 "
+                                                        + formatScore(
+                                                                result.topStreamMean));
+                                kpiScopeNote.setText(result.scopeLabel
+                                        + " \u00b7 " + result.recordedMarks
+                                        + " recorded marks, missing marks "
+                                        + "excluded");
+                                OverviewView.renderMeanByYear(
+                                        NativeShellActivity.this, meanByYear,
+                                        result);
+                                OverviewView.renderSections(
+                                        NativeShellActivity.this, awards,
+                                        markEntry, performanceSection,
+                                        dataQualitySection,
+                                        interventionsSection, result,
+                                        effectiveInterventionGrade,
+                                        interventionActiveOnly,
+                                        new OverviewView.Listener() {
+                                            @Override public void
+                                                    onInterventionScopeChanged(
+                                                            String gradeId,
+                                                            boolean activeOnly) {
+                                                interventionGradeChosen = true;
+                                                interventionGradeId = gradeId;
+                                                interventionActiveOnly =
+                                                        activeOnly;
+                                                if (overviewReload != null) {
+                                                    overviewReload.run();
+                                                }
+                                            }
+
+                                            @Override public void showMessage(
+                                                    String message) {
+                                                NativeShellActivity.this
+                                                        .showMessage(message);
+                                            }
+                                        });
+                            }
+
+                            @Override public void onError(String message) {
+                                if (dashboardToken != loadToken) return;
+                                learnerTile.setText("\u2014");
+                                meanTile.setText("\u2014");
+                                topClassTile.setText("\u2014");
+                                topStreamTile.setText("\u2014");
+                                kpiScopeNote.setText("");
+                                meanByYear.removeAllViews();
+                                OverviewView.renderError(
+                                        NativeShellActivity.this, awards,
+                                        markEntry, performanceSection,
+                                        dataQualitySection,
+                                        interventionsSection, message);
+                            }
+                        });
+            };
+        }
+
         if (gateway == null) {
             commandSub.setText("Offline mode is not set up on this device "
                     + "yet. Sign in online and finish offline setup before "
@@ -727,7 +852,8 @@ public final class NativeShellActivity extends Activity {
         gateway.loadDashboard(new ShellCallback<ShellDataGateway.DashboardData>() {
             @Override public void onResult(ShellDataGateway.DashboardData data) {
                 if (token != loadToken) return;
-                if (data.viewingLabel != null) {
+                if (data.viewingLabel != null
+                        && selection.termLabel == null) {
                     viewing.setText(data.viewingLabel);
                     scopeLine.setText(data.viewingLabel.replace("Viewing ", ""));
                 }
@@ -742,175 +868,18 @@ public final class NativeShellActivity extends Activity {
                 newsChip.setText(data.unreadNewsletters + " unread");
                 updateHeaderBadges(data.unreadNotifications,
                         data.unreadNewsletters);
-                learnerTile.setText(Integer.toString(data.learnerCount));
-                meanTile.setText(data.schoolMean == null ? "\u2014"
-                        : formatScore(data.schoolMean));
-                topClassTile.setText(data.topClassLabel == null ? "\u2014"
-                        : data.topClassLabel + " \u00b7 "
-                                + formatScore(data.topClassMean));
-                topStreamTile.setText(data.topStreamLabel == null ? "\u2014"
-                        : data.topStreamLabel + " \u00b7 "
-                                + formatScore(data.topStreamMean));
                 if (data.readiness != null && data.readiness.isReady()) {
                     commandSub.setText(commandSub.getText()
                             + " \u00b7 OFFLINE MODE READY");
                 }
-                fillOverviewSections(awards, markEntry, performanceSection,
-                        dataQualitySection, interventionsSection, data);
             }
         });
+        if (overviewReload != null) overviewReload.run();
         return pageScroll;
     }
 
     private void scrollToSection(final ScrollView scroll, final View section) {
         scroll.post(() -> scroll.smoothScrollTo(0, section.getTop()));
-    }
-
-    private void fillOverviewSections(LinearLayout awards,
-            LinearLayout markEntry, LinearLayout performance,
-            LinearLayout dataQuality, LinearLayout interventions,
-            ShellDataGateway.DashboardData data) {
-        awards.removeAllViews();
-        awards.addView(PortalUi.cardTitle(this,
-                "Class and school awards"));
-        if (data.topLearners != null && !data.topLearners.isEmpty()
-                && data.topLearners.get(0).average != null) {
-            MarksCalculator.LearnerResult best = data.topLearners.get(0);
-            TextView line = PortalUi.body(this, "Best student overall: "
-                    + best.fullName + " \u00b7 "
-                    + formatScore(best.average));
-            PortalUi.topMargin(line, 8);
-            awards.addView(line);
-        } else {
-            TextView line = PortalUi.muted(this,
-                    "Awards appear once marks are recorded on this device.");
-            PortalUi.topMargin(line, 8);
-            awards.addView(line);
-        }
-
-        markEntry.removeAllViews();
-        markEntry.addView(PortalUi.cardTitle(this, "Mark entry this term"));
-        int percent = data.expectedMarks > 0
-                ? Math.round(100f * data.recordedMarks / data.expectedMarks)
-                : 0;
-        TextView entryLine = PortalUi.muted(this, data.recordedMarks
-                + " of " + data.expectedMarks + " expected scores are in ("
-                + percent + "%).");
-        PortalUi.topMargin(entryLine, 8);
-        markEntry.addView(entryLine);
-        markEntry.addView(PortalUi.progressBar(this, percent / 100f));
-
-        performance.removeAllViews();
-        LinearLayout subjects = PortalUi.card(this);
-        PortalUi.topMargin(subjects, 24);
-        subjects.addView(PortalUi.cardTitle(this, "Subject means"));
-        addGroupBars(subjects, data.subjectMeans, 10);
-        performance.addView(subjects);
-        LinearLayout leading = PortalUi.card(this);
-        PortalUi.topMargin(leading, 24);
-        leading.addView(PortalUi.cardTitle(this, "Leading learner"));
-        if (data.topLearners != null && !data.topLearners.isEmpty()
-                && data.topLearners.get(0).average != null) {
-            MarksCalculator.LearnerResult best = data.topLearners.get(0);
-            TextView line = PortalUi.body(this, best.fullName + " \u00b7 "
-                    + formatScore(best.average) + " \u00b7 "
-                    + (best.grade == null ? "" : best.grade));
-            PortalUi.topMargin(line, 8);
-            leading.addView(line);
-        } else {
-            TextView line = PortalUi.muted(this,
-                    "No recorded marks on this device yet.");
-            PortalUi.topMargin(line, 8);
-            leading.addView(line);
-        }
-        performance.addView(leading);
-
-        dataQuality.removeAllViews();
-        LinearLayout ranking = PortalUi.card(this);
-        PortalUi.topMargin(ranking, 24);
-        ranking.addView(PortalUi.cardTitle(this,
-                "Grade performance ranking"));
-        addGroupBars(ranking, data.gradeMeans, 10);
-        dataQuality.addView(ranking);
-        LinearLayout topFive = PortalUi.card(this);
-        PortalUi.topMargin(topFive, 24);
-        topFive.addView(PortalUi.cardTitle(this, "Top five learners"));
-        if (data.topLearners == null || data.topLearners.isEmpty()) {
-            TextView line = PortalUi.muted(this,
-                    "No recorded marks on this device yet.");
-            PortalUi.topMargin(line, 8);
-            topFive.addView(line);
-        } else {
-            int position = 1;
-            for (MarksCalculator.LearnerResult result : data.topLearners) {
-                TextView line = PortalUi.body(this, position++ + ". "
-                        + result.fullName + " \u00b7 "
-                        + formatScore(result.average));
-                PortalUi.topMargin(line, 6);
-                topFive.addView(line);
-            }
-        }
-        dataQuality.addView(topFive);
-        LinearLayout distribution = PortalUi.card(this);
-        PortalUi.topMargin(distribution, 24);
-        distribution.addView(PortalUi.cardTitle(this,
-                "Performance distribution"));
-        if (data.bandDistribution != null) {
-            for (Map.Entry<String, Integer> entry
-                    : data.bandDistribution.entrySet()) {
-                TextView line = PortalUi.body(this, entry.getKey()
-                        + " \u00b7 " + entry.getValue() + " learners");
-                PortalUi.topMargin(line, 6);
-                distribution.addView(line);
-            }
-        }
-        TextView incomplete = PortalUi.muted(this, data.incompleteLearners
-                + " learners have incomplete marks.");
-        PortalUi.topMargin(incomplete, 8);
-        distribution.addView(incomplete);
-        dataQuality.addView(distribution);
-
-        interventions.removeAllViews();
-        TextView heading = PortalUi.serifHeading(this,
-                "Advanced school intelligence & governance", 24);
-        PortalUi.topMargin(heading, 24);
-        interventions.addView(heading);
-        LinearLayout watchlist = PortalUi.card(this);
-        PortalUi.topMargin(watchlist, 12);
-        watchlist.addView(PortalUi.cardTitle(this,
-                "1. Learner risk watchlist"));
-        TextView watchLine = PortalUi.muted(this, data.incompleteLearners
-                + " learners have incomplete marks on this device. "
-                + "The full governance cards remain in the school portal.");
-        PortalUi.topMargin(watchLine, 8);
-        watchlist.addView(watchLine);
-        interventions.addView(watchlist);
-    }
-
-    private void addGroupBars(LinearLayout card,
-            List<com.mukuyujuniorschool.portal.parity.ParityAnalytics
-                    .GroupMean> groups, int limit) {
-        if (groups == null || groups.isEmpty()) {
-            TextView line = PortalUi.muted(this,
-                    "No recorded marks on this device yet.");
-            PortalUi.topMargin(line, 8);
-            card.addView(line);
-            return;
-        }
-        int shown = 0;
-        for (com.mukuyujuniorschool.portal.parity.ParityAnalytics.GroupMean
-                group : groups) {
-            if (shown++ >= limit) break;
-            TextView label = PortalUi.bodySemibold(this,
-                    (group.label == null ? "" : group.label) + " \u00b7 "
-                            + (group.mean == null ? "\u2014"
-                                    : formatScore(group.mean)));
-            PortalUi.topMargin(label, 10);
-            card.addView(label);
-            card.addView(PortalUi.progressBar(this,
-                    group.mean == null ? 0f
-                            : (float) (group.mean / 100.0)));
-        }
     }
 
     private TextView kpiTile(LinearLayout row, String label, String value) {
@@ -1017,8 +986,11 @@ public final class NativeShellActivity extends Activity {
         });
         zoomRow.addView(zoomOut, new LinearLayout.LayoutParams(0,
                 LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        zoomRow.addView(zoomIn, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams zoomInParams =
+                new LinearLayout.LayoutParams(0,
+                        LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        zoomInParams.leftMargin = dp(8);
+        zoomRow.addView(zoomIn, zoomInParams);
         displayCard.addView(zoomRow);
         final Button motion = actionButton(motionLabel(), null);
         motion.setOnClickListener(view -> {
@@ -1173,6 +1145,33 @@ public final class NativeShellActivity extends Activity {
                         });
             }
         });
+        sheet.setRemarksListener(new MarksEntryView.RemarksListener() {
+            @Override public void onSaveRemarks(
+                    java.util.Map<String, String> remarks) {
+                if (readOnly) {
+                    showMessage("Read-only offline. Remarks were not changed.");
+                    return;
+                }
+                if (!selection.completeForMarks()) {
+                    showMessage("Choose " + joinMissing(selection.missingForMarks())
+                            + " first.");
+                    return;
+                }
+                status.setText("Saving remarks on this device…");
+                gateway.saveRemarks(selection.copy(), remarks,
+                        new ShellCallback<MarksRepository.RemarkResult>() {
+                            @Override public void onResult(
+                                    MarksRepository.RemarkResult result) {
+                                status.setText("Remarks saved on this device: "
+                                        + result.saved + " changed, "
+                                        + result.cleared + " cleared, "
+                                        + result.unchanged + " unchanged. "
+                                        + "Waiting to sync until you are online.");
+                                refreshSyncStatus();
+                            }
+                        });
+            }
+        });
         column.addView(sheet);
         column.addView(actionButton("Fill blanks from the previous CAT", () -> {
             if (readOnly) {
@@ -1316,6 +1315,14 @@ public final class NativeShellActivity extends Activity {
                         if (request != loadToken) return;
                         lastMarksRows = data.rows;
                         sheet.showSheet(selection.marksTitle(), data.rows, data.bands);
+                        gateway.loadRemarks(selection.copy(),
+                                new ShellCallback<java.util.Map<String, String>>() {
+                                    @Override public void onResult(
+                                            java.util.Map<String, String> remarks) {
+                                        if (request != loadToken) return;
+                                        sheet.showRemarks(remarks);
+                                    }
+                                });
                         status.setText(data.rows.isEmpty()
                                 ? "No learners in this class on this device yet."
                                 : data.rows.size() + " learners. Blank means missing, "
@@ -1536,9 +1543,9 @@ public final class NativeShellActivity extends Activity {
                                         + ".");
                     }
                 },
+                ShellSelectionView.Field.YEAR, ShellSelectionView.Field.TERM,
                 ShellSelectionView.Field.GRADE, ShellSelectionView.Field.STREAM,
-                ShellSelectionView.Field.LEARNER, ShellSelectionView.Field.YEAR,
-                ShellSelectionView.Field.TERM, ShellSelectionView.Field.EXAM);
+                ShellSelectionView.Field.LEARNER, ShellSelectionView.Field.EXAM);
         column.addView(picker);
         column.addView(status);
         if (online) {
@@ -1769,8 +1776,15 @@ public final class NativeShellActivity extends Activity {
         header.addView(headerTerm, termParams);
         // Portal NetworkStatusIndicator: h-8, px-2, 11px semibold,
         // good tint online / warn tint offline, 8dp dot.
+        boolean narrow = getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density < 412f;
         TextView network = new TextView(this);
-        network.setText(online ? "\u25cf Network" : "\u25cf Offline");
+        // At 360dp the full label plus four icon pills squeezed the
+        // term to a few characters; below 412dp the pill is the
+        // coloured dot only (portal hides labels below sm too).
+        network.setText(narrow ? "\u25cf"
+                : online ? "\u25cf Network" : "\u25cf Offline");
+        network.setContentDescription(online ? "Online" : "Offline");
         network.setTextSize(11);
         network.setTypeface(PortalUi.sans(this, 600));
         network.setTextColor(online ? BrandTokens.GOOD : BrandTokens.WARN);
@@ -1846,8 +1860,10 @@ public final class NativeShellActivity extends Activity {
         pill.setGravity(Gravity.CENTER);
         pill.setBackground(PortalUi.rounded(BrandTokens.CARD,
                 BrandTokens.LINE, 999, this));
-        pill.setPadding(dp(label == null ? 8 : 12), 0,
-                dp(label == null ? 8 : 12), 0);
+        boolean narrowPill = getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density < 412f;
+        int pillPad = label == null ? (narrowPill ? 6 : 8) : 12;
+        pill.setPadding(dp(pillPad), 0, dp(pillPad), 0);
         pill.setElevation(dp(1));
         pill.setClickable(true);
         pill.setFocusable(true);
@@ -2022,7 +2038,10 @@ public final class NativeShellActivity extends Activity {
         button.setAlpha(1f);
         button.setPadding(0, 0, 0, 0);
         button.setMinWidth(0);
-        button.setTextSize(9);
+        // Seven labels share 360dp; large system font would
+        // ellipsize "Downloads" away, so step the size down.
+        button.setTextSize(getResources().getConfiguration().fontScale
+                > 1.1f ? 8 : 9);
         button.setSingleLine(true);
         button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setTypeface(PortalUi.sans(this, 400));
@@ -2144,6 +2163,8 @@ public final class NativeShellActivity extends Activity {
                 : online ? "Online" : "Offline on this device");
         footerSub.setTextColor(BrandTokens.withAlpha(BrandTokens.PAPER, 204));
         footerSub.setTextSize(16);
+        footerSub.setSingleLine(true);
+        footerSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
         footerSub.setTypeface(PortalUi.sans(this, 400));
         footer.addView(footerSub);
         Button signOut = new Button(this);
@@ -2187,10 +2208,13 @@ public final class NativeShellActivity extends Activity {
                     PortalUi.dpFloat(this, PortalUi.RADIUS_XL));
             gradient.setStroke(dp(1), BrandTokens.DRAWER_ACTIVE_BORDER);
             row.setBackground(gradient);
-            View bar = new View(this);
-            bar.setBackgroundColor(BrandTokens.DRAWER_ACTIVE_BAR);
-            row.addView(bar, new LinearLayout.LayoutParams(dp(3), dp(40)));
         }
+        // Bar slot always present so labels do not shift sideways
+        // between selected and unselected rows.
+        View bar = new View(this);
+        bar.setBackgroundColor(selected
+                ? BrandTokens.DRAWER_ACTIVE_BAR : 0x00000000);
+        row.addView(bar, new LinearLayout.LayoutParams(dp(3), dp(40)));
         Button button = new Button(this);
         button.setText(label);
         button.setAllCaps(false);

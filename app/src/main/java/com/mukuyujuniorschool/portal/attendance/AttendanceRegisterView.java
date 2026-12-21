@@ -97,12 +97,13 @@ public final class AttendanceRegisterView extends ScrollView {
                     0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
             line.addView(names);
             Button status = PortalUi.secondaryButton(getContext(), "");
-            status.setMinWidth(dp(120));
+            status.setMinWidth(dp(104));
+            status.setPadding(dp(8), dp(8), dp(8), dp(8));
             LinearLayout.LayoutParams statusParams =
-                    new LinearLayout.LayoutParams(dp(132),
+                    new LinearLayout.LayoutParams(dp(116),
                             LinearLayout.LayoutParams.WRAP_CONTENT);
             statusParams.topMargin = 0;
-            statusParams.leftMargin = dp(12);
+            statusParams.leftMargin = dp(8);
             status.setLayoutParams(statusParams);
             status.setTag(row.learnerId);
             status.setContentDescription("Attendance for " + row.fullName

@@ -112,6 +112,20 @@ public final class ShellWiringInstrumentedTest {
             callback.onResult(result);
         }
 
+        @Override public void loadRemarks(ShellSelection selection,
+                                          Callback<java.util.Map<String, String>> callback) {
+            callback.onResult(new java.util.HashMap<String, String>());
+        }
+
+        @Override public void saveRemarks(ShellSelection selection,
+                                          java.util.Map<String, String> remarks,
+                                          Callback<MarksRepository.RemarkResult> callback) {
+            MarksRepository.RemarkResult result =
+                    new MarksRepository.RemarkResult();
+            result.saved = remarks.size();
+            callback.onResult(result);
+        }
+
         @Override public void loadMerit(ShellSelection selection,
                                         Callback<List<MarksCalculator.LearnerResult>> callback) {
             callback.onResult(Collections.<MarksCalculator.LearnerResult>emptyList());

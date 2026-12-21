@@ -294,6 +294,263 @@ public final class LearnerRepository {
         return result;
     }
 
+    public static final class ImportResult {
+        public int imported;
+        /** Learners whose admission number the server assigns on sync. */
+        public int admissionAssignedOnSync;
+        public String gradeName;
+        public String streamName;
+    }
+
+    public static final class MoveResult {
+        public String learnerId;
+        public String gradeName;
+        public String streamName;
+    }
+
+    /**
+     * Paste-import a whole class into one grade/stream (portal import,
+     * offline edition). The parser has already validated and deduped
+     * the paste itself; this re-checks permission, grade/stream,
+     * admission clashes and possible duplicates against the device,
+     * then writes EVERY learner row and its outbox operation in ONE
+     * Room transaction — one bad line imports nothing. A blank roll
+     * is assigned the next roll after the class's current highest
+     * (rolls are ordering only; the server requires one per upsert),
+     * and a blank admission number is server-assigned on sync, as in
+     * single registration. Logins are never created by import.
+     */
+    public ImportResult importLearners(final String gradeId,
+                                       final String streamId,
+                                       final LearnerImportParser.Result parsed) {
+        requireEnabled();
+        if (parsed == null || !parsed.errors.isEmpty()) {
+            throw new IllegalArgumentException(parsed == null
+                    || parsed.errors.isEmpty()
+                    ? "Nothing to import."
+                    : joinErrors(parsed.errors));
+        }
+        if (parsed.rows.isEmpty()) {
+            throw new IllegalArgumentException("Nothing to import.");
+        }
+        final ImportResult result = new ImportResult();
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                LearnerPolicy.Actor actor = actor();
+                if (!LearnerPolicy.canCreate(actor, streamId)) {
+                    throw new SecurityException(
+                            "Only an admin or the class teacher can add "
+                                    + "learners to this stream.");
+                }
+                requireGradeStream(gradeId, streamId);
+                // Validate the whole batch against the device BEFORE
+                // queueing anything, so errors name the paste line.
+                for (LearnerImportParser.Row row : parsed.rows) {
+                    LearnerInput probe = new LearnerInput(row.fullName,
+                            row.roll == null ? Integer.valueOf(1) : row.roll,
+                            row.gender, gradeId, streamId,
+                            row.admissionNumber);
+                    LearnerInput valid = LearnerValidation.validateLearner(probe);
+                    try {
+                        requireAdmissionFree(valid.admissionNumber, "");
+                    } catch (IllegalArgumentException e) {
+                        throw new IllegalArgumentException(
+                                "Line " + row.line + ": " + e.getMessage()
+                                        + " Nothing was imported.");
+                    }
+                    LearnerEntity duplicate = possibleDuplicate(valid, "");
+                    if (duplicate != null) {
+                        throw new IllegalArgumentException(
+                                "Line " + row.line + ": a learner called "
+                                        + duplicate.fullName + " already "
+                                        + "exists in this class. Import "
+                                        + "stopped; nothing was imported. "
+                                        + "Register that learner separately "
+                                        + "if they are a different person.");
+                    }
+                }
+                int nextRoll = nextRollInClass(gradeId, streamId);
+                java.util.Set<Integer> usedRolls =
+                        new java.util.HashSet<Integer>();
+                for (LearnerImportParser.Row row : parsed.rows) {
+                    if (row.roll != null) usedRolls.add(row.roll);
+                }
+                OutboxWriter writer = new OutboxWriter(db, accountId, schoolId);
+                for (LearnerImportParser.Row row : parsed.rows) {
+                    Integer roll = row.roll;
+                    if (roll == null) {
+                        while (usedRolls.contains(Integer.valueOf(nextRoll))) {
+                            nextRoll++;
+                        }
+                        roll = Integer.valueOf(nextRoll++);
+                        usedRolls.add(roll);
+                    }
+                    LearnerInput valid = LearnerValidation.validateLearner(
+                            new LearnerInput(row.fullName, roll, row.gender,
+                                    gradeId, streamId, row.admissionNumber));
+                    final LearnerEntity entity = new LearnerEntity();
+                    entity.id = LearnerValidation.newClientId("lrn");
+                    applyInput(entity, valid);
+                    entity.status = "active";
+                    entity.roll = String.valueOf(roll.intValue());
+                    entity.schoolId = schoolId;
+                    entity.accountId = accountId;
+                    entity.syncState = "pending";
+                    entity.localUpdatedAt = SyncTime.nowIso();
+                    writer.enqueue("learners", OutboxWriter.KIND_UPSERT,
+                            SyncEntityRegistry.entityKey(
+                                    new String[]{entity.id}),
+                            learnerPayload(entity, valid), null, null, null,
+                            new Runnable() {
+                                @Override public void run() {
+                                    db.learnerDao().upsertLearner(entity);
+                                }
+                            });
+                    result.imported++;
+                    if (valid.admissionNumber == null) {
+                        result.admissionAssignedOnSync++;
+                    }
+                }
+                result.gradeName = gradeNames().get(gradeId);
+                result.streamName = streamNames().get(streamId);
+            }
+        });
+        return result;
+    }
+
+    /**
+     * Portal roster Move up / Move back: an ordinary learner upsert
+     * with the adjacent grade and the same-named stream, queued in
+     * the outbox in one transaction. Permission is the edit rule for
+     * BOTH the current and target streams. The payload needs the
+     * roll; when this device does not know it yet the move fails
+     * closed and tells the teacher to open the learner and save with
+     * a roll first, rather than inventing one.
+     */
+    public MoveResult moveLearner(final String learnerId,
+                                  final int direction) {
+        requireEnabled();
+        final MoveResult result = new MoveResult();
+        result.learnerId = learnerId;
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                final LearnerEntity row = requireLearner(learnerId);
+                List<LearnerMovePolicy.GradeOption> grades =
+                        new ArrayList<LearnerMovePolicy.GradeOption>();
+                for (GradeEntity grade : db.structureDao().grades(accountId)) {
+                    grades.add(new LearnerMovePolicy.GradeOption(
+                            grade.id, grade.name, grade.level,
+                            grade.sortOrder));
+                }
+                List<LearnerMovePolicy.StreamOption> streams =
+                        new ArrayList<LearnerMovePolicy.StreamOption>();
+                Cursor cursor = db.getOpenHelper().getWritableDatabase()
+                        .query("SELECT id, grade_id, name FROM streams"
+                                + " WHERE account_id = ?"
+                                + " AND is_tombstone = 0",
+                                new Object[]{accountId});
+                try {
+                    while (cursor.moveToNext()) {
+                        streams.add(new LearnerMovePolicy.StreamOption(
+                                cursor.getString(0), cursor.getString(1),
+                                cursor.getString(2)));
+                    }
+                } finally {
+                    cursor.close();
+                }
+                LearnerMovePolicy.Decision decision =
+                        LearnerMovePolicy.target(grades, streams,
+                                row.gradeId, streamNames().get(row.streamId),
+                                direction);
+                if (!decision.allowed()) {
+                    throw new IllegalStateException(decision.reason);
+                }
+                LearnerPolicy.Actor actor = actor();
+                if (!LearnerPolicy.canEdit(actor, row.streamId,
+                        decision.target.streamId)) {
+                    throw new SecurityException(
+                            "Only an admin, or the class teacher of both "
+                                    + "streams, can move this learner.");
+                }
+                Integer roll = parseRoll(row.roll);
+                if (roll == null) {
+                    throw new IllegalStateException(
+                            "This learner's roll number is not saved on "
+                                    + "this device yet. Open the learner, "
+                                    + "enter the roll number and save, then "
+                                    + "move them.");
+                }
+                LearnerInput valid = LearnerValidation.validateLearner(
+                        new LearnerInput(row.fullName, roll, row.gender,
+                                decision.target.gradeId,
+                                decision.target.streamId,
+                                row.admissionNumber));
+                String keptAdmission = row.admissionNumber;
+                applyInput(row, valid);
+                if (valid.admissionNumber == null) {
+                    row.admissionNumber = keptAdmission;
+                }
+                row.syncState = "pending";
+                row.localUpdatedAt = SyncTime.nowIso();
+                Long baseVersion = row.serverVersion == 0
+                        ? null : row.serverVersion;
+                OutboxWriter writer = new OutboxWriter(db, accountId, schoolId);
+                writer.enqueue("learners", OutboxWriter.KIND_UPSERT,
+                        SyncEntityRegistry.entityKey(new String[]{row.id}),
+                        learnerPayload(row, valid), baseVersion, row.baseHash,
+                        null, new Runnable() {
+                            @Override public void run() {
+                                db.learnerDao().upsertLearner(row);
+                            }
+                        });
+                result.gradeName = decision.target.gradeName;
+                result.streamName = decision.target.streamName;
+            }
+        });
+        return result;
+    }
+
+    private int nextRollInClass(String gradeId, String streamId) {
+        int highest = 0;
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT roll FROM learners WHERE account_id = ?"
+                        + " AND is_tombstone = 0 AND grade_id = ?"
+                        + " AND stream_id = ?",
+                new Object[]{accountId, gradeId, streamId});
+        try {
+            while (cursor.moveToNext()) {
+                Integer roll = cursor.isNull(0)
+                        ? null : parseRoll(cursor.getString(0));
+                if (roll != null && roll.intValue() > highest) {
+                    highest = roll.intValue();
+                }
+            }
+        } finally {
+            cursor.close();
+        }
+        return highest + 1;
+    }
+
+    private static Integer parseRoll(String roll) {
+        if (roll == null) return null;
+        try {
+            double value = Double.parseDouble(roll.trim());
+            if (value != Math.floor(value) || value < 1) return null;
+            return Integer.valueOf((int) value);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String joinErrors(List<String> errors) {
+        StringBuilder joined = new StringBuilder();
+        for (String error : errors) {
+            if (joined.length() > 0) joined.append("\n");
+            joined.append(error);
+        }
+        return joined.toString();
+    }
+
     /** Save/edit one guardian contact for an existing learner. */
     public String saveGuardian(final String learnerId, GuardianInput guardian) {
         requireEnabled();
@@ -512,6 +769,10 @@ public final class LearnerRepository {
         row.gradeId = valid.gradeId;
         row.streamId = valid.streamId;
         row.admissionNumber = valid.admissionNumber;
+        // Keep the roll the teacher just entered on the device too, so
+        // the roster No. column and Move up/back work before sync.
+        row.roll = valid.roll == null
+                ? row.roll : String.valueOf(valid.roll.intValue());
         row.isTombstone = false;
     }
 

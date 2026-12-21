@@ -280,6 +280,30 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
+    public void loadRemarks(final ShellSelection selection,
+                            Callback<java.util.Map<String, String>> callback) {
+        run(new Work<java.util.Map<String, String>>() {
+            @Override public java.util.Map<String, String> run() throws Exception {
+                return new MarksRepository(database(), accountId, schoolId)
+                        .remarksForSheet(marksSelection(selection));
+            }
+        }, callback);
+    }
+
+    @Override
+    public void saveRemarks(final ShellSelection selection,
+                            final java.util.Map<String, String> remarks,
+                            Callback<MarksRepository.RemarkResult> callback) {
+        run(new Work<MarksRepository.RemarkResult>() {
+            @Override public MarksRepository.RemarkResult run() throws Exception {
+                return new MarksRepository(database(), accountId, schoolId)
+                        .saveRemarks(marksSelection(selection), remarks,
+                                System.currentTimeMillis());
+            }
+        }, callback);
+    }
+
+    @Override
     public void loadMerit(final ShellSelection selection,
                           Callback<List<MarksCalculator.LearnerResult>> callback) {
         run(new Work<List<MarksCalculator.LearnerResult>>() {

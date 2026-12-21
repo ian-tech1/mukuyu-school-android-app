@@ -142,20 +142,55 @@ public final class MarksCalculator {
         return count == 0 ? null : total / count;
     }
 
-    /** Parse one sheet cell: blank = missing (null), else 0-100 number. */
+    /**
+     * Parse one sheet cell: blank = missing (null), else a 0-100
+     * percentage or the portal obtained/maximum form (30/70, 45/80),
+     * converted to a percentage. Obtained above the maximum, a zero
+     * or negative maximum, and non-finite values are rejected; a
+     * recorded 0 stays 0 and is never confused with missing.
+     */
     public static Double parseScore(String text) {
         if (text == null || text.trim().isEmpty()) return null;
+        String trimmed = text.trim();
+        int slash = trimmed.indexOf('/');
+        if (slash >= 0) {
+            String obtainedText = trimmed.substring(0, slash).trim();
+            String maximumText = trimmed.substring(slash + 1).trim();
+            double obtained;
+            double maximum;
+            try {
+                obtained = Double.parseDouble(obtainedText);
+                maximum = Double.parseDouble(maximumText);
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "\"" + trimmed + "\" is not a valid mark. Enter a "
+                                + "percentage from 0 to 100, or obtained/"
+                                + "maximum such as 30/70, or leave it blank.");
+            }
+            if (!isFinite(obtained) || !isFinite(maximum)
+                    || maximum <= 0 || obtained < 0 || obtained > maximum) {
+                throw new IllegalArgumentException(
+                        "Mark " + trimmed + " is outside its maximum. "
+                                + "Obtained cannot be below 0 or above "
+                                + "the maximum.");
+            }
+            return obtained * 100.0 / maximum;
+        }
         double value;
         try {
-            value = Double.parseDouble(text.trim());
+            value = Double.parseDouble(trimmed);
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(
-                    "\"" + text.trim() + "\" is not a number. Enter a mark from 0 to 100, or leave it blank.");
+                    "\"" + trimmed + "\" is not a number. Enter a mark from 0 to 100, or leave it blank.");
         }
-        if (value < 0 || value > 100) {
+        if (!isFinite(value) || value < 0 || value > 100) {
             throw new IllegalArgumentException(
-                    "Mark " + text.trim() + " is outside 0 to 100.");
+                    "Mark " + trimmed + " is outside 0 to 100.");
         }
         return value;
+    }
+
+    private static boolean isFinite(double value) {
+        return !Double.isNaN(value) && !Double.isInfinite(value);
     }
 }

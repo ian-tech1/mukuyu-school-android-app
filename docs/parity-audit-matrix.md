@@ -116,11 +116,11 @@ Offline setup / Open school portal (Android extras).
 | Recalculate pathways / Copy report links / Print this card | Print via PDF actions; recalculate/copy-links absent | Partial |
 | PDF orientation select | Absent (fixed A4 landscape) | Missing |
 | PeriodBar; download range (term/year/custom), term-names/pathway checkboxes, blue Download PDF + rose Download all | Year/term/exam checkboxes; individual (blue) + whole-class (rose) generate buttons; no range/orientation options | Partial |
-| Search learner, Grade/Stream/order/learner selects | Grade/stream/learner selects; no search field, no best-to-lowest order | Partial |
+| Search learner, Grade/Stream/order/learner selects | Search by name/admission (local DB, role-scoped), grade/stream/learner selects, class-set order select (best to lowest / admission number / name) | Native |
 | Mark display bar (levels/points toggles) | Absent | Missing |
 | Report sheet (header logos, vision/mission/motto, QR box, colour key, subject table, KJSEA pathways, footer/signatures, position aside) | PDF: navy/brass header, school name serif, motto/address/phone/email, learner line, subject/exam table, totals/average/level, positions or honest unavailable note, notes, pending-sync disclosure; no QR, colour key, pathway boxes, signatures, aside | Partial |
 | Pathway editor + Attendance/conduct editor cards | Absent (attendance summary read into PDF) | Missing |
-| Preview/Open/Share/Print/Save to Downloads | Present; Save as… deliberately unimplemented (SAF gap message) | Partial |
+| Preview/Open/Share/Print/Save to Downloads | In-app sheet preview before download (same bundle/layout ops as PDF, page prev/next, zoom/pan) plus Open/Share/Print/Save to Downloads; Save as… deliberately unimplemented (SAF gap message) | Partial |
 
 ## 7. School Services / attendance
 
@@ -213,7 +213,7 @@ scope line, not editable selects; awards/command tools are a
 subset; Interventions has 1 of 10 governance cards; Learners
 filters/import/logins and report-code column absent; marks
 fill-blanks/subject-remarks/import/approve/missing-follow-up
-absent; report search/order/mark-display/sheet preview absent;
+absent; report mark-display absent (search/order/sheet preview native);
 timetable is a list, not a day/period grid; staff/results/
 progress are lists, not tables; mail, class-parent notices,
 class newsletters, timetable editing and fees remain online-only
@@ -288,3 +288,35 @@ Parents Feedback; duplicated NORTH/SOUTH streams + quick-select
 chips in Textbooks; stretched New pill in Parents Feedback;
 empty Timetable/Documents; Music pill overlap; login card low /
 heading wrap / yellow truncation / Browser tip overlap.
+
+## Update 2026-12-21 (parity5 tranche, from 2.0.218.1)
+Overview KPIs now actually scoped by Year/Term/Grade/Stream
+(previously scope selects only relabelled and mean/top tiles were
+always dashes — null DAO parameters matched no rows). Interventions:
+21 tiles + 10 advanced insights + data-quality grid + role coverage
+computed from Room, grade-scope + active-only + CSV export; Fees,
+mail follow-up, support cases honest unavailable (not synced / no
+portal module). Tile titles are honest equivalents — exact online
+titles unconfirmed until device comparison.
+Learners: Report code column present but reads "Online only"
+(report-access credential never synced — by design); row actions
+Edit/Move up/Move back/Archive native with outbox, Logins/Reset
+password honest online-only; paste import native (validated,
+all-or-nothing, Room+outbox one transaction).
+Enter marks: subject remarks editor native (subject_remarks synced,
+wired through shell gateway); CSV/paste import native fail-closed,
+blank = missing never zero; obtained/maximum scores accepted;
+approve honest online-only (approval state not synced).
+Report cards: in-app sheet preview (same bundle/layout as PDF),
+class-set order Best-to-lowest (bug fixed: was name order) /
+Admission / Name; cohort-completeness database assignment fixed so
+positions can show; QR still not synced.
+Gate 0 chain test added (enrol all registry entities -> READY ->
+cold PIN -> offline mark -> restart -> report -> sync exactly once
+-> conflict), plus lost-push-response and waiting+failed retry.
+Registry in this tree is v2 / 31 entities.
+360-412dp audit fixes: header network pill dot-only <412dp, bottom
+bar font, drawer bar slot, PortalUi button/chip/spinner clipping,
+DenseTable shared column widths, picker orders, homework/textbooks/
+meetings on-screen pickers (were dead ends), documents search,
+scrollable dialogs, attendance status width.

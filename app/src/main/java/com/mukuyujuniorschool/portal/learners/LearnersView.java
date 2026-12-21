@@ -41,7 +41,18 @@ public final class LearnersView extends ScrollView {
                         boolean confirmNotDuplicate);
         void onEdit(String learnerId, LearnerInput input, GuardianInput guardian);
         void onArchive(String learnerId);
+        /** Portal Move up (direction 1) / Move back (-1) row actions. */
+        void onMoveLearner(String learnerId, int direction);
+        /** Paste-import into the chosen grade/stream. */
+        void onImport(String pasteText, String gradeId, String streamId);
     }
+
+    /** Honest online-only copy for logins/reset (never faked offline). */
+    public static final String LOGINS_ONLINE_ONLY =
+            "Student and parent logins, and password resets, are done in "
+                    + "the online school portal. They need the school "
+                    + "server, so they cannot be created or reset offline "
+                    + "and no password is stored on this device.";
 
     private final TextView message;
     private final EditText searchField;
@@ -69,6 +80,12 @@ public final class LearnersView extends ScrollView {
     private final List<Option> streams = new ArrayList<Option>();
     private final Spinner filterGradeSpinner;
     private final Spinner filterStreamSpinner;
+    private final LinearLayout importColumn;
+    private final Spinner importGradeSpinner;
+    private final Spinner importStreamSpinner;
+    private final EditText importField;
+    private final List<Option> importGrades = new ArrayList<Option>();
+    private final List<Option> importStreams = new ArrayList<Option>();
     private List<LearnerRepository.Summary> lastResults =
             new ArrayList<LearnerRepository.Summary>();
     private boolean bindingFilters;
@@ -203,6 +220,59 @@ public final class LearnersView extends ScrollView {
             }
         });
 
+        // Portal paste/upload import, offline edition: paste rows
+        // copied from a spreadsheet (or CSV text) into one class.
+        importColumn = PortalUi.card(context);
+        PortalUi.topMargin(importColumn, 20);
+        column.addView(importColumn);
+        importColumn.addView(PortalUi.cardTitle(context,
+                "Import learners (paste)"));
+        TextView importHint = PortalUi.muted(context,
+                "Choose the grade and stream, then paste one learner per "
+                        + "line copied from a spreadsheet or CSV: Full "
+                        + "name, Gender (MALE/FEMALE), Admission number "
+                        + "(optional), Roll number (optional). A header "
+                        + "row is fine. If any line is wrong, nothing is "
+                        + "imported and the line is named. Imported "
+                        + "learners are saved on this device and queued "
+                        + "to sync; logins are not created by import.");
+        PortalUi.topMargin(importHint, 6);
+        importColumn.addView(importHint);
+        importGradeSpinner = spinner(importColumn, "Import into grade",
+                new String[]{"Select grade"});
+        importStreamSpinner = spinner(importColumn, "Import into stream",
+                new String[]{"Select stream"});
+        importField = new EditText(context);
+        importField.setHint("Paste learner lines here");
+        importField.setContentDescription("Paste learner lines here");
+        importField.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        importField.setMinLines(4);
+        importField.setGravity(android.view.Gravity.TOP);
+        PortalUi.styleInput(importField);
+        PortalUi.topMargin(importField, 12);
+        importColumn.addView(importField);
+        Button importButton = primaryButton(importColumn,
+                "Import learners on this device");
+        importButton.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) {
+                if (listener == null || readOnly) return;
+                Option grade = selected(importGrades, importGradeSpinner);
+                Option stream = selected(importStreams, importStreamSpinner);
+                if (grade == null || stream == null) {
+                    showMessage("Choose the grade and stream to import "
+                            + "into first.");
+                    return;
+                }
+                listener.onImport(importField.getText().toString(),
+                        grade.id, stream.id);
+            }
+        });
+        TextView loginsNote = PortalUi.muted(context, LOGINS_ONLINE_ONLY);
+        PortalUi.topMargin(loginsNote, 12);
+        importColumn.addView(loginsNote);
+
         addView(column);
     }
 
@@ -214,10 +284,13 @@ public final class LearnersView extends ScrollView {
     public void setReadOnly(boolean readOnly) {
         this.readOnly = readOnly;
         formColumn.setVisibility(readOnly ? View.GONE : View.VISIBLE);
+        importColumn.setVisibility(readOnly ? View.GONE : View.VISIBLE);
+        renderResults();
     }
 
     public void setGrades(List<Option> options) {
         fill(grades, gradeSpinner, "Select grade", options);
+        fill(importGrades, importGradeSpinner, "Select grade", options);
         bindingFilters = true;
         fill(new ArrayList<Option>(), filterGradeSpinner, "All grades", options);
         bindingFilters = false;
@@ -225,9 +298,15 @@ public final class LearnersView extends ScrollView {
 
     public void setStreams(List<Option> options) {
         fill(streams, streamSpinner, "Select stream", options);
+        fill(importStreams, importStreamSpinner, "Select stream", options);
         bindingFilters = true;
         fill(new ArrayList<Option>(), filterStreamSpinner, "All streams", options);
         bindingFilters = false;
+    }
+
+    /** Clear the paste box after a successful import. */
+    public void clearImport() {
+        importField.setText("");
     }
 
     public void showResults(List<LearnerRepository.Summary> results) {
@@ -260,7 +339,10 @@ public final class LearnersView extends ScrollView {
             return;
         }
         // Portal table header: No. | Name | Admission no. |
-        // Entry cohort | Gender (report code is not synced offline).
+        // Entry cohort | Gender | Report code. The report code is a
+        // server-assigned report-access credential and is NOT synced
+        // to this device, so the column says so honestly instead of
+        // inventing or leaking a code.
         LinearLayout header = PortalUi.row(getContext());
         header.setBackgroundColor(BrandTokens.PAPER);
         header.setPadding(dp(12), dp(8), dp(12), dp(8));
@@ -269,6 +351,7 @@ public final class LearnersView extends ScrollView {
         header.addView(tableHead("Admission no.", 96));
         header.addView(tableHead("Entry cohort", 84));
         header.addView(tableHead("Gender", 64));
+        header.addView(tableHead("Report code", 92));
         // Portal table scrolls sideways on phone width instead of
         // squishing the Name column to nothing.
         LinearLayout tableColumn = new LinearLayout(getContext());
@@ -310,26 +393,103 @@ public final class LearnersView extends ScrollView {
                     : summary.cohortYear.trim(), 84));
             cells.addView(tableCell(summary.gender == null ? "\u2014"
                     : summary.gender, 64));
+            cells.addView(tableCell("Online only", 92));
             row.addView(cells);
             row.setOnClickListener(new OnClickListener() {
                 @Override public void onClick(View v) {
                     if (listener != null) listener.onOpenLearner(summary.id);
                 }
             });
+            if (!readOnly) {
+                row.addView(rowActions(summary));
+            }
             tableColumn.addView(row);
         }
         android.widget.HorizontalScrollView tableScroll =
                 new android.widget.HorizontalScrollView(getContext());
         tableScroll.setHorizontalScrollBarEnabled(false);
         tableScroll.addView(tableColumn, new android.view.ViewGroup.LayoutParams(
-                dp(560), android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+                dp(652), android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         resultsColumn.addView(tableScroll);
         TextView count = PortalUi.muted(getContext(),
                 results.size() + (results.size() == 1 ? " learner" : " learners")
-                        + " shown. Scroll the table sideways for all columns.");
+                        + " shown. Scroll the table sideways for all columns. "
+                        + "Report codes are shown in the online portal only; "
+                        + "they are not saved on this device.");
         count.setTextSize(12);
         PortalUi.topMargin(count, 8);
         resultsColumn.addView(count);
+    }
+
+    /**
+     * Portal per-row actions, offline-honest: Edit opens the form
+     * below (Save), Move up/back and Archive queue through the
+     * outbox, and Logins / Reset password explain the online-only
+     * rule instead of pretending to work offline.
+     */
+    private View rowActions(final LearnerRepository.Summary summary) {
+        LinearLayout actions = PortalUi.row(getContext());
+        PortalUi.topMargin(actions, 4);
+        actions.addView(actionButton("Edit", summary.fullName,
+                new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onOpenLearner(summary.id);
+                        }
+                    }
+                }));
+        actions.addView(actionButton("Move up", summary.fullName,
+                new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onMoveLearner(summary.id,
+                                    LearnerMovePolicy.UP);
+                        }
+                    }
+                }));
+        actions.addView(actionButton("Move back", summary.fullName,
+                new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onMoveLearner(summary.id,
+                                    LearnerMovePolicy.BACK);
+                        }
+                    }
+                }));
+        actions.addView(actionButton("Archive", summary.fullName,
+                new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (listener != null) {
+                            listener.onArchive(summary.id);
+                        }
+                    }
+                }));
+        actions.addView(actionButton("Logins", summary.fullName,
+                new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        showMessage(LOGINS_ONLINE_ONLY);
+                    }
+                }));
+        actions.addView(actionButton("Reset password", summary.fullName,
+                new OnClickListener() {
+                    @Override public void onClick(View v) {
+                        showMessage(LOGINS_ONLINE_ONLY);
+                    }
+                }));
+        android.widget.HorizontalScrollView scroll =
+                new android.widget.HorizontalScrollView(getContext());
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(actions);
+        return scroll;
+    }
+
+    private Button actionButton(String label, String learnerName,
+                                OnClickListener click) {
+        Button button = PortalUi.smallGhostButton(getContext(), label);
+        button.setContentDescription(label + " " + learnerName);
+        button.setMinHeight(dp(48));
+        button.setOnClickListener(click);
+        return button;
     }
 
     private String filterLabel(Spinner spinner, String allLabel) {

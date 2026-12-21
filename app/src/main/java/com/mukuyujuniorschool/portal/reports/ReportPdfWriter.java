@@ -88,7 +88,8 @@ public final class ReportPdfWriter {
                     card.hasQr = qr != null && !qr.isRecycled();
                     card.showQr = card.hasQr;
                     drawOps(page.getCanvas(),
-                            ReportCardLayout.build(card), logo, qr);
+                            ReportCardLayout.build(card), logo, qr,
+                            (float) MM);
                 } finally {
                     document.finishPage(page);
                 }
@@ -190,8 +191,14 @@ public final class ReportPdfWriter {
         return card;
     }
 
-    private static void drawOps(Canvas canvas, List<ReportCardLayout.Op> ops,
-                                Bitmap logo, Bitmap qr) {
+    /**
+     * Shared by the PDF writer (unit = PDF points per mm) and the
+     * in-app sheet preview (unit = screen px per mm), so the preview
+     * is the same sheet that downloads, not a lookalike.
+     */
+    static void drawOps(Canvas canvas, List<ReportCardLayout.Op> ops,
+                        Bitmap logo, Bitmap qr, float unitPx) {
+        final double MM = unitPx;
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         for (ReportCardLayout.Op op : ops) {
             if (op instanceof ReportCardLayout.Rect) {
@@ -232,12 +239,14 @@ public final class ReportPdfWriter {
                 ReportCardLayout.Text text = (ReportCardLayout.Text) op;
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(0xFF000000 | text.color);
-                paint.setTextSize((float) text.sizePt);
+                paint.setTextSize((float) (text.sizePt * unitPx
+                        / (72.0 / 25.4)));
                 paint.setTypeface(typeface(text.font, text.style));
                 // jsPDF charSpace is mm between characters; Android
                 // letterSpacing is in ems.
                 paint.setLetterSpacing(text.charSpaceMm == 0 ? 0f
-                        : (float) (text.charSpaceMm * MM / text.sizePt));
+                        : (float) (text.charSpaceMm * unitPx
+                                / paint.getTextSize()));
                 float width = paint.measureText(text.text);
                 float x = (float) (text.x * MM);
                 if ("center".equals(text.align)) x -= width / 2;

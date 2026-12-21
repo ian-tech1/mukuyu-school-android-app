@@ -7,6 +7,7 @@ import com.mukuyujuniorschool.portal.structured.ClassSheetRow;
 import com.mukuyujuniorschool.portal.structured.GradingBandEntity;
 import com.mukuyujuniorschool.portal.structured.MarkControlEntity;
 import com.mukuyujuniorschool.portal.structured.MarkEntity;
+import com.mukuyujuniorschool.portal.structured.SubjectRemarkEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.sync.OutboxWriter;
 import com.mukuyujuniorschool.portal.sync.SyncEntityRegistry;
@@ -104,6 +105,10 @@ public final class MarksRepository {
                 for (Map.Entry<String, Double> cell : parsed.entrySet()) {
                     String learnerId = cell.getKey();
                     Double score = cell.getValue();
+                    // Fail closed: a sheet/import entry may only write
+                    // for an active learner in the selected grade and
+                    // stream on this device, never an arbitrary id.
+                    requireLearnerInClass(selection, learnerId);
                     MarkEntity existing = db.marksDao().mark(accountId, learnerId,
                             selection.subjectId, selection.examId,
                             selection.yearId, selection.termId);
@@ -188,6 +193,226 @@ public final class MarksRepository {
             }
         });
         return result;
+    }
+
+    /**
+     * Spreadsheet marks import: the parser has matched and validated
+     * every line against this class; saving goes through the exact
+     * same atomic transaction as typing the sheet (membership, locks,
+     * deadline and assignment re-checked per mark, missing excluded,
+     * one bad mark saves nothing). Import never clears a mark: blank
+     * lines were skipped by the parser, not queued as deletes.
+     */
+    public SaveResult importSheet(Selection selection,
+                                  MarksImportParser.Result parsed,
+                                  long nowMs) {
+        if (parsed == null || !parsed.errors.isEmpty()
+                || parsed.entries.isEmpty()) {
+            throw new IllegalArgumentException(parsed == null
+                    || parsed.errors.isEmpty()
+                    ? "Nothing to import."
+                    : joinErrors(parsed.errors));
+        }
+        return saveSheet(selection, parsed.entries, nowMs);
+    }
+
+    /** Current subject remarks for the sheet, by learner id. */
+    public Map<String, String> remarksForSheet(Selection selection) {
+        Map<String, String> remarks = new LinkedHashMap<String, String>();
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT learner_id, remark FROM subject_remarks"
+                        + " WHERE account_id = ? AND is_tombstone = 0"
+                        + " AND subject_id = ? AND year_id = ? AND term_id = ?",
+                new Object[]{accountId, selection.subjectId,
+                        selection.yearId, selection.termId});
+        try {
+            while (cursor.moveToNext()) {
+                remarks.put(cursor.getString(0),
+                        cursor.isNull(1) ? "" : cursor.getString(1));
+            }
+        } finally {
+            cursor.close();
+        }
+        return remarks;
+    }
+
+    public static final class RemarkResult {
+        public int saved;
+        public int cleared;
+        public int unchanged;
+    }
+
+    /** Remark text cap; longer text is refused, never truncated. */
+    public static final int MAX_REMARK_LENGTH = 500;
+
+    /**
+     * Save subject remarks for the sheet (portal Subject remarks
+     * card). subject_remarks is a synced entity (learnerId,
+     * subjectId, yearId, termId, remark), so each changed remark
+     * commits its local row AND outbox operation in one transaction;
+     * clearing a remark queues a delete and tombstones locally.
+     * Permission mirrors mark entry (role, assignment, known locks
+     * and deadline via MarksPolicy) and membership in the selected
+     * class is re-checked per learner — fail-closed throughout.
+     */
+    public RemarkResult saveRemarks(final Selection selection,
+                                    final Map<String, String> remarks,
+                                    final long nowMs) {
+        final Map<String, String> cleaned =
+                new LinkedHashMap<String, String>();
+        for (Map.Entry<String, String> entry : remarks.entrySet()) {
+            String text = entry.getValue() == null
+                    ? "" : entry.getValue().trim();
+            if (text.length() > MAX_REMARK_LENGTH) {
+                throw new IllegalArgumentException(
+                        learnerName(entry.getKey()) + ": keep the remark "
+                                + "under " + MAX_REMARK_LENGTH
+                                + " characters.");
+            }
+            cleaned.put(entry.getKey(), text);
+        }
+        final RemarkResult result = new RemarkResult();
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                AccountProfileEntity profile =
+                        db.accountDao().accountProfile(accountId);
+                String role = profile == null ? null : profile.role;
+                MarkControlEntity control = db.structureDao().markControl(
+                        accountId, selection.yearId, selection.termId,
+                        selection.examId);
+                boolean assigned = isAssigned(selection);
+                OutboxWriter writer = new OutboxWriter(db, accountId, schoolId);
+                for (Map.Entry<String, String> entry : cleaned.entrySet()) {
+                    final String learnerId = entry.getKey();
+                    final String text = entry.getValue();
+                    requireLearnerInClass(selection, learnerId);
+                    final SubjectRemarkEntity existing =
+                            remarkRow(selection, learnerId);
+                    String existingText = existing == null
+                            || existing.remark == null
+                            ? "" : existing.remark.trim();
+                    if (existingText.equals(text)) {
+                        result.unchanged++;
+                        continue;
+                    }
+                    MarksPolicy.Decision decision = MarksPolicy.canSave(
+                            role, control != null,
+                            control == null || control.entryOpen,
+                            control == null || control.editOpen,
+                            deadlineMs(control), nowMs,
+                            existing != null, assigned);
+                    if (!decision.allowed) {
+                        throw new IllegalStateException(decision.reason);
+                    }
+                    String key = SyncEntityRegistry.entityKey(new String[]{
+                            learnerId, selection.subjectId,
+                            selection.yearId, selection.termId});
+                    Long baseVersion = existing == null
+                            || existing.serverVersion == 0
+                            ? null : existing.serverVersion;
+                    String baseHash = existing == null
+                            ? null : existing.baseHash;
+                    if (text.isEmpty()) {
+                        writer.enqueue("subject_remarks",
+                                OutboxWriter.KIND_DELETE, key, null,
+                                baseVersion, baseHash, null, new Runnable() {
+                                    @Override public void run() {
+                                        existing.isTombstone = true;
+                                        existing.syncState = "pending";
+                                        existing.localUpdatedAt =
+                                                SyncTime.nowIso();
+                                        db.marksDao().upsertRemarks(
+                                                singleRemark(existing));
+                                    }
+                                });
+                        result.cleared++;
+                    } else {
+                        final SubjectRemarkEntity row = existing == null
+                                ? new SubjectRemarkEntity()
+                                : existing;
+                        row.learnerId = learnerId;
+                        row.subjectId = selection.subjectId;
+                        row.yearId = selection.yearId;
+                        row.termId = selection.termId;
+                        row.remark = text;
+                        row.schoolId = schoolId;
+                        row.accountId = accountId;
+                        row.isTombstone = false;
+                        row.syncState = "pending";
+                        row.localUpdatedAt = SyncTime.nowIso();
+                        JSONObject data = new JSONObject();
+                        try {
+                            data.put("learnerId", learnerId);
+                            data.put("subjectId", selection.subjectId);
+                            data.put("yearId", selection.yearId);
+                            data.put("termId", selection.termId);
+                            data.put("remark", text);
+                        } catch (Exception e) {
+                            throw new IllegalStateException(
+                                    "Could not queue this remark.", e);
+                        }
+                        writer.enqueue("subject_remarks",
+                                OutboxWriter.KIND_UPSERT, key, data,
+                                baseVersion, baseHash, null, new Runnable() {
+                                    @Override public void run() {
+                                        db.marksDao().upsertRemarks(
+                                                singleRemark(row));
+                                    }
+                                });
+                        result.saved++;
+                    }
+                }
+            }
+        });
+        return result;
+    }
+
+    private SubjectRemarkEntity
+            remarkRow(Selection selection, String learnerId) {
+        for (SubjectRemarkEntity row
+                : db.marksDao().remarks(accountId, learnerId,
+                        selection.yearId, selection.termId)) {
+            if (selection.subjectId.equals(row.subjectId)) return row;
+        }
+        return null;
+    }
+
+    private static List<SubjectRemarkEntity> singleRemark(
+            SubjectRemarkEntity row) {
+        List<SubjectRemarkEntity>
+                list = new ArrayList<SubjectRemarkEntity>();
+        list.add(row);
+        return list;
+    }
+
+    private void requireLearnerInClass(Selection selection,
+                                       String learnerId) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT full_name FROM learners WHERE account_id = ?"
+                        + " AND is_tombstone = 0 AND id = ?"
+                        + " AND grade_id = ? AND stream_id = ?"
+                        + " AND (status = 'active' OR status = '') LIMIT 1",
+                new Object[]{accountId, learnerId, selection.gradeId,
+                        selection.streamId});
+        try {
+            if (!cursor.moveToFirst()) {
+                throw new IllegalStateException(
+                        "A learner on this sheet is no longer in the "
+                                + "selected class on this device. Nothing "
+                                + "was saved; reload the sheet and try again.");
+            }
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private static String joinErrors(List<String> errors) {
+        StringBuilder joined = new StringBuilder();
+        for (String error : errors) {
+            if (joined.length() > 0) joined.append("\n");
+            joined.append(error);
+        }
+        return joined.toString();
     }
 
     /**

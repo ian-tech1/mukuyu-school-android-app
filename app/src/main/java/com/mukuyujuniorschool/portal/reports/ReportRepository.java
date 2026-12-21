@@ -148,6 +148,18 @@ public final class ReportRepository {
 
     public Bundle wholeClass(ReportPeriod period, String gradeId, String streamId,
                              Options options) throws ReportUnavailableException {
+        return wholeClass(period, gradeId, streamId, options,
+                ReportOrder.BEST_TO_LOWEST);
+    }
+
+    /**
+     * Whole-class set in the chosen page order. Order reorders pages
+     * only; averages/positions are computed over the full cohort
+     * first and are identical in every order.
+     */
+    public Bundle wholeClass(ReportPeriod period, String gradeId, String streamId,
+                             Options options, ReportOrder order)
+            throws ReportUnavailableException {
         requireEnabled();
         if (gradeId == null || gradeId.trim().isEmpty()
                 || streamId == null || streamId.trim().isEmpty()) {
@@ -170,6 +182,11 @@ public final class ReportRepository {
         // Learners with no marks still get a truthful page in a class
         // set (unranked, "no marks recorded"); dropping them would
         // silently shrink the class.
+        List<ReportCalculator.LearnerReport> ordered =
+                (order == null ? ReportOrder.BEST_TO_LOWEST : order)
+                        .sorted(bundle.toRender);
+        bundle.toRender.clear();
+        bundle.toRender.addAll(ordered);
         bundle.hasPendingChanges = hasPendingChanges(period, rosterIds);
         return bundle;
     }

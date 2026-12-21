@@ -44,6 +44,41 @@ public final class RegistryV2Test {
                 .allowsField("parentEmail"));
     }
 
+    /**
+     * Shape guard for every registry entity, present and future: a
+     * new entity (the next registry version) must declare key fields
+     * inside its field allow-list, one local PK column per key field,
+     * and no credential-shaped field, or bootstrap/readiness breaks
+     * on device instead of here.
+     */
+    @Test
+    public void everyRegistryEntityIsWellFormed() {
+        for (SyncEntityRegistry.EntityDef def
+                : SyncEntityRegistry.all().values()) {
+            assertTrue(def.entity + " mapped", def.isMapped());
+            assertEquals(def.entity + " pk columns align with key fields",
+                    def.keyFields.length, def.pkColumns.length);
+            for (String keyField : def.keyFields) {
+                assertTrue(def.entity + " key field " + keyField
+                        + " must be in the field allow-list",
+                        def.allowsField(keyField));
+            }
+            for (String field : def.fields) {
+                assertFalse(def.entity + " must not allow sensitive field "
+                        + field,
+                        SyncEntityRegistry.isSensitiveFieldName(field));
+            }
+        }
+        // Staff-only scope rows a super-admin manifest always carries.
+        for (String staffOnly : new String[]{"guardian_contacts",
+                "staff_directory", "admission_number_settings",
+                "role_access_policy"}) {
+            assertNotNull(staffOnly, SyncEntityRegistry.get(staffOnly));
+            assertTrue(staffOnly + " mapped",
+                    SyncEntityRegistry.get(staffOnly).isMapped());
+        }
+    }
+
     static final class CookieTransport implements SyncTransport,
             SyncTransport.CookieCapable {
         final List<String> bodies = new ArrayList<String>();
