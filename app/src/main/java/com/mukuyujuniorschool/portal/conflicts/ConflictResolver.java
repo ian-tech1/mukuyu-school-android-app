@@ -64,6 +64,46 @@ public final class ConflictResolver {
         return db.syncDao().openConflictsPage(accountId, limit, offset);
     }
 
+    /**
+     * Prepare every waiting change to send NOW: failed operations go
+     * back to pending and any backoff (next_attempt_at) on pending or
+     * failed operations is cleared, so the next sync run sends them
+     * immediately. Waiting (pending) is not failed — "Retry sending
+     * now" must send waiting changes too (Ian, 2026-12-21: 1 waiting,
+     * retry toasted "No failed changes to retry"). Returns how many
+     * operations are ready to send. Blocked/conflicted operations are
+     * untouched: they need a decision, not a retry.
+     */
+    public int prepareSendNow() {
+        final int[] ready = new int[1];
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                SupportSQLiteDatabase sql = writable();
+                String now = SyncTime.nowIso();
+                sql.execSQL("UPDATE outbox_operations SET state = 'pending',"
+                                + " next_attempt_at = NULL, claimed_at = NULL,"
+                                + " updated_at = ? WHERE account_id = ?"
+                                + " AND state = 'failed'",
+                        new Object[]{now, accountId});
+                sql.execSQL("UPDATE outbox_operations"
+                                + " SET next_attempt_at = NULL, updated_at = ?"
+                                + " WHERE account_id = ? AND state = 'pending'"
+                                + " AND next_attempt_at IS NOT NULL",
+                        new Object[]{now, accountId});
+                Cursor cursor = sql.query(
+                        "SELECT COUNT(*) FROM outbox_operations"
+                                + " WHERE account_id = ? AND state = 'pending'",
+                        new Object[]{accountId});
+                try {
+                    ready[0] = cursor.moveToFirst() ? cursor.getInt(0) : 0;
+                } finally {
+                    cursor.close();
+                }
+            }
+        });
+        return ready[0];
+    }
+
     /** Re-queue failed operations for immediate retry. Returns how many. */
     public int retryFailed() {
         final int[] moved = new int[1];

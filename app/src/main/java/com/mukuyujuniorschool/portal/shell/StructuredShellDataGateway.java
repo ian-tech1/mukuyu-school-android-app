@@ -232,6 +232,41 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
+    public void loadPreviousCat(final ShellSelection selection,
+                                Callback<PreviousCat> callback) {
+        run(new Work<PreviousCat>() {
+            @Override public PreviousCat run() throws Exception {
+                PreviousCat out = new PreviousCat();
+                java.util.List<ExamEntity> exams =
+                        new java.util.ArrayList<ExamEntity>(
+                                database().structureDao().exams(accountId));
+                java.util.Collections.sort(exams,
+                        new java.util.Comparator<ExamEntity>() {
+                            @Override public int compare(ExamEntity a, ExamEntity b) {
+                                return a.sortOrder - b.sortOrder;
+                            }
+                        });
+                int index = -1;
+                for (int i = 0; i < exams.size(); i++) {
+                    if (exams.get(i).id.equals(selection.examId)) index = i;
+                }
+                if (index <= 0) return out;
+                ExamEntity previous = exams.get(index - 1);
+                out.examName = previous.name;
+                MarksRepository repository =
+                        new MarksRepository(database(), accountId, schoolId);
+                ShellSelection previousSelection = selection.copy();
+                previousSelection.examId = previous.id;
+                for (com.mukuyujuniorschool.portal.structured.ClassSheetRow row
+                        : repository.sheet(marksSelection(previousSelection))) {
+                    if (row.score != null) out.scores.put(row.learnerId, row.score);
+                }
+                return out;
+            }
+        }, callback);
+    }
+
+    @Override
     public void saveMarks(final ShellSelection selection,
                           final List<MarksRepository.Entry> entries,
                           Callback<MarksRepository.SaveResult> callback) {
@@ -314,7 +349,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
         run(new Work<Integer>() {
             @Override public Integer run() throws Exception {
                 return new ConflictResolver(database(), accountId, schoolId)
-                        .retryFailed();
+                        .prepareSendNow();
             }
         }, callback);
     }

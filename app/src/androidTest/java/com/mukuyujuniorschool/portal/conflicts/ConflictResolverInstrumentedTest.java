@@ -217,4 +217,20 @@ public final class ConflictResolverInstrumentedTest {
         assertNull(db.syncDao().outboxOperation(ACCOUNT, opId).nextAttemptAt);
         assertTrue(true);
     }
+
+    @Test
+    public void prepareSendNowSendsWaitingChange() throws Exception {
+        // Ian 2026-12-21: 1 change WAITING (pending, backoff in the
+        // future), retry toasted "No failed changes to retry".
+        String opId = queueMark(74);
+        db.syncDao().updateOutboxState(ACCOUNT, opId, OutboxWriter.STATE_PENDING,
+                1, "2999-01-01T00:00:00.000Z", null, "NETWORK", "offline",
+                "2026-12-20T00:00:00.000Z");
+        assertEquals(1, resolver.counts().pending);
+        assertEquals(0, resolver.counts().failed);
+        assertEquals(1, resolver.prepareSendNow());
+        assertNull(db.syncDao().outboxOperation(ACCOUNT, opId).nextAttemptAt);
+        assertEquals(1, db.syncDao().dueOutbox(ACCOUNT,
+                "2026-12-21T00:00:00.000Z", 10).size());
+    }
 }

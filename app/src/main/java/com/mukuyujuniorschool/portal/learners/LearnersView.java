@@ -67,6 +67,11 @@ public final class LearnersView extends ScrollView {
     private final Button archiveButton;
     private final List<Option> grades = new ArrayList<Option>();
     private final List<Option> streams = new ArrayList<Option>();
+    private final Spinner filterGradeSpinner;
+    private final Spinner filterStreamSpinner;
+    private List<LearnerRepository.Summary> lastResults =
+            new ArrayList<LearnerRepository.Summary>();
+    private boolean bindingFilters;
     private Listener listener;
     private String editingLearnerId;
     private String guardianContactId;
@@ -100,6 +105,23 @@ public final class LearnersView extends ScrollView {
                 }
             }
         });
+        // Portal learners filters: grade + stream above the roster.
+        filterGradeSpinner = spinner(column, "Filter by grade",
+                new String[]{"All grades"});
+        filterStreamSpinner = spinner(column, "Filter by stream",
+                new String[]{"All streams"});
+        android.widget.AdapterView.OnItemSelectedListener filterListener =
+                new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            android.widget.AdapterView<?> parent, View view,
+                            int position, long id) {
+                        if (!bindingFilters) renderResults();
+                    }
+                    @Override public void onNothingSelected(
+                            android.widget.AdapterView<?> parent) { }
+                };
+        filterGradeSpinner.setOnItemSelectedListener(filterListener);
+        filterStreamSpinner.setOnItemSelectedListener(filterListener);
         resultsColumn = new LinearLayout(context);
         resultsColumn.setOrientation(LinearLayout.VERTICAL);
 
@@ -196,15 +218,41 @@ public final class LearnersView extends ScrollView {
 
     public void setGrades(List<Option> options) {
         fill(grades, gradeSpinner, "Select grade", options);
+        bindingFilters = true;
+        fill(new ArrayList<Option>(), filterGradeSpinner, "All grades", options);
+        bindingFilters = false;
     }
 
     public void setStreams(List<Option> options) {
         fill(streams, streamSpinner, "Select stream", options);
+        bindingFilters = true;
+        fill(new ArrayList<Option>(), filterStreamSpinner, "All streams", options);
+        bindingFilters = false;
     }
 
     public void showResults(List<LearnerRepository.Summary> results) {
+        lastResults = results == null
+                ? new ArrayList<LearnerRepository.Summary>() : results;
+        renderResults();
+    }
+
+    private void renderResults() {
+        String gradeFilter = filterLabel(filterGradeSpinner, "All grades");
+        String streamFilter = filterLabel(filterStreamSpinner, "All streams");
+        List<LearnerRepository.Summary> results =
+                new ArrayList<LearnerRepository.Summary>();
+        for (LearnerRepository.Summary summary : lastResults) {
+            if (gradeFilter != null && !gradeFilter.equals(summary.gradeName)) {
+                continue;
+            }
+            if (streamFilter != null
+                    && !streamFilter.equals(summary.streamName)) {
+                continue;
+            }
+            results.add(summary);
+        }
         resultsColumn.removeAllViews();
-        if (results == null || results.isEmpty()) {
+        if (results.isEmpty()) {
             TextView empty = PortalUi.muted(getContext(),
                     "No learners found on this device.");
             PortalUi.topMargin(empty, 12);
@@ -221,9 +269,13 @@ public final class LearnersView extends ScrollView {
         header.addView(tableHead("Admission no.", 96));
         header.addView(tableHead("Entry cohort", 84));
         header.addView(tableHead("Gender", 64));
-        resultsColumn.addView(header);
+        // Portal table scrolls sideways on phone width instead of
+        // squishing the Name column to nothing.
+        LinearLayout tableColumn = new LinearLayout(getContext());
+        tableColumn.setOrientation(LinearLayout.VERTICAL);
+        tableColumn.addView(header);
         for (final LearnerRepository.Summary summary : results) {
-            resultsColumn.addView(PortalUi.divider(getContext(),
+            tableColumn.addView(PortalUi.divider(getContext(),
                     BrandTokens.LINE));
             LinearLayout row = new LinearLayout(getContext());
             row.setOrientation(LinearLayout.VERTICAL);
@@ -264,8 +316,27 @@ public final class LearnersView extends ScrollView {
                     if (listener != null) listener.onOpenLearner(summary.id);
                 }
             });
-            resultsColumn.addView(row);
+            tableColumn.addView(row);
         }
+        android.widget.HorizontalScrollView tableScroll =
+                new android.widget.HorizontalScrollView(getContext());
+        tableScroll.setHorizontalScrollBarEnabled(false);
+        tableScroll.addView(tableColumn, new android.view.ViewGroup.LayoutParams(
+                dp(560), android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        resultsColumn.addView(tableScroll);
+        TextView count = PortalUi.muted(getContext(),
+                results.size() + (results.size() == 1 ? " learner" : " learners")
+                        + " shown. Scroll the table sideways for all columns.");
+        count.setTextSize(12);
+        PortalUi.topMargin(count, 8);
+        resultsColumn.addView(count);
+    }
+
+    private String filterLabel(Spinner spinner, String allLabel) {
+        Object item = spinner.getSelectedItem();
+        if (item == null) return null;
+        String label = item.toString();
+        return allLabel.equals(label) ? null : label;
     }
 
     private TextView tableHead(String label, int widthDp) {

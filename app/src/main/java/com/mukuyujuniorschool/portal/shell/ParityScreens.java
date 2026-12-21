@@ -131,10 +131,33 @@ final class ParityScreens {
                         + "synced to this device yet. Sync online, then "
                         + "it is available without internet."));
             }
-            for (V2Repository.Row row : rows) {
-                card.addView(listRow(row.title, row.detail, row.value));
-            }
             body.addView(card);
+            // Portal timetable is a grid: one table per day,
+            // Period | Time | Subject | Class | Teacher | Room.
+            String currentDay = null;
+            List<String[]> dayRows = new ArrayList<String[]>();
+            for (int i = 0; i <= rows.size(); i++) {
+                String day = i < rows.size() ? rows.get(i).day : null;
+                if (currentDay != null && !currentDay.equals(day)) {
+                    LinearLayout dayCard = sectionCard("TIMETABLE",
+                            currentDay, dayRows.size() + " lessons");
+                    dayCard.addView(table(new String[]{"Period", "Time",
+                            "Subject", "Class", "Teacher", "Room"}, dayRows),
+                            new LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    host.dp(Math.min(420,
+                                            72 + dayRows.size() * 48))));
+                    body.addView(dayCard);
+                    dayRows = new ArrayList<String[]>();
+                }
+                if (i < rows.size()) {
+                    V2Repository.Row row = rows.get(i);
+                    currentDay = row.day;
+                    dayRows.add(new String[]{row.period, row.time,
+                            row.subject, row.classLabel, row.teacher,
+                            row.room});
+                }
+            }
         });
         return host.scroll(column);
     }
@@ -383,8 +406,19 @@ final class ParityScreens {
             if (data.periodMeans.isEmpty()) {
                 trend.addView(host.bodyText("No marks recorded yet."));
             }
-            for (ParityAnalytics.GroupMean mean : data.periodMeans) {
-                trend.addView(barRow(mean));
+            if (!data.periodMeans.isEmpty()) {
+                List<String[]> tableRows = new ArrayList<String[]>();
+                for (ParityAnalytics.GroupMean mean : data.periodMeans) {
+                    tableRows.add(new String[]{mean.label,
+                            ParityAnalytics.formatMean(mean.mean),
+                            Integer.toString(mean.recorded)});
+                }
+                trend.addView(table(new String[]{"Term / exam", "Mean",
+                        "Marks"}, tableRows),
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                host.dp(Math.min(420,
+                                        72 + tableRows.size() * 48))));
             }
             body.addView(trend);
 
@@ -394,8 +428,19 @@ final class ParityScreens {
             if (data.subjectMeans.isEmpty()) {
                 subjects.addView(host.bodyText("No subject marks yet."));
             }
-            for (ParityAnalytics.GroupMean mean : data.subjectMeans) {
-                subjects.addView(barRow(mean));
+            if (!data.subjectMeans.isEmpty()) {
+                List<String[]> tableRows = new ArrayList<String[]>();
+                for (ParityAnalytics.GroupMean mean : data.subjectMeans) {
+                    tableRows.add(new String[]{mean.label,
+                            ParityAnalytics.formatMean(mean.mean),
+                            Integer.toString(mean.recorded)});
+                }
+                subjects.addView(table(new String[]{"Subject", "Mean",
+                        "Marks"}, tableRows),
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                host.dp(Math.min(420,
+                                        72 + tableRows.size() * 48))));
             }
             body.addView(subjects);
         });
@@ -437,10 +482,20 @@ final class ParityScreens {
                 marks.addView(host.bodyText("No marks are recorded for "
                         + "this learner on this device yet."));
             }
-            for (ParityRepository.ResultRow row : data.rows) {
-                marks.addView(listRow(row.subjectName, row.periodLabel,
-                        ParityAnalytics.formatScore(row.score)
-                                + levelSuffix(row.level)));
+            if (!data.rows.isEmpty()) {
+                List<String[]> tableRows = new ArrayList<String[]>();
+                for (ParityRepository.ResultRow row : data.rows) {
+                    tableRows.add(new String[]{row.subjectName,
+                            row.periodLabel,
+                            ParityAnalytics.formatScore(row.score)
+                                    + levelSuffix(row.level)});
+                }
+                marks.addView(table(new String[]{"Subject", "Period",
+                        "Score"}, tableRows),
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                host.dp(Math.min(420,
+                                        72 + tableRows.size() * 48))));
             }
             body.addView(marks);
             body.addView(host.actionButton("Documents",
@@ -490,12 +545,19 @@ final class ParityScreens {
                         : "No staff match \"" + query.trim() + "\" on this "
                                 + "device."));
             }
-            for (ParityRepository.StaffRow row : rows) {
-                String detail = row.roleLabel
-                        + (row.title == null || row.title.trim().isEmpty()
-                                ? "" : " \u00b7 " + row.title.trim());
-                card.addView(listRow(row.fullName, detail,
-                        row.active ? "Active" : "Inactive"));
+            if (!rows.isEmpty()) {
+                List<String[]> tableRows = new ArrayList<String[]>();
+                for (ParityRepository.StaffRow row : rows) {
+                    tableRows.add(new String[]{row.fullName, row.roleLabel,
+                            row.title == null ? "" : row.title.trim(),
+                            row.active ? "Active" : "Inactive"});
+                }
+                card.addView(table(new String[]{"Name", "Role", "Title",
+                        "Status"}, tableRows),
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                host.dp(Math.min(520,
+                                        72 + tableRows.size() * 48))));
             }
             body.addView(card);
         });
@@ -1609,6 +1671,16 @@ final class ParityScreens {
         append(label, selection.yearLabel);
         append(label, selection.examLabel);
         return label.length() == 0 ? "Selected period" : label.toString();
+    }
+
+    /** Portal dense table (sticky header, horizontal scroll). */
+    DenseTableView table(String[] headers, List<String[]> rows) {
+        DenseTableView table = new DenseTableView(host);
+        table.setCompact(host.flags.compactDensity());
+        table.setZoom(host.flags.tableZoom());
+        table.setData(headers, rows);
+        PortalUi.topMargin(table, 12);
+        return table;
     }
 
     private LinearLayout sectionCard(String eyebrow, String title,

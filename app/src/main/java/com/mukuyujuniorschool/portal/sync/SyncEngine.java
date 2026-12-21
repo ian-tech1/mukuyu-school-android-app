@@ -141,7 +141,20 @@ public final class SyncEngine {
             if (!state.bootstrapComplete) {
                 bootstrap(deviceToken, state, outcome);
             }
-            pullAll(deviceToken, state, outcome);
+            // A failing pull must never starve the outbox: queued
+            // offline changes (marks, attendance) still push in this
+            // run, then the pull failure is rethrown so the real
+            // reason surfaces in SyncStatus instead of the change
+            // waiting silently for days (Ian, 2026-12-21: 1 change
+            // waiting since 20 Dec while online).
+            Exception pullFailure = null;
+            try {
+                pullAll(deviceToken, state, outcome);
+            } catch (NativeSyncClient.ApiException | IOException
+                    | RowApplier.IntegrityException failure) {
+                if (!loadOrCreateState().bootstrapComplete) throw failure;
+                pullFailure = failure;
+            }
             if (flags.pushEnabled() && capabilities.featurePush) {
                 OutboxProcessor processor = new OutboxProcessor(db, accountId, client);
                 outcome.push = processor.pushDue(deviceToken, parseEpoch(state),
@@ -151,10 +164,20 @@ public final class SyncEngine {
                     outcome.errorCode = outcome.push.errorCode;
                     outcome.errorMessage = outcome.push.errorMessage;
                 }
-                if (outcome.push.applied + outcome.push.duplicates > 0) {
+                if (pullFailure == null
+                        && outcome.push.applied + outcome.push.duplicates > 0) {
                     // Reconcile server versions/hashes after push.
                     pullAll(deviceToken, state, outcome);
                 }
+            }
+            if (pullFailure instanceof NativeSyncClient.ApiException) {
+                throw (NativeSyncClient.ApiException) pullFailure;
+            }
+            if (pullFailure instanceof IOException) {
+                throw (IOException) pullFailure;
+            }
+            if (pullFailure instanceof RowApplier.IntegrityException) {
+                throw (RowApplier.IntegrityException) pullFailure;
             }
             checkpoint(deviceToken, state, outcome);
             state = loadOrCreateState();

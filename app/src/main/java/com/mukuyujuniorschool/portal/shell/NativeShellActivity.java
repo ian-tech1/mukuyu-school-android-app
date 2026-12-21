@@ -179,18 +179,17 @@ public final class NativeShellActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT));
         root.addView(content, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        root.addView(PortalUi.divider(this, BrandTokens.LINE));
-
         bottomBar = new LinearLayout(this);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
-        // Same navy utility bar as the online app (activity_main.xml):
-        // Back, Home, Refresh, Sync, Offline, Updates, Downloads.
-        // Portal navigation itself is the drawer, online and offline.
+        // Identical to the online app bottom bar (activity_main.xml):
+        // 56dp brand-navy bar, 48dp navy-light buttons, 3dp side
+        // padding, 9sp paper labels: Back, Home, Refresh, Sync,
+        // Offline, Updates, Downloads. No divider (online has none).
         bottomBar.setBackgroundColor(BrandTokens.NAVY);
         bottomBar.setPadding(dp(3), dp(4), dp(3), dp(4));
-        bottomBar.setMinimumHeight(dp(56));
-        root.addView(bottomBar);
+        root.addView(bottomBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
 
         setContentView(root);
         buildBottomBar();
@@ -213,6 +212,12 @@ public final class NativeShellActivity extends Activity {
         // stale (toast claimed offline setup needed internet while
         // the phone was online and already READY).
         online = isOnlineNow();
+        // Foreground + online: send waiting changes now instead of
+        // leaving them for the 30-minute periodic backstop.
+        if (online) {
+            com.mukuyujuniorschool.portal.sync.SyncScheduler
+                    .scheduleSyncSoon(this);
+        }
         if (syncStatusView != null) refreshSyncStatus();
         if (backdrop != null) {
             backdrop.setMotionEnabled(PortalUi.motionEnabled(this));
@@ -276,6 +281,13 @@ public final class NativeShellActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
         buildBottomBar();
+        // The Sync screen is the sync status: never duplicate the
+        // amber banner above it (Ian's 2026-12-21 screenshot).
+        if (syncStatusView != null && isSyncRoute(routeKey)) {
+            syncStatusView.setVisibility(View.GONE);
+        } else {
+            refreshSyncStatus();
+        }
         content.announceForAccessibility(ShellRoutes.titleFor(routeKey));
     }
 
@@ -622,6 +634,28 @@ public final class NativeShellActivity extends Activity {
         final TextView scopeLine = PortalUi.bodySemibold(this, "");
         PortalUi.topMargin(scopeLine, 8);
         period.addView(scopeLine);
+        // Real portal scope selects (year/term/grade/stream), shared
+        // with Enter marks/Learners so the whole app stays in scope.
+        if (gateway != null) {
+            ShellSelectionView scopePicker = new ShellSelectionView(
+                    this, gateway, selection,
+                    new ShellSelectionView.Listener() {
+                        @Override public void onSelectionChanged(
+                                ShellSelection changed) {
+                            persistSelection();
+                            if (headerTerm != null) {
+                                headerTerm.setText(headerTermLabel());
+                            }
+                            scopeLine.setText(scopeLabel());
+                            viewing.setText("Viewing " + scopeLabel());
+                        }
+                    },
+                    ShellSelectionView.Field.YEAR,
+                    ShellSelectionView.Field.TERM,
+                    ShellSelectionView.Field.GRADE,
+                    ShellSelectionView.Field.STREAM);
+            period.addView(scopePicker);
+        }
         overviewSection.addView(period);
 
         // Textbooks banner (teacher/admin, as online)
@@ -1134,6 +1168,35 @@ public final class NativeShellActivity extends Activity {
             }
         });
         column.addView(sheet);
+        column.addView(actionButton("Fill blanks from the previous CAT", () -> {
+            if (readOnly) {
+                showMessage("Read-only offline. Marks were not changed.");
+                return;
+            }
+            if (!selection.completeForMarks()) {
+                showMessage("Choose " + joinMissing(selection.missingForMarks())
+                        + " first.");
+                return;
+            }
+            gateway.loadPreviousCat(selection.copy(),
+                    new ShellCallback<ShellDataGateway.PreviousCat>() {
+                        @Override public void onResult(
+                                ShellDataGateway.PreviousCat previous) {
+                            if (previous.examName == null) {
+                                showMessage("There is no earlier CAT to copy from.");
+                                return;
+                            }
+                            int copied = sheet.fillBlanks(previous.scores);
+                            status.setText(copied > 0
+                                    ? "Filled " + copied + " blank score"
+                                            + (copied == 1 ? "" : "s") + " from "
+                                            + previous.examName
+                                            + ". Save this subject to keep them."
+                                    : "No blank scores had a " + previous.examName
+                                            + " mark to copy.");
+                        }
+                    });
+        }));
         Button downloadCsv = PortalUi.downloadButton(this,
                 "Download this sheet (CSV)", BrandTokens.DOWNLOAD_GREEN);
         downloadCsv.setOnClickListener(v -> downloadMarksCsv(status));
@@ -1488,64 +1551,82 @@ public final class NativeShellActivity extends Activity {
 
     private View syncCentreContent() {
         if (gateway == null) return notEnrolledContent("Sync and conflicts");
-        LinearLayout column = pageColumn();
-        final TextView status = bodyText("Loading sync status from this device…");
-        column.addView(status);
         final SyncCentreView centre = new SyncCentreView(this);
         centre.setListener(new SyncCentreView.Listener() {
             @Override public void onRetryRequested() {
+                // Waiting is not failed: prepare waiting + failed
+                // changes (backoff cleared), then actually run sync.
                 gateway.retryFailed(new ShellCallback<Integer>() {
-                    @Override public void onResult(Integer moved) {
-                        showMessage(moved == 0
-                                ? "No failed changes to retry."
-                                : moved + " change(s) queued to send again. "
-                                        + "They send when sync runs online.");
-                        loadSyncCentre(status, centre);
+                    @Override public void onResult(Integer ready) {
+                        online = isOnlineNow();
+                        com.mukuyujuniorschool.portal.sync.SyncScheduler
+                                .scheduleSyncSoon(NativeShellActivity.this);
+                        showMessage(ready == 0
+                                ? (online
+                                        ? "Checking the school system for updates…"
+                                        : "You are offline. Changes will send "
+                                                + "when you reconnect.")
+                                : (online
+                                        ? "Sending " + ready + " waiting change"
+                                                + (ready == 1 ? "" : "s") + " now…"
+                                        : ready + " change(s) ready. They send "
+                                                + "automatically when you reconnect."));
+                        loadSyncCentre(centre);
                         refreshSyncStatus();
                     }
                 });
             }
             @Override public void onKeepMine(ConflictEntity conflict) {
-                resolveConflict(status, centre, conflict, true);
+                resolveConflict(centre, conflict, true);
             }
             @Override public void onUseServer(ConflictEntity conflict) {
-                resolveConflict(status, centre, conflict, false);
+                resolveConflict(centre, conflict, false);
             }
         });
-        column.addView(centre, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        loadSyncCentre(status, centre);
-        return column;
+        loadSyncCentre(centre);
+        return centre;
     }
 
-    private void loadSyncCentre(final TextView status, final SyncCentreView centre) {
+    private void loadSyncCentre(final SyncCentreView centre) {
         final int request = ++loadToken;
         gateway.loadSyncCentre(new ShellCallback<ShellDataGateway.SyncCentreData>() {
             @Override public void onResult(ShellDataGateway.SyncCentreData data) {
                 if (request != loadToken) return;
-                ConflictResolver.Counts counts = data.counts;
-                centre.show(counts, data.conflicts);
-                status.setText(SyncStatusFormatter.headline(
+                String headline = SyncStatusFormatter.headline(
                         ShellSyncStatusMapper.stateFor(data.status, online),
                         ShellSyncStatusMapper.pendingCount(data.status),
                         ShellSyncStatusMapper.conflictCount(data.status),
-                        ShellSyncStatusMapper.blockedCount(data.status))
-                        + "\n" + SyncStatusFormatter.lastSyncLine(
-                                ShellSyncStatusMapper.lastSyncEpochMs(data.status))
+                        ShellSyncStatusMapper.blockedCount(data.status));
+                String detail = SyncStatusFormatter.lastSyncLine(
+                        ShellSyncStatusMapper.lastSyncEpochMs(data.status))
                         + (online ? "" : "\nOffline: changes stay safely on "
-                                + "this device until you reconnect."));
+                                + "this device until you reconnect.");
+                // Surface the real reason, never silent waiting.
+                String error = null;
+                if (data.status != null
+                        && data.status.lastErrorMessage != null
+                        && !data.status.lastErrorMessage.trim().isEmpty()
+                        && ShellSyncStatusMapper.pendingCount(data.status)
+                                + ShellSyncStatusMapper.blockedCount(data.status) > 0) {
+                    error = "Last attempt: " + data.status.lastErrorMessage;
+                }
+                centre.show(data.counts, data.conflicts, headline, detail, error);
             }
         });
     }
 
-    private void resolveConflict(final TextView status, final SyncCentreView centre,
+    private void resolveConflict(final SyncCentreView centre,
                                  ConflictEntity conflict, boolean keepMine) {
         gateway.resolveConflict(conflict, keepMine, new ShellCallback<Boolean>() {
             @Override public void onResult(Boolean done) {
+                if (keepMine) {
+                    com.mukuyujuniorschool.portal.sync.SyncScheduler
+                            .scheduleSyncSoon(NativeShellActivity.this);
+                }
                 showMessage(keepMine
                         ? "Your version will be sent again on the next sync."
                         : "School system version applied on this device.");
-                loadSyncCentre(status, centre);
+                loadSyncCentre(centre);
                 refreshSyncStatus();
             }
         });
@@ -1638,26 +1719,31 @@ public final class NativeShellActivity extends Activity {
     }
 
     /**
-     * Portal header: card bg, bottom line border, hamburger 40x40,
-     * term + year, network status pill, Display pill (opens
-     * Settings, where background motion lives). The portal's
-     * notification/newsletter/colour icon pills are omitted on
-     * phone width; those routes are on Overview and in the drawer.
+     * Portal header, exact portal measurements (portal.tsx):
+     * px-16 py-12, hamburger size-10 rounded-lg, term truncate
+     * text-base muted, network pill h-8 px-2 text-[11px] good/warn,
+     * h-10 rounded-full px-3 text-xs pills with labels hidden below
+     * the portal sm breakpoint (640dp) — icon-only on phone width so
+     * nothing clips (Ian's 2026-12-21 screenshot: Display pill cut
+     * off, term invisible because every label was forced visible).
      */
     private View brandHeader() {
+        boolean wide = getResources().getDisplayMetrics().widthPixels
+                / getResources().getDisplayMetrics().density >= 640f;
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(BrandTokens.CARD);
-        header.setPadding(dp(16), dp(12), dp(16), dp(12));
+        header.setPadding(dp(wide ? 16 : 8), dp(12), dp(wide ? 16 : 8), dp(12));
         Button menu = new Button(this);
         menu.setText("\u2630");
         menu.setTextSize(18);
         menu.setTypeface(PortalUi.sans(this, 400));
         menu.setTextColor(BrandTokens.NAVY);
         menu.setPadding(0, 0, 0, 0);
+        menu.setMinWidth(0);
         menu.setBackground(PortalUi.rounded(BrandTokens.CARD,
                 BrandTokens.LINE, PortalUi.RADIUS_LG, this));
         menu.setElevation(dp(1));
@@ -1672,70 +1758,80 @@ public final class NativeShellActivity extends Activity {
         headerTerm.setSingleLine(true);
         headerTerm.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams termParams = PortalUi.weighted();
-        termParams.leftMargin = dp(12);
+        termParams.leftMargin = dp(8);
+        termParams.rightMargin = dp(8);
         header.addView(headerTerm, termParams);
-        TextView network = PortalUi.chip(this,
-                online ? "\u25cf Network" : "\u25cf Offline",
-                BrandTokens.CARD, BrandTokens.NAVY);
-        network.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, 999, this));
-        network.setMinHeight(dp(40));
-        network.setPadding(dp(12), dp(8), dp(12), dp(8));
-        header.addView(network);
-        // Portal header order: term, network, Notifications pill,
-        // Newsletters pill, view label, Colour, Display. On phone
-        // width the comms pills are icon + count badge (portal hides
-        // their labels below sm too).
-        headerNotifBadge = headerPill(header, "\uD83D\uDD14", "Notifications",
+        // Portal NetworkStatusIndicator: h-8, px-2, 11px semibold,
+        // good tint online / warn tint offline, 8dp dot.
+        TextView network = new TextView(this);
+        network.setText(online ? "\u25cf Network" : "\u25cf Offline");
+        network.setTextSize(11);
+        network.setTypeface(PortalUi.sans(this, 600));
+        network.setTextColor(online ? BrandTokens.GOOD : BrandTokens.WARN);
+        network.setGravity(Gravity.CENTER);
+        network.setSingleLine(true);
+        network.setBackground(PortalUi.rounded(
+                BrandTokens.withAlpha(online ? BrandTokens.GOOD : BrandTokens.WARN, 18),
+                BrandTokens.withAlpha(online ? BrandTokens.GOOD : BrandTokens.WARN, 70),
+                999, this));
+        network.setPadding(dp(8), 0, dp(8), 0);
+        header.addView(network, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)));
+        headerNotifBadge = headerPill(header, "\uD83D\uDD14",
+                wide ? "Notifications" : null, "Notifications",
                 () -> selectRoute("notifications", true));
-        headerNewsBadge = headerPill(header, "\uD83D\uDCF0", "Newsletters",
+        headerNewsBadge = headerPill(header, "\uD83D\uDCF0",
+                wide ? "Newsletters" : null, "Newsletters",
                 () -> selectRoute("newsletters", true));
-        headerPill(header, "\uD83C\uDFA8 Colour", "Colour settings",
-                () -> selectRoute("settings", true));
-        Button display = new Button(this);
-        display.setText("\u2699 Display");
-        display.setAllCaps(false);
-        display.setTextSize(12);
-        display.setTypeface(PortalUi.sans(this, 600));
-        display.setTextColor(BrandTokens.NAVY);
-        display.setMinHeight(dp(40));
-        display.setPadding(dp(12), 0, dp(12), 0);
-        display.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, 999, this));
-        display.setContentDescription("Display settings");
-        display.setOnClickListener(view -> selectRoute("settings", true));
-        LinearLayout.LayoutParams displayParams =
-                new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
-        displayParams.leftMargin = dp(8);
-        header.addView(display, displayParams);
+        headerPill(header, "\uD83C\uDFA8", wide ? "Colour" : null,
+                "Colour settings", () -> selectRoute("settings", true));
+        headerPill(header, "\u2699", wide ? "Display" : null,
+                "Display settings", () -> selectRoute("settings", true));
         wrap.addView(header);
         wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
         return wrap;
     }
 
-    /** Portal h40 rounded-full header pill; returns its badge view. */
-    private TextView headerPill(LinearLayout header, String label,
-            String description, final Runnable action) {
+    /**
+     * Portal h-10 rounded-full header pill (px-3, gap-1.5, text-xs
+     * semibold, shadow-sm). Label null = icon-only below sm, exactly
+     * like the portal. Returns its badge view.
+     */
+    private TextView headerPill(LinearLayout header, String icon,
+            String label, String description, final Runnable action) {
         LinearLayout pill = PortalUi.row(this);
-        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setGravity(Gravity.CENTER);
         pill.setBackground(PortalUi.rounded(BrandTokens.CARD,
                 BrandTokens.LINE, 999, this));
-        pill.setPadding(dp(10), dp(6), dp(10), dp(6));
-        pill.setMinimumHeight(dp(40));
+        pill.setPadding(dp(label == null ? 8 : 12), 0,
+                dp(label == null ? 8 : 12), 0);
+        pill.setElevation(dp(1));
         pill.setClickable(true);
         pill.setFocusable(true);
         pill.setContentDescription(description);
-        TextView text = new TextView(this);
-        text.setText(label);
-        text.setTextSize(12);
-        text.setTypeface(PortalUi.sans(this, 600));
-        text.setTextColor(BrandTokens.NAVY);
-        pill.addView(text);
+        TextView iconText = new TextView(this);
+        iconText.setText(icon);
+        iconText.setTextSize(14);
+        iconText.setGravity(Gravity.CENTER);
+        pill.addView(iconText);
+        if (label != null) {
+            TextView text = new TextView(this);
+            text.setText(label);
+            text.setTextSize(12);
+            text.setTypeface(PortalUi.sans(this, 600));
+            text.setTextColor(BrandTokens.NAVY);
+            LinearLayout.LayoutParams textParams =
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT);
+            textParams.leftMargin = dp(6);
+            pill.addView(text, textParams);
+        }
         TextView badge = new TextView(this);
         badge.setTextSize(11);
         badge.setTypeface(PortalUi.sans(this, 700));
         badge.setTextColor(BrandTokens.NAVY);
+        badge.setGravity(Gravity.CENTER);
         badge.setBackground(PortalUi.rounded(BrandTokens.BRASS_SOFT, 0, 999, this));
         badge.setPadding(dp(6), dp(1), dp(6), dp(1));
         badge.setVisibility(View.GONE);
@@ -1748,7 +1844,7 @@ public final class NativeShellActivity extends Activity {
         pill.setOnClickListener(view -> action.run());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
-        params.leftMargin = dp(8);
+        params.leftMargin = dp(6);
         header.addView(pill, params);
         return badge;
     }
@@ -1766,6 +1862,24 @@ public final class NativeShellActivity extends Activity {
         }
     }
 
+    private String scopeLabel() {
+        StringBuilder out = new StringBuilder();
+        if (selection != null && selection.termLabel != null) {
+            out.append(selection.termLabel);
+        }
+        if (selection != null && selection.yearLabel != null) {
+            if (out.length() > 0) out.append(" · ");
+            out.append(selection.yearLabel);
+        }
+        if (out.length() > 0) out.append(" · ");
+        out.append(selection != null && selection.gradeLabel != null
+                ? selection.gradeLabel : "All grades");
+        out.append(" · ");
+        out.append(selection != null && selection.streamLabel != null
+                ? selection.streamLabel : "All streams");
+        return out.toString();
+    }
+
     private String headerTermLabel() {
         String term = selection == null ? null : selection.termLabel;
         String year = selection == null ? null : selection.yearLabel;
@@ -1775,8 +1889,17 @@ public final class NativeShellActivity extends Activity {
         return "Mukuyu JSS";
     }
 
+    private boolean isSyncRoute(String routeKey) {
+        return ShellRoutes.SYNC_CENTRE.equals(routeKey)
+                || ShellRoutes.CONFLICTS.equals(routeKey);
+    }
+
     private void refreshSyncStatus() {
         if (syncStatusView == null) return;
+        if (isSyncRoute(selectedRouteKey)) {
+            syncStatusView.setVisibility(View.GONE);
+            return;
+        }
         if (gateway == null) {
             syncStatusView.show(SyncStatusFormatter.State.NOT_SET_UP, 0, 0, 0, null);
             syncStatusView.setVisibility(View.VISIBLE);
@@ -1861,7 +1984,8 @@ public final class NativeShellActivity extends Activity {
         button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setTypeface(PortalUi.sans(this, 400));
         button.setMinHeight(dp(48));
-        button.setTextColor(0xFFFFFFFF);
+        button.setIncludeFontPadding(false);
+        button.setTextColor(BrandTokens.ON_NAVY);
         button.setBackground(PortalUi.rounded(
                 BrandTokens.NAVY_LIGHT, 0, 4, this));
         button.setContentDescription(label);
