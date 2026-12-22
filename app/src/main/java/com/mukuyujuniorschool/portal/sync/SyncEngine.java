@@ -977,15 +977,20 @@ public final class SyncEngine {
 
     /**
      * Every operation still owed: pending, in-flight, failed,
-     * conflicted, blocked and any state this build does not know.
-     * A run may stamp last-success / clear the error only at zero.
+     * conflicted, blocked and any state this build does not know,
+     * plus queued document uploads (separate queue, never sync
+     * push). A run may stamp last-success / clear the error only
+     * at zero.
      */
     int outstandingWorkCount() {
         android.database.Cursor cursor = db.getOpenHelper()
                 .getWritableDatabase().query(
-                        "SELECT COUNT(*) FROM outbox_operations"
-                                + " WHERE account_id = ?",
-                        new Object[]{accountId});
+                        "SELECT (SELECT COUNT(*) FROM outbox_operations"
+                                + " WHERE account_id = ?)"
+                                + " + (SELECT COUNT(*) FROM document_uploads"
+                                + " WHERE account_id = ?"
+                                + " AND state <> 'done')",
+                        new Object[]{accountId, accountId});
         try {
             return cursor.moveToFirst() ? cursor.getInt(0) : 0;
         } finally {
@@ -997,11 +1002,14 @@ public final class SyncEngine {
     int outstandingRetryableCount() {
         android.database.Cursor cursor = db.getOpenHelper()
                 .getWritableDatabase().query(
-                        "SELECT COUNT(*) FROM outbox_operations"
+                        "SELECT (SELECT COUNT(*) FROM outbox_operations"
                                 + " WHERE account_id = ?"
                                 + " AND state NOT IN ('conflicted',"
-                                + " 'blocked')",
-                        new Object[]{accountId});
+                                + " 'blocked'))"
+                                + " + (SELECT COUNT(*) FROM document_uploads"
+                                + " WHERE account_id = ?"
+                                + " AND state <> 'done')",
+                        new Object[]{accountId, accountId});
         try {
             return cursor.moveToFirst() ? cursor.getInt(0) : 0;
         } finally {
