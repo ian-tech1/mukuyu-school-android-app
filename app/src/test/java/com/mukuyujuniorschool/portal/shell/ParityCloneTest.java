@@ -1,0 +1,161 @@
+package com.mukuyujuniorschool.portal.shell;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import org.junit.Test;
+
+/**
+ * Guards for the 2026-12-22 parity clone tranche: unified 16dp
+ * shadow cards, a distinct backdrop palette for every one of
+ * the 17 staff sections, the centred max-width page column,
+ * phone header completeness, and portal dialogs (no raw
+ * AlertDialog.Builder) in ParityScreens/LearnersModule. No
+ * Robolectric in the unit setup, so view wiring is pinned in
+ * source like the other parity guards; the pure width/palette
+ * maths is asserted directly.
+ */
+public final class ParityCloneTest {
+
+    private static String source(String relative) throws Exception {
+        File dir = new File(System.getProperty("user.dir"));
+        for (int i = 0; i < 6 && dir != null; i++) {
+            File candidate = new File(dir, relative);
+            if (candidate.isFile()) {
+                return new String(Files.readAllBytes(candidate.toPath()),
+                        StandardCharsets.UTF_8);
+            }
+            dir = dir.getParentFile();
+        }
+        fail("source not found: " + relative);
+        return "";
+    }
+
+    private static String shellFile(String name) throws Exception {
+        return source("app/src/main/java/com/mukuyujuniorschool/portal"
+                + "/shell/" + name);
+    }
+
+    @Test public void cardsUnified16dpShadow() throws Exception {
+        assertEquals(16f, PortalUi.CARD_RADIUS_DP, 0.001f);
+        assertEquals(PortalUi.RADIUS_2XL, PortalUi.CARD_RADIUS_DP,
+                0.001f);
+        assertEquals(3, PortalUi.CARD_ELEVATION_DP);
+        String ui = shellFile("PortalUi.java");
+        int start = ui.indexOf("public static LinearLayout card("
+                + "Context context, float radiusDp,");
+        assertTrue(start >= 0);
+        String builder = ui.substring(start,
+                ui.indexOf("private static void startTintCycle", start));
+        assertTrue("every card renders at the unified radius",
+                builder.contains("BrandTokens.LINE, CARD_RADIUS_DP"));
+        assertTrue("every card carries the shadow elevation",
+                builder.contains(
+                        "card.setElevation(dp(context, CARD_ELEVATION_DP));"));
+        assertFalse("legacy caller radius must not vary the card",
+                builder.contains("radiusDp, context"));
+    }
+
+    @Test public void everySectionHasItsOwnBeamPalette() {
+        // 17 staff drawer sections, each with a distinct palette;
+        // My results (family) is distinct too.
+        assertEquals(17, ShellTabs.visibleFor("super_admin").size());
+        Set<String> seen = new HashSet<String>();
+        for (ShellTabs.Tab tab : ShellTabs.ALL) {
+            int[] palette = PortalBackground.paletteFor(tab.routeKey);
+            assertEquals(tab.routeKey, 3, palette.length);
+            assertTrue(tab.routeKey + " palette must be distinct",
+                    seen.add(Arrays.toString(palette)));
+            if (!"home".equals(tab.routeKey)) {
+                assertFalse(tab.routeKey
+                                + " must not fall back to home beams",
+                        Arrays.equals(palette,
+                                PortalBackground.paletteFor("home")));
+            }
+        }
+        assertEquals(ShellTabs.ALL.size(), seen.size());
+        // Unknown/null routes still keep the home palette.
+        assertTrue(Arrays.equals(PortalBackground.paletteFor(null),
+                PortalBackground.paletteFor("home")));
+        assertTrue(Arrays.equals(
+                PortalBackground.paletteFor("no-such-route"),
+                PortalBackground.paletteFor("home")));
+    }
+
+    @Test public void pageColumnCentredMaxWidth() throws Exception {
+        assertEquals(360, NativeShellActivity.pageColumnWidthDp(360));
+        assertEquals(412, NativeShellActivity.pageColumnWidthDp(412));
+        assertEquals(1280,
+                NativeShellActivity.pageColumnWidthDp(1280));
+        assertEquals(1280,
+                NativeShellActivity.pageColumnWidthDp(1920));
+        assertEquals(0, NativeShellActivity.pageColumnWidthDp(0));
+        String shell = shellFile("NativeShellActivity.java");
+        int start = shell.indexOf("LinearLayout pageColumn()");
+        assertTrue(start >= 0);
+        String column = shell.substring(start,
+                shell.indexOf("TextView heading(", start));
+        assertTrue("cap enforced in onMeasure",
+                column.contains("dp(PAGE_MAX_WIDTH_DP)"));
+        assertTrue("column centred in its scroll viewport",
+                column.contains("Gravity.CENTER_HORIZONTAL"));
+    }
+
+    @Test public void phoneHeaderKeepsEveryPortalControl()
+            throws Exception {
+        String shell = shellFile("NativeShellActivity.java");
+        int start = shell.indexOf("private View brandHeader()");
+        int end = shell.indexOf("private void showQuickDisplay()");
+        assertTrue(start >= 0 && end > start);
+        String header = shell.substring(start, end);
+        // Offline copy + Display exist at wide AND phone widths,
+        // and the module label is added on phone too.
+        assertEquals(1, count(header,
+                "headerPill(header, \"hard-drive\", \"Offline copy\""));
+        assertEquals(1, count(header,
+                "headerPill(phoneRow, \"hard-drive\", \"Offline copy\""));
+        assertEquals(1, count(header,
+                "headerPill(header, \"sliders\", \"Display\""));
+        assertEquals(1, count(header,
+                "headerPill(phoneRow, \"sliders\", \"Display\""));
+        assertTrue(header.contains("LinearLayout phoneRow"));
+        assertTrue(header.contains(
+                "phoneRow.addView(headerModule, phoneModuleParams);"));
+        assertFalse("header must not hide pills in a scroller",
+                header.contains("HorizontalScrollView"));
+    }
+
+    @Test public void noRawDialogsInParityScreensOrLearners()
+            throws Exception {
+        String parity = shellFile("ParityScreens.java");
+        assertFalse(parity.contains("AlertDialog.Builder"));
+        assertTrue("all 8 former raw dialogs use portalDialog",
+                count(parity, "PortalUi.showPortalDialog("
+                        + "PortalUi.portalDialog(") >= 8);
+        String learners = source("app/src/main/java/com/"
+                + "mukuyujuniorschool/portal/learners/"
+                + "LearnersModule.java");
+        assertFalse(learners.contains("AlertDialog"));
+        assertTrue("all 5 learner confirmations use portalDialog",
+                count(learners, "PortalUi.showPortalDialog("
+                        + "PortalUi.portalDialog(") >= 5);
+    }
+
+    private static int count(String text, String needle) {
+        int total = 0;
+        int index = 0;
+        while ((index = text.indexOf(needle, index)) >= 0) {
+            total++;
+            index += needle.length();
+        }
+        return total;
+    }
+}
