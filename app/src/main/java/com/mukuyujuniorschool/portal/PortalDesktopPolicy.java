@@ -505,6 +505,89 @@ public final class PortalDesktopPolicy {
     public static String innerWidthScript() {
         return "(function(){return window.innerWidth||0;})()";
     }
+
+    /**
+     * Whether a request is a portal document whose HTML viewport
+     * must be rewritten to the desktop canvas.
+     *
+     * <p>The portal service worker handles every navigation with
+     * {@code fetch(request)} (network-first, offline.html fallback).
+     * That fetch is made BY the service worker, so it reaches
+     * {@code ServiceWorkerClient.shouldInterceptRequest} -- not the
+     * WebViewClient -- and {@code isForMainFrame()} is not a
+     * reliable signal there. Requiring main-frame (the old check)
+     * returned null for the SW navigation fetch, the served
+     * {@code width=device-width, initial-scale=1} HTML reached the
+     * parser untouched, and the portal laid out at phone width
+     * (single column, icon-only header) despite the desktop UA,
+     * wide viewport and initial scale. The document-start JS pin
+     * cannot undo that: Chromium WebView fixes the layout viewport
+     * from the meta at parse time.
+     *
+     * <p>For SW requests, classify by path + fetch metadata instead:
+     * document routes (/, /portal, extensionless app routes,
+     * offline.html) with navigate/document/html accept metadata.
+     * API/auth/server and static-asset paths are never rewritten.
+     */
+    public static boolean isDesktopDocumentRequest(String path,
+            String accept, String secFetchMode, String secFetchDest,
+            boolean mainFrame, boolean fromServiceWorker) {
+        String a = accept == null ? ""
+                : accept.toLowerCase(java.util.Locale.ROOT);
+        if (mainFrame) {
+            return a.isEmpty() || a.contains("text/html");
+        }
+        if (!fromServiceWorker) return false;
+        String p = path == null || path.isEmpty() ? "/" : path;
+        String lower = p.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("/api/") || lower.equals("/api")
+                || lower.startsWith("/auth/") || lower.equals("/auth")
+                || lower.startsWith("/_server/") || lower.equals("/_server")
+                || lower.startsWith("/assets/")
+                || lower.startsWith("/icons/")) {
+            return false;
+        }
+        String last = lower.substring(lower.lastIndexOf('/') + 1);
+        boolean documentPath = last.isEmpty()
+                || last.equals("portal") || last.equals("offline.html")
+                || last.equals("index.html")
+                || last.indexOf('.') < 0;
+        if (!documentPath) return false;
+        String mode = secFetchMode == null ? ""
+                : secFetchMode.trim().toLowerCase(java.util.Locale.ROOT);
+        String dest = secFetchDest == null ? ""
+                : secFetchDest.trim().toLowerCase(java.util.Locale.ROOT);
+        return mode.equals("navigate") || dest.equals("document")
+                || a.contains("text/html") || a.contains("*/*")
+                || a.isEmpty();
+    }
+
+    /**
+     * One-shot recovery when the laid-out page is still phone-width:
+     * WebView.clearCache() does NOT clear Cache Storage or the
+     * service-worker registration, so a plain reload can be served
+     * the same mobile HTML again. Delete caches, unregister the SW
+     * (it re-registers on the next load, whose navigation fetch is
+     * then rewritten by the SW intercept), and reload. Guarded by
+     * the caller to run at most once per activity.
+     */
+    public static String desktopRecoveryScript() {
+        return "(function(){if(window.__mukuyuDesktopRecovery)return;"
+                + "window.__mukuyuDesktopRecovery=1;"
+                + "var jobs=[];"
+                + "try{if(window.caches&&caches.keys)jobs.push("
+                + "caches.keys().then(function(ks){return Promise.all("
+                + "ks.map(function(k){return caches.delete(k);}));}));}"
+                + "catch(e){}"
+                + "try{if(navigator.serviceWorker&&"
+                + "navigator.serviceWorker.getRegistrations)jobs.push("
+                + "navigator.serviceWorker.getRegistrations().then("
+                + "function(rs){return Promise.all(rs.map("
+                + "function(r){return r.unregister();}));}));}"
+                + "catch(e){}"
+                + "Promise.all(jobs).then(function(){location.reload();},"
+                + "function(){location.reload();});})()";
+    }
     /**
      * Native login card width for the CURRENT window width: website
      * max-w-lg (512dp) centred, never wider than the window minus

@@ -664,8 +664,7 @@ public class MainActivity extends Activity {
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         // Fit the whole 1280 desktop canvas to this screen from the
         // first load; 0/default left a phone-width visual viewport.
-        view.setInitialScale(PortalDesktopPolicy
-                .initialScalePercentForWidthDp(currentWidthDp(view)));
+        applyDesktopInitialScale(view);
         // Refit whenever the laid-out width actually changes
         // (rotation, split-screen, fold): onConfigurationChanged
         // fires before the new layout, so reading the width there
@@ -871,7 +870,10 @@ public class MainActivity extends Activity {
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
             String url = uri.toString();
             if (isTrustedUrl(url)
-                    || (view == popupWebView && PortalOriginPolicy.isTrustedPopupAuthUrl(url))) return false;
+                    || (view == popupWebView && PortalOriginPolicy.isTrustedPopupAuthUrl(url))) {
+                applyDesktopInitialScale(view);
+                return false;
+            }
             if ("blob".equals(scheme) || "data".equals(scheme)) {
                 // window.open(blobUrl) / a plain blob or data link (no
                 // download attribute) used to be swallowed, leaving a
@@ -911,7 +913,7 @@ public class MainActivity extends Activity {
         @Override
         public WebResourceResponse shouldInterceptRequest(
                 WebView view, WebResourceRequest request) {
-            WebResourceResponse desktop = interceptDesktopHtml(view, request);
+            WebResourceResponse desktop = interceptDesktopHtml(view, request, false);
             return desktop != null ? desktop
                     : super.shouldInterceptRequest(view, request);
         }
@@ -1752,6 +1754,20 @@ public class MainActivity extends Activity {
             + ";window.dispatchEvent(new Event('mukuyu-workspace-cache-ready'));", null);
     }
 
+    /**
+     * (Re)apply the desktop fit scale. setInitialScale is consumed
+     * by page loads, so re-applying before each trusted navigation
+     * (routeNavigation) and on width change keeps a pinch-zoom or
+     * a served initial-scale=1 from carrying a phone-width visual
+     * viewport into the next page. Layout width itself comes from
+     * the rewritten viewport meta (width=1280).
+     */
+    private void applyDesktopInitialScale(WebView view) {
+        if (view == null) return;
+        view.setInitialScale(PortalDesktopPolicy
+                .initialScalePercentForWidthDp(currentWidthDp(view)));
+    }
+
     private int currentWidthDp(View view) {
         float density = getResources().getDisplayMetrics().density;
         int widthPx = view != null && view.getWidth() > 0
@@ -1769,8 +1785,10 @@ public class MainActivity extends Activity {
      * The portal service worker can serve cached navigation HTML
      * (device-width viewport) without WebViewClient intercept ever
      * firing, leaving the mobile layout. Route SW requests through
-     * the same desktop rewrite; non-navigation requests return null
-     * and the service worker proceeds normally.
+     * the same desktop rewrite; non-document requests return null
+     * and the service worker proceeds normally. SW navigation
+     * fetches are classified by path/fetch metadata, not
+     * isForMainFrame (unreliable for SW-made requests).
      */
     private void installServiceWorkerDesktopIntercept() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
@@ -1780,7 +1798,7 @@ public class MainActivity extends Activity {
                         @Override
                         public WebResourceResponse shouldInterceptRequest(
                                 WebResourceRequest request) {
-                            return interceptDesktopHtml(portalWebView, request);
+                            return interceptDesktopHtml(portalWebView, request, true);
                         }
                     });
         } catch (Exception ignored) {
@@ -1839,8 +1857,7 @@ public class MainActivity extends Activity {
             if (last != null && last == widthDp) return;
             desktopRefitWidthDp.put(view, widthDp);
             try {
-                view.setInitialScale(PortalDesktopPolicy
-                        .initialScalePercentForWidthDp(widthDp));
+                applyDesktopInitialScale(view);
             } catch (RuntimeException ignored) {
                 return; // destroyed between post and run
             }
@@ -1851,6 +1868,19 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static String headerValue(Map<String, String> headers,
+            String name) {
+        if (headers == null) return null;
+        String value = headers.get(name);
+        if (value != null) return value;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
     /**
      * Main-frame trusted-portal HTML: fetch and rewrite the viewport
      * meta before Chromium parses it. JS mutation after load was too
@@ -1859,17 +1889,27 @@ public class MainActivity extends Activity {
      * null and WebView loads normally.
      */
     private WebResourceResponse interceptDesktopHtml(
-            WebView view, WebResourceRequest request) {
+            WebView view, WebResourceRequest request,
+            boolean fromServiceWorker) {
         try {
-            if (request == null || !request.isForMainFrame()) return null;
+            if (request == null) return null;
             if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
             String url = request.getUrl() == null
                     ? null : request.getUrl().toString();
             if (!isTrustedUrl(url)) return null;
             Map<String, String> reqHeaders = request.getRequestHeaders();
-            String accept = reqHeaders == null ? null
-                    : reqHeaders.get("Accept");
-            if (accept != null && !accept.contains("text/html")) return null;
+            String accept = headerValue(reqHeaders, "Accept");
+            // Service-worker navigation fetches are not reliably
+            // main-frame; classify document requests by path/fetch
+            // metadata there (PortalDesktopPolicy), otherwise the
+            // served device-width HTML wins and layout stays mobile.
+            if (!PortalDesktopPolicy.isDesktopDocumentRequest(
+                    request.getUrl().getPath(), accept,
+                    headerValue(reqHeaders, "Sec-Fetch-Mode"),
+                    headerValue(reqHeaders, "Sec-Fetch-Dest"),
+                    request.isForMainFrame(), fromServiceWorker)) {
+                return null;
+            }
             HttpURLConnection connection =
                     (HttpURLConnection) new URL(url).openConnection();
             connection.setInstanceFollowRedirects(false);
@@ -1993,8 +2033,13 @@ public class MainActivity extends Activity {
                                 mainFrameLoadingUrl != null)) {
                             desktopReloadAttempted = true;
                             applyResponsiveViewport(view);
+                            applyDesktopInitialScale(view);
                             view.clearCache(true);
-                            view.reload();
+                            // clearCache does not clear Cache
+                            // Storage / SW registration; purge both
+                            // and reload from the recovery script.
+                            view.evaluateJavascript(PortalDesktopPolicy
+                                    .desktopRecoveryScript(), null);
                         }
                     });
         }, 700);
