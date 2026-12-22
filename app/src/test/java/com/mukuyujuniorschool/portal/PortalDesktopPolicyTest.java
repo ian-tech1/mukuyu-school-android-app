@@ -51,6 +51,52 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void serviceWorkerNavigationFetchIsDesktopDocument() {
+        // Screenshot regression (2026-12-22): app single-column /
+        // icon-only header vs Chrome desktop two-column. The SW
+        // navigation fetch is not reliably main-frame, so the old
+        // main-frame-only intercept returned null and served
+        // width=device-width HTML laid out at phone width.
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/portal", "text/html,application/xhtml+xml",
+                "navigate", "document", false, true));
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/", "*/*", null, null, false, true));
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/offline.html", "*/*", "same-origin", null,
+                false, true));
+        // Non-document SW requests are never rewritten.
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/assets/index-abc.js", "*/*", "cors", "script",
+                false, true));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/api/offline-sync", "application/json", "cors",
+                "empty", false, true));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/logo.png", "image/*", "no-cors", "image",
+                false, true));
+        // WebViewClient path still requires main frame + html.
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/portal", "text/html", null, null, true, false));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/portal", "text/html", "navigate", "document",
+                false, false));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/assets/app.css", "text/css", null, null, true, false));
+    }
+
+    @Test
+    public void desktopRecoveryPurgesServiceWorkerCaches() {
+        // clearCache() alone cannot evict SW Cache Storage.
+        String script = PortalDesktopPolicy.desktopRecoveryScript();
+        assertTrue(script.contains("caches.delete"));
+        assertTrue(script.contains("getRegistrations"));
+        assertTrue(script.contains("unregister()"));
+        assertTrue(script.contains("location.reload()"));
+        assertTrue(script.contains("__mukuyuDesktopRecovery"));
+    }
+
+    @Test
     public void loginCardWidthFollowsWindowAcrossRotation() {
         // Portrait phones: window minus 16dp padding each side.
         assertEquals(328, PortalDesktopPolicy.loginCardWidthDp(360));
