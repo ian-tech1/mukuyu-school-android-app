@@ -238,7 +238,7 @@ public final class OutboxProcessor {
             else statement.bindString(7, row.dependsOn);
             return statement.executeUpdateDelete() == 1;
         } finally {
-            statement.close();
+            closeQuietly(statement);
         }
     }
 
@@ -276,7 +276,17 @@ public final class OutboxProcessor {
             statement.bindString(11, row.payloadJson == null ? "" : row.payloadJson);
             return statement.executeUpdateDelete() == 1;
         } finally {
+            closeQuietly(statement);
+        }
+    }
+
+    /** SupportSQLiteStatement.close() declares IOException; a failed
+     *  close after the guarded update must not mask its result. */
+    private static void closeQuietly(SupportSQLiteStatement statement) {
+        try {
             statement.close();
+        } catch (IOException ignored) {
+            // Statement already executed; nothing recoverable here.
         }
     }
 
@@ -396,7 +406,7 @@ public final class OutboxProcessor {
             statement.bindString(4, row.payloadJson == null ? "" : row.payloadJson);
             statement.executeUpdateDelete();
         } finally {
-            statement.close();
+            closeQuietly(statement);
         }
     }
 
@@ -428,7 +438,7 @@ public final class OutboxProcessor {
             statement.bindString(6, row.entityKey);
             statement.executeUpdateDelete();
         } finally {
-            statement.close();
+            closeQuietly(statement);
         }
     }
 
