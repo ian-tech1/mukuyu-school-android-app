@@ -174,6 +174,8 @@ public final class ReadinessVerifier {
         String verifierCheck = "offline_verifier_not_enrolled";
         boolean keyAvailable;
         boolean grantInFuture;
+        /** PIN authorisation window (last contact + 30/14d) open. */
+        boolean pinWindowInFuture;
         boolean cursorDurable;
         boolean lastSyncPresent;
         boolean storageOk = true;
@@ -226,7 +228,9 @@ public final class ReadinessVerifier {
             failedChecks.add(in.verifierCheck);
             return ReadyState.BOOTSTRAP_INCOMPLETE;
         }
-        if (!in.grantInFuture) {
+        if (!in.grantInFuture || !in.pinWindowInFuture) {
+            // Both must be open: a live server grant with a lapsed
+            // PIN window (or vice versa) is not READY.
             failedChecks.add("authorisation_expired");
             return ReadyState.AUTHORISATION_EXPIRED;
         }
@@ -301,7 +305,9 @@ public final class ReadinessVerifier {
             // counts were validated (or by an older build after its
             // checkpoint); local count agreement below still guards
             // against a premature stamp.
-            in.manifestComplete = manifest != null && manifest.completedAt != null;
+            in.manifestComplete = manifest != null
+                    && manifest.completedAt != null
+                    && manifest.pagesComplete && manifest.isValid();
             if (manifest != null) {
                 report.expectedRows = manifest.totalExpected();
                 RowApplier applier = new RowApplier(db, expectedAccountId, "");
@@ -373,6 +379,10 @@ public final class ReadinessVerifier {
 
             long grantUntil = SyncTime.parseIso(report.grantValidUntil);
             in.grantInFuture = grantUntil > nowMs;
+            long pinUntil = authManager == null ? -1L
+                    : authManager.authorisationExpiresAtMillis(
+                            expectedAccountId);
+            in.pinWindowInFuture = pinUntil > nowMs;
             in.storageOk = freeBytes < 0 || freeBytes >= minFreeBytes;
 
             SyncStatus status = SyncStatus.read(db, expectedAccountId, true, in.enrolled);

@@ -283,6 +283,15 @@ public final class FirstSyncCoordinator {
             // reported honestly with the missing types named.
             for (int attempt = 0; attempt < 2; attempt++) {
                 SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
+                if (outcome.ran && !outcome.authRequired
+                        && outcome.errorCode == null) {
+                    // Authenticated sync renews the PIN authorisation
+                    // window (account-scoped, integrity-checked).
+                    authManager.recordServerContact(accountId,
+                            System.currentTimeMillis(),
+                            com.mukuyujuniorschool.portal.offlineauth
+                                    .RoleCategory.fromRoleName(role));
+                }
                 if (outcome.errorCode != null) {
                     String message = OfflineSetupPolicy.hasDistinctFailureMessage(
                             outcome.errorCode)
