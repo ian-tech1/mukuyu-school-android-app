@@ -32,7 +32,7 @@ A native Android application written in Java and XML. It opens the existing Muku
 
 ## Important limitations
 
-- Offline access is a potentially stale copy of supported record groups plus a limited local mark queue; it is not the complete website or a full backup. Portal sign-in, email, messaging, learner editing, attendance editing, report-card parity, merit-list workflows, and other server-side features still require internet or remain read-only.
+- Offline access is a potentially stale copy of supported record groups plus durable local queues for supported edits (marks, attendance registers, term notes/remarks and other entities in the sync registry); it is not the complete website or a full backup. First sign-in/enrolment, password recovery, mail sending, live QR/public report links, and any module without a verified local model + sync contract still require internet and are labelled as such in the app. See `docs/reliability-audit-2026-12-22.md` for the verified scope and gates.
 - Automatic enrollment and server synchronization follow the existing backend contract. Android does not grant offline access to roles or modules for which the server has not issued an authorized enrollment token and sync contract.
 - Failed sync attempts leave queued mark changes encrypted on the device. WorkManager retries network failures with backoff, but token revocation and server conflicts require the user to reconnect and resolve the reported state; queue persistence does not mean the server accepted the changes.
 - A device credential is required before cached records open while offline. An authorized administrator can revoke an enrolled device to block future server access, but cannot remotely erase a snapshot already cached while offline.
@@ -52,7 +52,7 @@ Apps originally installed from the `ian-tech1/mukuyujs` release stream use a dif
 ## Build in Android Studio
 
 The Android project is at this repository root. Open the repository root in Android Studio (Hedgehog or newer).
-1. Allow the Android SDK Manager to install Android SDK Platform 35 and Build Tools 35.0.0.
+1. Allow the Android SDK Manager to install Android SDK Platform 36 (compileSdk, required by the SQLCipher AAR metadata) and Build Tools 35.0.0. CI installs platform 36 explicitly.
 2. Sync Gradle and run the `app` configuration on an Android 6+ device.
 3. To build an installable debug APK from the repository root, run `./gradlew assembleDebug` (Windows: `gradlew.bat assembleDebug`).
 4. The local debug APK is `app/build/outputs/apk/debug/app-debug.apk`.
