@@ -69,6 +69,19 @@ public final class ReportRepository {
         public String mission;
         public boolean showRemarks = true;
         public boolean showPositions = true;
+        public boolean showChart = true;
+        public boolean showSubjectRank;
+        public boolean showSubjectTeacherInitials;
+        public boolean showTeacherInitials;
+        public boolean showMarkLevels = true;
+        public boolean showMarkPoints;
+        public int reportExamCount;
+        public String reportMarksColor;
+        public String reportTotalMarksColor;
+        public String reportPointsColor;
+        public String reportLevelsColor;
+        public String reportPositionColor;
+        public String reportCatPositionColor;
         public String headTeacher;
         public String dos;
         public String location;
@@ -426,6 +439,26 @@ public final class ReportRepository {
                     || profile.showRemarks;
             bundle.branding.showPositions = profile.showPositions == null
                     || profile.showPositions;
+            bundle.branding.showChart = profile.showChart == null
+                    || profile.showChart;
+            bundle.branding.showSubjectRank = Boolean.TRUE.equals(
+                    profile.showSubjectRank);
+            bundle.branding.showSubjectTeacherInitials = Boolean.TRUE.equals(
+                    profile.showSubjectTeacherInitials);
+            bundle.branding.showTeacherInitials = Boolean.TRUE.equals(
+                    profile.showTeacherInitials);
+            bundle.branding.showMarkLevels = profile.showMarkLevels == null
+                    || profile.showMarkLevels;
+            bundle.branding.showMarkPoints = Boolean.TRUE.equals(
+                    profile.showMarkPoints);
+            bundle.branding.reportExamCount = profile.reportExamCount == null
+                    ? 0 : profile.reportExamCount;
+            bundle.branding.reportMarksColor = profile.reportMarksColor;
+            bundle.branding.reportTotalMarksColor = profile.reportTotalMarksColor;
+            bundle.branding.reportPointsColor = profile.reportPointsColor;
+            bundle.branding.reportLevelsColor = profile.reportLevelsColor;
+            bundle.branding.reportPositionColor = profile.reportPositionColor;
+            bundle.branding.reportCatPositionColor = profile.reportCatPositionColor;
             if ((bundle.reportTitle == null || bundle.reportTitle.isEmpty())
                     && profile.reportTitle != null) {
                 bundle.reportTitle = profile.reportTitle;

@@ -36,7 +36,8 @@ public final class NativeDatabaseFactory {
                 MukuyuNativeDatabase.DATABASE_NAME)
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .addMigrations(MukuyuNativeDatabase.MIGRATION_1_2,
-                    MukuyuNativeDatabase.MIGRATION_2_3)
+                    MukuyuNativeDatabase.MIGRATION_2_3,
+                    MukuyuNativeDatabase.MIGRATION_3_4)
             .addCallback(new RoomDatabase.Callback() {
                 @Override public void onOpen(SupportSQLiteDatabase db) {
                     super.onOpen(db);

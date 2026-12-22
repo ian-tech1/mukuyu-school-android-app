@@ -97,6 +97,8 @@ public final class ReportCardLayout {
         public boolean showCustomRemarks;
         public boolean showMarkLevels = true;
         public boolean showMarkPoints;
+        /** Zero means all selected exams; otherwise mirrors profile.reportExamCount. */
+        public int maxExamCount;
         public boolean underlineCatPositions = true;
         public String catPositionLineStyle = "solid";
         public int termColor = ReportCardSpec.INFO;
@@ -680,6 +682,10 @@ public final class ReportCardLayout {
         Pen pen = new Pen();
         ReportCalculator.LearnerReport row = card.report;
         List<ReportCalculator.Exam> exams = card.classReport.exams;
+        if (card.maxExamCount > 0 && card.maxExamCount < exams.size()) {
+            exams = new ArrayList<ReportCalculator.Exam>(
+                    exams.subList(0, card.maxExamCount));
+        }
         int navy = ReportCardSpec.NAVY;
         int info = ReportCardSpec.INFO;
         int brass = ReportCardSpec.BRASS;

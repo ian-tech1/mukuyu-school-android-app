@@ -38,4 +38,17 @@ public final class SchoolProfileEntity extends SyncMeta {
     @Nullable @ColumnInfo(name = "active_term_id") public String activeTermId;
     @Nullable @ColumnInfo(name = "show_remarks") public Boolean showRemarks;
     @Nullable @ColumnInfo(name = "show_positions") public Boolean showPositions;
+    @Nullable @ColumnInfo(name = "show_chart") public Boolean showChart;
+    @Nullable @ColumnInfo(name = "show_subject_rank") public Boolean showSubjectRank;
+    @Nullable @ColumnInfo(name = "show_subject_teacher_initials") public Boolean showSubjectTeacherInitials;
+    @Nullable @ColumnInfo(name = "show_teacher_initials") public Boolean showTeacherInitials;
+    @Nullable @ColumnInfo(name = "show_mark_levels") public Boolean showMarkLevels;
+    @Nullable @ColumnInfo(name = "show_mark_points") public Boolean showMarkPoints;
+    @Nullable @ColumnInfo(name = "report_exam_count") public Integer reportExamCount;
+    @Nullable @ColumnInfo(name = "report_marks_color") public String reportMarksColor;
+    @Nullable @ColumnInfo(name = "report_total_marks_color") public String reportTotalMarksColor;
+    @Nullable @ColumnInfo(name = "report_points_color") public String reportPointsColor;
+    @Nullable @ColumnInfo(name = "report_levels_color") public String reportLevelsColor;
+    @Nullable @ColumnInfo(name = "report_position_color") public String reportPositionColor;
+    @Nullable @ColumnInfo(name = "report_cat_position_color") public String reportCatPositionColor;
 }

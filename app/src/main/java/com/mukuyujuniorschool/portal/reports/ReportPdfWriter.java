@@ -173,7 +173,12 @@ public final class ReportPdfWriter {
         card.showPositions = bundle.branding.showPositions
                 && (bundle.report.streamPositionsAvailable
                         || bundle.report.gradePositionsAvailable);
-        card.showSubjectRank = card.showPositions;
+        card.showSubjectRank = bundle.branding.showSubjectRank
+                && card.showPositions;
+        card.showChart = bundle.branding.showChart;
+        card.showMarkLevels = bundle.branding.showMarkLevels;
+        card.showMarkPoints = bundle.branding.showMarkPoints;
+        card.maxExamCount = bundle.branding.reportExamCount;
         PathwayCalculator.Estimate estimate =
                 bundle.branding.pathwayByLearner.get(learner.learner.id);
         if (estimate != null) {
@@ -201,12 +206,37 @@ public final class ReportPdfWriter {
                     || subject.subject.shortName.isEmpty()
                     ? subject.subject.name : subject.subject.shortName);
         }
-        card.showSubjectTeacherInitials = anyInitials;
-        card.showTeacherInitials = anyInitials
-                || !card.classTeacherInitials.isEmpty();
+        card.showSubjectTeacherInitials = bundle.branding.showSubjectTeacherInitials
+                && anyInitials;
+        card.showTeacherInitials = bundle.branding.showTeacherInitials
+                && (anyInitials || !card.classTeacherInitials.isEmpty());
+        card.colorMarks = color(bundle.branding.reportMarksColor,
+                ReportCardSpec.COLOR_MARKS);
+        card.colorTotalMarks = color(bundle.branding.reportTotalMarksColor,
+                ReportCardSpec.COLOR_TOTAL_MARKS);
+        card.colorPoints = color(bundle.branding.reportPointsColor,
+                ReportCardSpec.COLOR_POINTS);
+        card.colorLevels = color(bundle.branding.reportLevelsColor,
+                ReportCardSpec.COLOR_LEVELS);
+        card.colorPositions = color(bundle.branding.reportPositionColor,
+                ReportCardSpec.COLOR_POSITIONS);
+        card.colorCatPositions = color(bundle.branding.reportCatPositionColor,
+                card.colorPositions);
         card.classReport = bundle.report;
         card.report = learner;
         return card;
+    }
+
+    private static int color(String raw, int fallback) {
+        if (raw == null) return fallback;
+        String value = raw.trim();
+        if (value.startsWith("#")) value = value.substring(1);
+        if (value.length() != 6) return fallback;
+        try {
+            return Integer.parseInt(value, 16);
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     /**

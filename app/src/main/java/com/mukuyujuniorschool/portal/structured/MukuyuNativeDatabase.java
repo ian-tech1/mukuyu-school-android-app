@@ -45,7 +45,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
         NotificationRecipientEntity.class, ParentMeetingRequestEntity.class,
         QrParentFeedbackEntity.class, DocumentUploadEntity.class
     },
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 public abstract class MukuyuNativeDatabase extends RoomDatabase {
@@ -187,6 +187,27 @@ public abstract class MukuyuNativeDatabase extends RoomDatabase {
             db.execSQL("ALTER TABLE `mark_controls` ADD COLUMN `admins_can_edit_locked` INTEGER");
             db.execSQL("ALTER TABLE `mark_controls` ADD COLUMN `subject_teachers_can_edit_locked` INTEGER");
             db.execSQL("ALTER TABLE `mark_controls` ADD COLUMN `class_teachers_can_edit_locked` INTEGER");
+        }
+    };
+
+    /** v3 -> v4: carry the live report-card presentation settings into the
+     * encrypted replica. Additive only; older installs keep the same
+     * defaults until the next successful profile sync. */
+    public static final Migration MIGRATION_3_4 = new Migration(3, 4) {
+        @Override public void migrate(SupportSQLiteDatabase db) {
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_chart` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_subject_rank` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_subject_teacher_initials` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_teacher_initials` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_mark_levels` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_mark_points` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_exam_count` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_marks_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_total_marks_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_points_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_levels_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_position_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_cat_position_color` TEXT");
         }
     };
 }
