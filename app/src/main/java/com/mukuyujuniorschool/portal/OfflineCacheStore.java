@@ -457,6 +457,14 @@ public final class OfflineCacheStore {
             JSONObject entry = new JSONObject().put("savedAt", currentTimestamp()).put("data", new JSONObjectOrArray(rawData).value);
             modules.put(moduleKey, entry);
             envelope.put("moduleCaches", modules);
+            // Bound total envelope growth: module caches are re-fetchable
+            // GET snapshots, so evict other modules before this save can
+            // make the authorization envelope huge (chunked DAO reads keep
+            // it readable, but unbounded growth wastes phone storage).
+            if (envelope.toString().getBytes(StandardCharsets.UTF_8).length > 4 * 1024 * 1024) {
+                JSONObject onlyThis = new JSONObject().put(moduleKey, entry);
+                envelope.put("moduleCaches", onlyThis);
+            }
             JSONObject validated = AuthorizedWorkspaceValidator.validate(actorId, envelope.toString());
             if (!dao.saveWorkspaceForActor(actorHash,
                     new AuthorizedWorkspaceEntity(1, actorHash, encrypt(validated.toString()), saved.savedAt))) {
@@ -983,7 +991,7 @@ public final class OfflineCacheStore {
                 cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey());
                 cipher.updateAAD(new byte[]{(byte) CRYPTO_FORMAT_VERSION});
                 byte[] iv = cipher.getIV();
-                byte[] ciphertext = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+                byte[] ciphertext = cipherInChunks(cipher, value.getBytes(StandardCharsets.UTF_8));
                 byte[] combined = new byte[2 + iv.length + ciphertext.length];
                 combined[0] = (byte) CRYPTO_FORMAT_VERSION;
                 combined[1] = (byte) iv.length;
@@ -1040,7 +1048,35 @@ public final class OfflineCacheStore {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.DECRYPT_MODE, getExistingKey(), new GCMParameterSpec(128, iv));
         if (versioned) cipher.updateAAD(new byte[]{(byte) CRYPTO_FORMAT_VERSION});
-        return new String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8);
+        return new String(cipherInChunks(cipher, ciphertext), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * Feed the Keystore cipher in 64 KB update() chunks instead of one
+     * multi-megabyte doFinal(). AndroidKeyStore operations cross a Binder
+     * boundary to the keystore daemon, whose transaction buffer is about
+     * 1 MB: a single-shot doFinal() over a super_admin workspace envelope
+     * (core records + module caches, several MB) can fail or corrupt on
+     * Android 6 / OEM keystores, surfacing later as AEADBadTagException
+     * on decrypt even though the stored bytes round-tripped exactly.
+     * GCM is a stream construction, so chunked update()+doFinal() produces
+     * byte-identical ciphertext to single-shot doFinal() for the same
+     * key/IV/AAD: existing rows stay decryptable, format unchanged.
+     */
+    private static byte[] cipherInChunks(Cipher cipher, byte[] input) throws GeneralSecurityException {
+        final int chunkBytes = 64 * 1024;
+        if (input.length <= chunkBytes) return cipher.doFinal(input);
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(input.length + 16);
+        int done = 0;
+        while (done < input.length) {
+            int length = Math.min(chunkBytes, input.length - done);
+            byte[] part = cipher.update(input, done, length);
+            if (part != null && part.length > 0) out.write(part, 0, part.length);
+            done += length;
+        }
+        byte[] tail = cipher.doFinal();
+        if (tail != null && tail.length > 0) out.write(tail, 0, tail.length);
+        return out.toByteArray();
     }
 
     private SecretKey getOrCreateKey() throws GeneralSecurityException {

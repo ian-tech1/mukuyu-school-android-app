@@ -144,14 +144,18 @@ final class ParityScreens {
         // uppercase by tracking/uppercase class.
         column.addView(host.eyebrow("ACADEMIC OPERATIONS"));
         column.addView(host.heading("Timetable"));
+        // Offline timetable is the last synced copy, read-only:
+        // editing/publish state does not sync, so do not claim the
+        // offline copy is published or editable (website parity copy
+        // applies online; here honesty about the cached state wins).
         column.addView(host.bodyText("teacher".equals(host.role)
-                ? "Your published personal timetable opens first. Switch "
-                        + "to Class timetable to view the full published "
-                        + "schedules for classes assigned to you, then "
-                        + "download either view."
-                : "Build a clean weekly master timetable by year, term, "
-                        + "class, subject, teacher, room, and period. "
-                        + "Conflicts are stopped before they are saved."));
+                ? "Your personal timetable from the last sync opens first. "
+                        + "Switch to Class timetable to view schedules for "
+                        + "classes assigned to you, then download either view. "
+                        + "Editing and publishing need the online portal."
+                : "Weekly master timetable by year, term, class, subject, "
+                        + "teacher, room, and period, from the last sync. "
+                        + "Building, editing and publishing need the online portal."));
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         column.addView(body);

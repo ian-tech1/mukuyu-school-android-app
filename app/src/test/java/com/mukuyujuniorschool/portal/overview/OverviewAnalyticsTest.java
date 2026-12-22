@@ -570,4 +570,27 @@ public final class OverviewAnalyticsTest {
         assertEquals("Score distribution",
                 result.scoreDistribution.title);
     }
+
+    @Test
+    public void partialPlacementsFallBackToMarkStampsForHistoricalYear() {
+        // Website learnersForYear resolves per learner: placement ->
+        // mark stamp -> active-year live class. One placement existing
+        // must not drop a learner included via mark stamps.
+        OverviewAnalytics.Input input = new OverviewAnalytics.Input();
+        input.currentYearId = "year-2026";
+        input.learners.add(learner("l1", "AMINA TEST", "g8", "g8n", "active", "female", "1"));
+        input.learners.add(learner("l2", "BRIAN TEST", "g8", "g8n", "active", "male", "2"));
+        input.learners.add(learner("l3", "CYNTHIA TEST", "g8", "g8n", "active", "female", "3"));
+        OverviewAnalytics.PlacementRow placement = new OverviewAnalytics.PlacementRow();
+        placement.learnerId = "l1"; placement.yearId = "year-2025";
+        placement.gradeId = "g7"; placement.streamId = "g7s";
+        input.placements.add(placement);
+        input.marks.add(mark("l2", "math", "cat1", "year-2025", "term1", 50.0, "g7", "g7n"));
+        List<OverviewAnalytics.LearnerRow> out =
+                OverviewAnalytics.learnersForYear(input, "year-2025");
+        assertEquals(2, out.size());
+        assertEquals("g7s", out.get(0).streamId);
+        assertEquals("l2", out.get(1).id);
+        assertEquals("g7n", out.get(1).streamId);
+    }
 }

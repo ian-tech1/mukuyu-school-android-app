@@ -504,3 +504,20 @@ payloads per client registry version.
 14. Legacy snapshot contract (`OfflineSnapshotValidator`,
     `offline-sync.ts`) is a third allow-list set; retire or align it
     so it cannot reintroduce `publicCode` or stale field sets.
+
+## Update 2026-12-22 (post-P0, main 8f14813 / 2.0.244.1)
+
+- **Authorization-save toast root cause (device screenshot 10:22 EAT):**
+  the authorized-workspace envelope (core records + preserved module
+  caches, validator cap 20 MB, module cap 4 MB each) can exceed the
+  ~2 MB Android CursorWindow. `OfflineCacheDao` used `SELECT *`, so
+  every read threw `SQLiteBlobTooBigException` — including the read
+  before re-saving — making the failure permanent and stranding the
+  pending change behind it. Fix: chunked `substr()` blob reads
+  (256 KB) for workspace/token/snapshot in `OfflineCacheDao`, module
+  envelope growth bounded at 4 MB in `OfflineCacheStore`, regression
+  instrumented test with a 3 MB module envelope. Schema unchanged;
+  existing oversized rows become readable/replaceable, no data clear.
+- Offline-vs-online visual parity: not claimed until Redmi 14C
+  Gate 0 + Tests A–E evidence; see remaining gaps in §7 as updated
+  by the P0 tranche (registry v4, Room v5, report branding).

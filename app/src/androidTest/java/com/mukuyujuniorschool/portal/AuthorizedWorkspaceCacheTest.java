@@ -265,6 +265,62 @@ public final class AuthorizedWorkspaceCacheTest {
         }
     }
 
+
+    @Test
+    public void oversizedEnvelopeBeyondCursorWindowStaysReadableAndResavable() throws Exception {
+        // Regression: super_admin envelope + module caches exceeded the
+        // ~2 MB Android CursorWindow; plain SELECT * threw
+        // SQLiteBlobTooBigException on every read, including the read
+        // before re-saving, so authorization save failed forever with
+        // "could not save the authorization" and pending edits stranded.
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        OfflineCacheStore store = new OfflineCacheStore(context);
+        store.forgetAll();
+        try {
+            store.saveAuthorizedWorkspace("staff-big", payload("staff-big").toString());
+            StringBuilder big = new StringBuilder("{\"blob\":\"");
+            for (int i = 0; i < 3 * 1024 * 1024; i++) big.append('x');
+            big.append("\"}");
+            store.saveAuthorizedModule("staff-big", "parent_feedback", big.toString(),
+                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            OfflineCacheStore reopened = new OfflineCacheStore(context);
+            // Stage-labelled so a failure localizes to one read/write path
+            // (workspace vs module vs token vs re-save) in the CI log.
+            try {
+                assertNotNull("stage: oversized workspace read", reopened.getAuthorizedWorkspace());
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: oversized workspace read/decrypt", failure);
+            }
+            try {
+                assertNotNull("stage: oversized module read", reopened.getAuthorizedModule(
+                    "staff-big", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: oversized module read/decrypt", failure);
+            }
+            // The exact failing operations from the device toast:
+            try {
+                reopened.saveAuthorizedWorkspace("staff-big", payload("staff-big").toString());
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: workspace re-save over oversized row", failure);
+            }
+            try {
+                reopened.saveTokenForActor("token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12", "staff-big");
+                assertEquals("stage: token read", "token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12",
+                    reopened.getTokenForActor("staff-big"));
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: token save/read", failure);
+            }
+            try {
+                assertNotNull("stage: final workspace read",
+                    new OfflineCacheStore(context).getAuthorizedWorkspace());
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: final workspace read/decrypt", failure);
+            }
+        } finally {
+            store.forgetAll();
+        }
+    }
+
     private static void assertInvalid(String actorId, String raw) throws Exception {
         try {
             AuthorizedWorkspaceValidator.validate(actorId, raw);
