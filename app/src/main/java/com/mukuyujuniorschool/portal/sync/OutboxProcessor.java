@@ -54,6 +54,16 @@ public final class OutboxProcessor {
         public int transientFailures;
         public boolean authRequired;
         public boolean pushUnavailable;
+        /** Batch refused with 409: preserve queue, re-bootstrap. */
+        public boolean needsRebootstrap;
+        /** Batch refused with 426: preserve queue, upgrade app. */
+        public boolean upgradeRequired;
+        /**
+         * Due work remains after this run hit the drain bound
+         * (20 batches / 1000 ops): the caller must treat the run as
+         * transient/incomplete, never as fully synced.
+         */
+        public boolean moreDueWork;
         public String errorCode;
         public String errorMessage;
         public String requestId;
@@ -112,14 +122,43 @@ public final class OutboxProcessor {
         PushOutcome outcome = new PushOutcome();
         reclaimStaleClaims(nowMs);
         java.util.Set<String> locallyDeferred = new java.util.HashSet<String>();
+        boolean stoppedEarly = false;
         for (int batchIndex = 0; batchIndex < MAX_BATCHES_PER_RUN; batchIndex++) {
             if (!pushOneBatch(deviceToken, epoch, dataScopeVersion, nowMs,
                     outcome, locallyDeferred)) {
+                stoppedEarly = true;
                 break;
             }
         }
         outcome.deferred += locallyDeferred.size();
+        if (!stoppedEarly) {
+            // Drain bound reached with every batch succeeding: if due
+            // work still remains (>1000 ops), say so instead of
+            // letting the run stamp a full sync.
+            outcome.moreDueWork = hasDueWork(nowMs);
+            if (outcome.moreDueWork && outcome.errorCode == null) {
+                outcome.errorCode = "PUSH_DRAIN_INCOMPLETE";
+                outcome.errorMessage = "More changes are still waiting "
+                        + "to send; they will continue syncing.";
+            }
+        }
         return outcome;
+    }
+
+    /** Any due (pending/failed, backoff elapsed) operation left? */
+    private boolean hasDueWork(long nowMs) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT COUNT(*) FROM outbox_operations"
+                        + " WHERE account_id = ?"
+                        + " AND state IN ('pending', 'failed')"
+                        + " AND (next_attempt_at IS NULL"
+                        + " OR next_attempt_at <= ?)",
+                new Object[]{accountId, SyncTime.format(nowMs)});
+        try {
+            return cursor.moveToFirst() && cursor.getInt(0) > 0;
+        } finally {
+            cursor.close();
+        }
     }
 
     /**
@@ -461,9 +500,23 @@ public final class OutboxProcessor {
             outcome.authRequired = true;
             return false;
         }
-        if ("NOT_FOUND".equals(e.code) || "SYNC_DISABLED".equals(e.code)
-                || e.httpStatus == 404 || e.httpStatus == 501) {
-            // Push endpoint not built/enabled server-side yet (S7).
+        if (e.needsRebootstrap() || e.isUpgradeRequired()) {
+            // 409/426 whole-batch refusal: preserve every operation
+            // exactly (pending, error-stamped so newer edits chain
+            // behind), never block or drop them. The engine resets
+            // bootstrap / surfaces upgrade and does not stamp success.
+            for (OutboxOperationEntity row : batch) {
+                updateStateGuarded(row, OutboxWriter.STATE_PENDING,
+                        row.attempts, row.nextAttemptAt, null, e.code,
+                        e.getMessage(), SyncTime.format(nowMs), true);
+            }
+            outcome.needsRebootstrap = e.needsRebootstrap();
+            outcome.upgradeRequired = e.isUpgradeRequired();
+            return false;
+        }
+        if (e.isPushUnavailable()) {
+            // Push endpoint not built/enabled/refused server-side
+            // (403/404/501).
             // Operations stay queued; never reported as applied. Back
             // off briefly so every foreground sync does not re-hit a
             // missing endpoint, without hiding work for long once the

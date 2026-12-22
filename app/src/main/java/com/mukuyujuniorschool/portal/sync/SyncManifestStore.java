@@ -86,6 +86,70 @@ public final class SyncManifestStore {
         public boolean countsSatisfied() {
             return shortfalls().isEmpty();
         }
+
+        /**
+         * Shared structural validation (store save/load, SyncEngine,
+         * readiness): returns a short reason or null when valid.
+         * Basic invariants always; a manifest claiming completion
+         * (pagesComplete/completedAt) must additionally be non-empty
+         * with total &gt; 0, carry the reference entities, a real
+         * registry version, satisfied counts, and completedAt only
+         * together with pagesComplete. Flags alone are never proof.
+         */
+        public String validationError() {
+            if (epoch < 0 || snapshotSeq < 0) return "negative sequence";
+            if (registryVersion < 0
+                    || registryVersion > SyncEntityRegistry.REGISTRY_VERSION) {
+                return "registry version out of range";
+            }
+            if (manifestHash == null || manifestHash.length() != 64) {
+                return "manifest hash missing";
+            }
+            for (int i = 0; i < manifestHash.length(); i++) {
+                char c = manifestHash.charAt(i);
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+                        || (c >= 'A' && c <= 'F'))) {
+                    return "manifest hash malformed";
+                }
+            }
+            if (counts.isEmpty()) return "counts empty";
+            for (Map.Entry<String, Integer> entry : counts.entrySet()) {
+                if (entry.getKey() == null || entry.getKey().isEmpty()
+                        || entry.getValue() == null
+                        || entry.getValue() < 0) {
+                    return "count negative";
+                }
+            }
+            for (Map.Entry<String, Integer> entry
+                    : appliedCounts.entrySet()) {
+                Integer expected = counts.get(entry.getKey());
+                if (expected == null || entry.getValue() == null
+                        || entry.getValue() < 0
+                        || entry.getValue() > expected) {
+                    return "applied count out of range";
+                }
+            }
+            boolean claimsComplete = pagesComplete || completedAt != null;
+            if (claimsComplete) {
+                if (totalExpected() <= 0) return "total not positive";
+                for (String reference : new String[] {"grades",
+                        "academic_years", "terms", "subjects"}) {
+                    if (!counts.containsKey(reference)) {
+                        return "reference entity missing: " + reference;
+                    }
+                }
+                if (registryVersion < 1) return "registry version missing";
+                if (!pagesComplete) {
+                    return "completedAt without pagesComplete";
+                }
+                if (!countsSatisfied()) {
+                    return "pagesComplete with short counts";
+                }
+            }
+            return null;
+        }
+
+        public boolean isValid() { return validationError() == null; }
     }
 
     private final SharedPreferences prefs;
@@ -106,6 +170,7 @@ public final class SyncManifestStore {
      * advancing state past a manifest that was never stored.
      */
     public boolean save(String accountId, Manifest manifest) {
+        if (manifest == null || !manifest.isValid()) return false;
         try {
             JSONObject json = new JSONObject();
             json.put("epoch", manifest.epoch);
@@ -124,26 +189,78 @@ public final class SyncManifestStore {
         }
     }
 
+    /**
+     * Strict load: wrong types, missing required fields, fractional
+     * or negative counts, or a semantically invalid manifest all
+     * load as null (missing), so callers re-bootstrap/heal instead
+     * of trusting corrupt flags. Nothing is deleted here.
+     */
     public Manifest load(String accountId) {
         String raw = prefs.getString(key(accountId), null);
         if (raw == null) return null;
         try {
             JSONObject json = new JSONObject(raw);
             Manifest manifest = new Manifest();
-            manifest.epoch = json.optLong("epoch", 0);
-            manifest.snapshotSeq = json.optLong("snapshotSeq", 0);
-            manifest.dataScopeVersion = NativeSyncClient.optString(json, "dataScopeVersion");
-            manifest.manifestHash = NativeSyncClient.optString(json, "manifestHash");
-            manifest.registryVersion = json.optInt("registryVersion", 0);
-            readCounts(json.optJSONObject("counts"), manifest.counts);
-            readCounts(json.optJSONObject("appliedCounts"), manifest.appliedCounts);
-            manifest.capturedAt = NativeSyncClient.optString(json, "capturedAt");
-            manifest.pagesComplete = json.optBoolean("pagesComplete", false);
-            manifest.completedAt = NativeSyncClient.optString(json, "completedAt");
-            return manifest;
+            manifest.epoch = strictLong(json, "epoch");
+            manifest.snapshotSeq = strictLong(json, "snapshotSeq");
+            manifest.dataScopeVersion = strictString(json, "dataScopeVersion");
+            manifest.manifestHash = strictString(json, "manifestHash");
+            manifest.registryVersion = (int) strictLong(json, "registryVersion");
+            if (!readCountsStrict(json, "counts", manifest.counts)
+                    || !readCountsStrict(json, "appliedCounts",
+                            manifest.appliedCounts)) {
+                return null;
+            }
+            manifest.capturedAt = strictString(json, "capturedAt");
+            Object pages = json.opt("pagesComplete");
+            if (!(pages instanceof Boolean)) return null;
+            manifest.pagesComplete = (Boolean) pages;
+            manifest.completedAt = strictString(json, "completedAt");
+            return manifest.isValid() ? manifest : null;
         } catch (JSONException e) {
             return null;
         }
+    }
+
+    private static long strictLong(JSONObject json, String key)
+            throws JSONException {
+        Object value = json.opt(key);
+        if (!(value instanceof Number)) {
+            throw new JSONException("manifest field not a number: " + key);
+        }
+        double number = ((Number) value).doubleValue();
+        if (number != Math.floor(number) || number < 0
+                || number > Long.MAX_VALUE) {
+            throw new JSONException("manifest field out of range: " + key);
+        }
+        return ((Number) value).longValue();
+    }
+
+    private static String strictString(JSONObject json, String key)
+            throws JSONException {
+        if (!json.has(key) || json.isNull(key)) return null;
+        Object value = json.opt(key);
+        if (!(value instanceof String)) {
+            throw new JSONException("manifest field not a string: " + key);
+        }
+        return (String) value;
+    }
+
+    private static boolean readCountsStrict(JSONObject json, String key,
+                                            Map<String, Integer> into) {
+        JSONObject counts = json.optJSONObject(key);
+        if (counts == null) return false;
+        Iterator<String> keys = counts.keys();
+        while (keys.hasNext()) {
+            String entity = keys.next();
+            Object value = counts.opt(entity);
+            if (!(value instanceof Number)) return false;
+            double number = ((Number) value).doubleValue();
+            if (number != Math.floor(number) || number < 0
+                    || number > Integer.MAX_VALUE) return false;
+            into.put(entity, ((Number) value).intValue());
+        }
+        return true;
     }
 
     public boolean clear(String accountId) {
@@ -160,14 +277,5 @@ public final class SyncManifestStore {
             json.put(entry.getKey(), entry.getValue().intValue());
         }
         return json;
-    }
-
-    private static void readCounts(JSONObject json, Map<String, Integer> into) {
-        if (json == null) return;
-        Iterator<String> keys = json.keys();
-        while (keys.hasNext()) {
-            String entity = keys.next();
-            into.put(entity, json.optInt(entity, 0));
-        }
     }
 }
