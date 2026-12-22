@@ -2388,7 +2388,9 @@ public final class NativeShellActivity extends Activity {
      * h-8 px-2 text-[11px] with 8dp dot + label, h-10 rounded-full
      * px-3 text-xs pills (16dp Lucide icons, brass-soft count badge
      * px-2 py-0.5 always shown) with labels hidden below the portal
-     * sm breakpoint (640dp) — icon-only on phone width.
+     * sm breakpoint (640dp) — icon-only on phone width, where a
+     * second row carries Offline copy, the module label and
+     * Display so no portal header control is missing on phone.
      */
     private View brandHeader() {
         float widthDp = getResources().getDisplayMetrics().widthPixels
@@ -2487,16 +2489,19 @@ public final class NativeShellActivity extends Activity {
         headerNewsBadge = headerPill(header, "newspaper",
                 wide ? "Newsletters" : null, "Newsletters", true,
                 () -> selectRoute("newsletters", true));
+        // Current module label (text-sm font-medium, pr-1): shown
+        // at every width. Wide it sits in the right cluster before
+        // Colour/Display; on phone it moves to the second header
+        // row below instead of disappearing.
+        headerModule = new TextView(this);
+        ShellTabs.Tab current = ShellTabs.byRouteKey(selectedRouteKey);
+        headerModule.setText(current == null ? "" : current.title);
+        headerModule.setTextSize(14);
+        headerModule.setTypeface(PortalUi.sans(this, 500));
+        headerModule.setTextColor(BrandTokens.INK);
+        headerModule.setSingleLine(true);
+        headerModule.setEllipsize(android.text.TextUtils.TruncateAt.END);
         if (wide) {
-            // Live portal right side: current module label
-            // (text-sm font-medium, pr-1), then Colour/Display.
-            headerModule = new TextView(this);
-            ShellTabs.Tab current = ShellTabs.byRouteKey(selectedRouteKey);
-            headerModule.setText(current == null ? "" : current.title);
-            headerModule.setTextSize(14);
-            headerModule.setTypeface(PortalUi.sans(this, 500));
-            headerModule.setTextColor(BrandTokens.INK);
-            headerModule.setSingleLine(true);
             LinearLayout.LayoutParams moduleParams =
                     new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2511,12 +2516,39 @@ public final class NativeShellActivity extends Activity {
             headerPill(header, "sliders", "Display",
                     "Display settings", false, () -> showQuickDisplay());
         }
-        // Below sm the Colour pill alone opens the same quick-display
-        // dialog (Display is also in Settings), which is what lets
-        // the term label keep readable width at 360dp.
         wrap.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
+        if (!wide) {
+            // Phone header completeness (2026-12-22 parity clone):
+            // Offline copy, the module label and Display used to
+            // vanish below sm, so the phone header was missing
+            // three of the portal controls. They get a second row
+            // in portal order (Offline copy, module, Display)
+            // rather than squeezing into row one, where the term
+            // label would clip at 360dp; nothing is hidden in a
+            // scroller and every pill keeps its label + 40dp height.
+            LinearLayout phoneRow = new LinearLayout(this);
+            phoneRow.setOrientation(LinearLayout.HORIZONTAL);
+            phoneRow.setGravity(Gravity.CENTER_VERTICAL);
+            phoneRow.setBackgroundColor(BrandTokens.CARD);
+            // headerPill adds an 8dp left margin; trim it from
+            // the row padding so the first pill aligns at padX.
+            phoneRow.setPadding(dp(padX - 8), 0, dp(padX), dp(12));
+            headerPill(phoneRow, "hard-drive", "Offline copy",
+                    "Offline copy on this device", false,
+                    () -> selectRoute(ShellRoutes.SYNC_CENTRE, true));
+            LinearLayout.LayoutParams phoneModuleParams =
+                    PortalUi.weighted();
+            phoneModuleParams.leftMargin = dp(8);
+            phoneModuleParams.rightMargin = dp(4);
+            phoneRow.addView(headerModule, phoneModuleParams);
+            headerPill(phoneRow, "sliders", "Display",
+                    "Display settings", false, () -> showQuickDisplay());
+            wrap.addView(phoneRow, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
         wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
         return wrap;
     }
@@ -3144,18 +3176,61 @@ public final class NativeShellActivity extends Activity {
         finish();
     }
 
+    /**
+     * Portal main column cap: the online page column is centred
+     * (mx-auto) at the 1280 desktop canvas width instead of
+     * stretching edge to edge, so on tablets/landscape the
+     * content keeps the portal measure and the animated backdrop
+     * shows in the margins. Phones are unaffected (below cap).
+     */
+    static final int PAGE_MAX_WIDTH_DP = 1280;
+
+    /** Page column width at a screen width. Pure for width tests. */
+    static int pageColumnWidthDp(int screenWidthDp) {
+        return Math.min(PAGE_MAX_WIDTH_DP, Math.max(0, screenWidthDp));
+    }
+
     LinearLayout pageColumn() {
         // Portal main: px-16 py-24 over the animated backdrop
-        // (transparent here so the beams show through the paper).
-        LinearLayout column = new LinearLayout(this);
+        // (transparent here so the beams show through the paper),
+        // centred at PAGE_MAX_WIDTH_DP. The cap is enforced in
+        // onMeasure (not just LayoutParams) so it holds whatever
+        // parent the column lands in; scroll() centres it.
+        LinearLayout column = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec,
+                    int heightSpec) {
+                int capPx = dp(PAGE_MAX_WIDTH_DP);
+                if (View.MeasureSpec.getMode(widthSpec)
+                        != View.MeasureSpec.UNSPECIFIED) {
+                    capPx = Math.min(capPx,
+                            View.MeasureSpec.getSize(widthSpec));
+                }
+                super.onMeasure(View.MeasureSpec.makeMeasureSpec(
+                        capPx, View.MeasureSpec.AT_MOST), heightSpec);
+            }
+        };
         column.setOrientation(LinearLayout.VERTICAL);
         column.setPadding(dp(16), dp(24), dp(16), dp(24));
+        column.setTag(PAGE_COLUMN_TAG);
         return column;
     }
 
+    private static final String PAGE_COLUMN_TAG = "portal-page-column";
+
     ScrollView scroll(View child) {
         ScrollView scroll = new ScrollView(this);
-        scroll.addView(child);
+        if (PAGE_COLUMN_TAG.equals(child.getTag())) {
+            // Centre the capped page column in the viewport
+            // (portal mx-auto); other scroll children keep the
+            // default full-width placement.
+            ScrollView.LayoutParams params = new ScrollView.LayoutParams(
+                    ScrollView.LayoutParams.MATCH_PARENT,
+                    ScrollView.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER_HORIZONTAL);
+            scroll.addView(child, params);
+        } else {
+            scroll.addView(child);
+        }
         return scroll;
     }
 

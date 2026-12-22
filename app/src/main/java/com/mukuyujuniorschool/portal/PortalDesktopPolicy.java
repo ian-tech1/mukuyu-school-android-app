@@ -46,38 +46,406 @@ public final class PortalDesktopPolicy {
      * layout viewport and overview scale are already fixed at
      * device-width, so the portal stays in its mobile breakpoints.
      * Pure string work, unit-tested.
+     *
+     * <p>A small quote-aware tag scanner rather than a regex: it skips
+     * comments (a commented-out meta/head must not be rewritten or
+     * used as the insertion point), the doctype (inserting a meta
+     * before it would trigger quirks mode), and raw-text element
+     * content (a "&lt;meta&gt;" string inside a script is not a tag).
+     * Attribute values may be double-quoted, single-quoted (an
+     * apostrophe inside a double-quoted value, or a "&gt;", must not
+     * end the value/tag early) or unquoted. The first viewport meta
+     * is rewritten in place; any duplicate viewport metas are
+     * removed so the browser cannot pick a later phone-width one.
+     * Everything else is preserved byte for byte.
      */
     public static String rewriteHtmlViewport(String html, int widthDp) {
         if (html == null) return null;
         String content = viewportContentForWidthDp(widthDp);
-        java.util.regex.Matcher meta = java.util.regex.Pattern.compile(
-                "(?is)<meta\\b[^>]*\\bname\\s*=\\s*[\"']viewport[\"'][^>]*>")
-                .matcher(html);
-        if (meta.find()) {
-            String tag = meta.group();
-            String replaced;
-            java.util.regex.Matcher contentAttr = java.util.regex.Pattern.compile(
-                    "(?is)\\bcontent\\s*=\\s*([\"'])[^\"']*\\1").matcher(tag);
-            if (contentAttr.find()) {
-                replaced = contentAttr.replaceFirst(
-                        java.util.regex.Matcher.quoteReplacement(
-                                "content=\"" + content + "\""));
-            } else {
-                replaced = tag.replaceFirst("(?i)\\s*/?>$",
-                        " content=\"" + content + "\">");
+        int n = html.length();
+        // Edits as {start, end} spans plus replacement text, applied
+        // left to right at the end; spans never overlap.
+        java.util.List<int[]> spans = new java.util.ArrayList<>();
+        java.util.List<String> replacements = new java.util.ArrayList<>();
+        boolean viewportDone = false;
+        int headEnd = -1;
+        int htmlEnd = -1;
+        int doctypeEnd = -1;
+        int i = 0;
+        while (i < n) {
+            int lt = html.indexOf('<', i);
+            if (lt < 0 || lt + 1 >= n) break;
+            char next = html.charAt(lt + 1);
+            if (next == '!') {
+                if (html.startsWith("<!--", lt)) {
+                    int close = html.indexOf("-->", lt + 4);
+                    if (close < 0) break; // unterminated comment: rest is comment
+                    i = close + 3;
+                    continue;
+                }
+                if (html.regionMatches(true, lt, "<![CDATA[", 0, 9)) {
+                    int close = html.indexOf("]]>", lt + 9);
+                    if (close < 0) break;
+                    i = close + 3;
+                    continue;
+                }
+                boolean doctype = html.regionMatches(true, lt, "<!doctype", 0, 9)
+                        && (lt + 9 >= n || isHtmlSpace(html.charAt(lt + 9))
+                                || html.charAt(lt + 9) == '>');
+                int end = scanDeclarationEnd(html, lt);
+                if (end < 0) break;
+                if (doctype && doctypeEnd < 0) doctypeEnd = end;
+                i = end;
+                continue;
             }
-            return html.substring(0, meta.start()) + replaced
-                    + html.substring(meta.end());
+            if (next == '?' || next == '/') {
+                int end = scanTagEnd(html, lt);
+                if (end < 0) break;
+                i = end;
+                continue;
+            }
+            if (!isAsciiLetter(next)) {
+                i = lt + 1; // a literal '<' in text
+                continue;
+            }
+            Tag tag = parseTag(html, lt);
+            if (tag == null) break; // unterminated tag: rest is not markup
+            if (tag.name.equals("head") && headEnd < 0) headEnd = tag.end;
+            if (tag.name.equals("html") && htmlEnd < 0) htmlEnd = tag.end;
+            if (tag.name.equals("meta") && isViewportMeta(tag)) {
+                if (viewportDone) {
+                    // Duplicate viewport meta: drop the whole tag.
+                    spans.add(new int[] {tag.start, tag.end});
+                    replacements.add("");
+                } else {
+                    viewportDone = true;
+                    Attr contentAttr = tag.firstAttr("content");
+                    if (contentAttr != null) {
+                        spans.add(new int[] {contentAttr.start, contentAttr.end});
+                        replacements.add("content=\"" + content + "\"");
+                    } else {
+                        spans.add(new int[] {tag.insertPos, tag.insertPos});
+                        replacements.add(" content=\"" + content + "\"");
+                    }
+                }
+            }
+            i = tag.end;
+            if (!tag.selfClosing && isRawTextElement(tag.name)) {
+                int close = indexOfCloseTag(html, tag.name, i);
+                if (close < 0) break; // rest is raw text
+                i = close; // the </name> tag itself is scanned next
+            }
         }
-        java.util.regex.Matcher head = java.util.regex.Pattern.compile(
-                "(?is)<head\\b[^>]*>").matcher(html);
-        String insert = "<meta name=\"viewport\" content=\""
-                + content + "\">";
-        if (head.find()) {
-            return html.substring(0, head.end()) + insert
-                    + html.substring(head.end());
+        if (!viewportDone) {
+            int insertPos = headEnd >= 0 ? headEnd
+                    : htmlEnd >= 0 ? htmlEnd
+                    : doctypeEnd >= 0 ? doctypeEnd : 0;
+            spans.add(new int[] {insertPos, insertPos});
+            replacements.add("<meta name=\"viewport\" content=\""
+                    + content + "\">");
         }
-        return insert + html;
+        // Sort edits by start (insertion point may precede a removal).
+        Integer[] order = new Integer[spans.size()];
+        for (int k = 0; k < order.length; k++) order[k] = k;
+        java.util.Arrays.sort(order,
+                (a, b) -> Integer.compare(spans.get(a)[0], spans.get(b)[0]));
+        StringBuilder out = new StringBuilder(n + content.length() + 32);
+        int pos = 0;
+        for (int k : order) {
+            int[] span = spans.get(k);
+            if (span[0] < pos) continue; // defensive: never overlap
+            out.append(html, pos, span[0]);
+            out.append(replacements.get(k));
+            pos = span[1];
+        }
+        out.append(html, pos, n);
+        return out.toString();
+    }
+
+    private static boolean isViewportMeta(Tag tag) {
+        Attr name = tag.firstAttr("name");
+        return name != null && name.value != null
+                && name.value.trim().equalsIgnoreCase("viewport");
+    }
+
+    private static boolean isRawTextElement(String name) {
+        return name.equals("script") || name.equals("style")
+                || name.equals("textarea") || name.equals("title");
+    }
+
+    private static boolean isHtmlSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r';
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    /** End (exclusive) of a {@code <!...>} declaration, quote- and
+     * bracket-aware so a doctype internal subset cannot end it early;
+     * -1 if unterminated. */
+    private static int scanDeclarationEnd(String html, int lt) {
+        int n = html.length();
+        int brackets = 0;
+        char quote = 0;
+        for (int i = lt + 2; i < n; i++) {
+            char c = html.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '[') {
+                brackets++;
+            } else if (c == ']') {
+                if (brackets > 0) brackets--;
+            } else if (c == '>' && brackets == 0) {
+                return i + 1;
+            }
+        }
+        return -1;
+    }
+
+    /** End (exclusive) of a tag starting at {@code lt}, respecting
+     * quoted attribute values; -1 if unterminated. */
+    private static int scanTagEnd(String html, int lt) {
+        int n = html.length();
+        char quote = 0;
+        for (int i = lt + 1; i < n; i++) {
+            char c = html.charAt(i);
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '>') {
+                return i + 1;
+            }
+        }
+        return -1;
+    }
+
+    private static int indexOfCloseTag(String html, String name, int from) {
+        String needle = "</" + name;
+        int n = html.length();
+        for (int i = html.indexOf('<', from); i >= 0 && i + needle.length() <= n;
+                i = html.indexOf('<', i + 1)) {
+            if (html.regionMatches(true, i, needle, 0, needle.length())) {
+                int after = i + needle.length();
+                if (after >= n || isHtmlSpace(html.charAt(after))
+                        || html.charAt(after) == '>'
+                        || html.charAt(after) == '/') {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static final class Attr {
+        final String name;   // lower-cased
+        final String value;  // null when the attribute has no value
+        final int start;     // span of the whole attribute
+        final int end;
+
+        Attr(String name, String value, int start, int end) {
+            this.name = name;
+            this.value = value;
+            this.start = start;
+            this.end = end;
+        }
+    }
+
+    private static final class Tag {
+        final String name;   // lower-cased
+        final int start;
+        final int end;       // exclusive, just past '>'
+        final int insertPos; // where a new attribute can be inserted
+        final boolean selfClosing;
+        final java.util.List<Attr> attrs = new java.util.ArrayList<>();
+
+        Tag(String name, int start, int end, int insertPos,
+                boolean selfClosing) {
+            this.name = name;
+            this.start = start;
+            this.end = end;
+            this.insertPos = insertPos;
+            this.selfClosing = selfClosing;
+        }
+
+        Attr firstAttr(String attrName) {
+            for (Attr attr : attrs) {
+                if (attr.name.equals(attrName)) return attr;
+            }
+            return null;
+        }
+    }
+
+    /** Parse the start tag at {@code lt}; null if unterminated. */
+    private static Tag parseTag(String html, int lt) {
+        int n = html.length();
+        int i = lt + 1;
+        int nameStart = i;
+        while (i < n && !isHtmlSpace(html.charAt(i))
+                && html.charAt(i) != '/' && html.charAt(i) != '>') {
+            i++;
+        }
+        String name = html.substring(nameStart, i)
+                .toLowerCase(java.util.Locale.ROOT);
+        java.util.List<Attr> attrs = new java.util.ArrayList<>();
+        boolean selfClosing = false;
+        int insertPos = -1;
+        while (true) {
+            while (i < n && isHtmlSpace(html.charAt(i))) i++;
+            if (i >= n) return null;
+            char c = html.charAt(i);
+            if (c == '>') {
+                insertPos = i;
+                i++;
+                break;
+            }
+            if (c == '/') {
+                if (i + 1 < n && html.charAt(i + 1) == '>') {
+                    selfClosing = true;
+                    insertPos = i;
+                    i += 2;
+                    break;
+                }
+                i++; // stray slash between attributes
+                continue;
+            }
+            int attrStart = i;
+            while (i < n && !isHtmlSpace(html.charAt(i))
+                    && html.charAt(i) != '=' && html.charAt(i) != '/'
+                    && html.charAt(i) != '>') {
+                i++;
+            }
+            if (i == attrStart) { // e.g. a stray '='; skip one char
+                i++;
+                continue;
+            }
+            String attrName = html.substring(attrStart, i)
+                    .toLowerCase(java.util.Locale.ROOT);
+            int attrEnd = i;
+            String value = null;
+            int j = i;
+            while (j < n && isHtmlSpace(html.charAt(j))) j++;
+            if (j < n && html.charAt(j) == '=') {
+                j++;
+                while (j < n && isHtmlSpace(html.charAt(j))) j++;
+                if (j >= n) return null;
+                char q = html.charAt(j);
+                if (q == '"' || q == '\'') {
+                    int valueStart = j + 1;
+                    int valueEnd = html.indexOf(q, valueStart);
+                    if (valueEnd < 0) return null;
+                    value = html.substring(valueStart, valueEnd);
+                    attrEnd = valueEnd + 1;
+                } else if (q == '>') {
+                    value = ""; // attr=> : empty value, tag ends here
+                    attrEnd = j;
+                } else {
+                    int valueStart = j;
+                    while (j < n && !isHtmlSpace(html.charAt(j))
+                            && html.charAt(j) != '>') {
+                        j++;
+                    }
+                    value = html.substring(valueStart, j);
+                    attrEnd = j;
+                }
+                i = attrEnd;
+            }
+            attrs.add(new Attr(attrName, value, attrStart, attrEnd));
+        }
+        Tag tag = new Tag(name, lt, i, insertPos, selfClosing);
+        tag.attrs.addAll(attrs);
+        return tag;
+    }
+
+    /**
+     * Whether the HTML intercept must bail out (return null and let
+     * the WebView load normally) instead of decoding/rewriting the
+     * body itself: a content-encoding it cannot decode (brotli
+     * "br", deflate, zstd, stacked encodings -- only identity/gzip
+     * are handled) or a declared non-UTF-8 charset (decoding as
+     * UTF-8 and re-serving as UTF-8 would corrupt the text).
+     */
+    public static boolean shouldBailDesktopIntercept(
+            String contentEncoding, String contentType) {
+        if (contentEncoding != null) {
+            String encoding = contentEncoding.trim()
+                    .toLowerCase(java.util.Locale.ROOT);
+            if (!encoding.isEmpty() && !encoding.equals("identity")
+                    && !encoding.equals("gzip")
+                    && !encoding.equals("x-gzip")) {
+                return true;
+            }
+        }
+        String charset = charsetOfContentType(contentType);
+        return charset != null && !isUtf8(charset);
+    }
+
+    private static String charsetOfContentType(String contentType) {
+        if (contentType == null) return null;
+        for (String part : contentType.split(";")) {
+            String trimmed = part.trim();
+            if (trimmed.regionMatches(true, 0, "charset", 0, 7)) {
+                int eq = trimmed.indexOf('=');
+                if (eq < 0) return null;
+                String value = trimmed.substring(eq + 1).trim();
+                if (value.length() >= 2
+                        && ((value.startsWith("\"") && value.endsWith("\""))
+                                || (value.startsWith("'")
+                                        && value.endsWith("'")))) {
+                    value = value.substring(1, value.length() - 1).trim();
+                }
+                return value.isEmpty() ? null : value;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isUtf8(String charset) {
+        String normalized = charset.trim().toLowerCase(java.util.Locale.ROOT)
+                .replace("_", "-");
+        return normalized.equals("utf-8") || normalized.equals("utf8");
+    }
+
+    /**
+     * Whether the HTML bytes themselves declare an encoding the
+     * intercept cannot safely treat as UTF-8: a UTF-16/32 BOM, or a
+     * {@code <meta charset=...>} / http-equiv charset in the first
+     * bytes naming a non-UTF-8 charset. Conservative by design --
+     * a false positive (e.g. the pattern inside a comment) only
+     * costs the rewrite; the WebView then loads the page normally
+     * and the JS viewport pin still applies.
+     */
+    public static boolean htmlBytesDeclareUnsupportedCharset(
+            byte[] bytes, int length) {
+        if (bytes == null || length <= 0) return false;
+        int len = Math.min(length, bytes.length);
+        // UTF-16/32 BOMs (FF FE.., FE FF, 00 00 FE FF).
+        if (len >= 2) {
+            int b0 = bytes[0] & 0xFF;
+            int b1 = bytes[1] & 0xFF;
+            if ((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)) {
+                return true;
+            }
+            if (len >= 4 && b0 == 0 && b1 == 0
+                    && (bytes[2] & 0xFF) == 0xFE
+                    && (bytes[3] & 0xFF) == 0xFF) {
+                return true;
+            }
+        }
+        // ISO-8859-1 decoding is byte-preserving, so ASCII markup in
+        // the prefix stays readable whatever the real charset is.
+        String prefix = new String(bytes, 0, Math.min(len, 2048),
+                java.nio.charset.StandardCharsets.ISO_8859_1);
+        java.util.regex.Matcher meta = java.util.regex.Pattern.compile(
+                "(?is)<meta\\b[^>]*?\\bcharset\\s*=\\s*[\"']?\\s*"
+                        + "([a-zA-Z0-9._-]+)").matcher(prefix);
+        while (meta.find()) {
+            if (!isUtf8(meta.group(1))) return true;
+        }
+        return false;
     }
 
     private PortalDesktopPolicy() { }
@@ -90,39 +458,64 @@ public final class PortalDesktopPolicy {
 
     /**
      * JavaScript that pins the desktop viewport meta and keeps it
-     * pinned: the observer watches the whole document subtree (so a
-     * replaced {@code <head>} or a mutated meta is seen, not just
-     * direct head children) and re-applies idempotently. Re-running
-     * the script (page commit, rotation refit) re-applies immediately
-     * and never stacks a second observer.
+     * pinned. Re-running the script (page commit, rotation refit)
+     * updates the pinned content for the new width: the content
+     * lives on {@code window.__mukuyuViewportContent} and every
+     * apply -- including the one captured by the long-lived
+     * MutationObserver -- reads it fresh, so a stale closure from
+     * before rotation can never revert the meta to the old width.
+     * Duplicate viewport metas are removed, keeping the first.
+     *
+     * <p>Observer scope: {@code <head>} only, childList + attributes
+     * (filtered to content/name) + subtree. Subtree is required
+     * here because the meta is a child of head -- with
+     * {@code subtree:false} an in-place {@code meta.content}
+     * mutation by the SPA would be invisible -- but head's subtree
+     * is tiny and bounded, unlike the whole document whose constant
+     * mutations saturated the renderer (ANR). Applies are debounced
+     * and idempotent: our own meta write re-triggers the observer
+     * once, then apply() finds the content already correct and
+     * stops. A replaced {@code <head>} is re-observed on the next
+     * script run instead of leaving the observer on a detached node.
      */
     public static String viewportScript() {
         return viewportScript(0);
     }
 
     public static String viewportScript(int widthDp) {
-        // ANR: never observe the whole subtree/attributes. The portal
-        // mutates DOM constantly; apply() per mutation (querySelector
-        // + possible resize -> rerender -> more mutations) saturated
-        // the renderer/main thread on the Redmi. Watch only <head>
-        // children, debounce, and never dispatch resize ourselves:
-        // changing meta content already relayouts.
         return "(function(){var c='" + viewportContentForWidthDp(widthDp) + "';"
-                + "var pending=false;"
-                + "function apply(){pending=false;var m=document.querySelector("
-                + "'meta[name=\"viewport\"]');"
+                + "window.__mukuyuViewportContent=c;"
+                + "function apply(){var c=window.__mukuyuViewportContent;"
+                + "var ms=document.getElementsByTagName('meta');"
+                + "var m=null;var dups=[];"
+                + "for(var i=0;i<ms.length;i++){"
+                + "if((ms[i].name||'').toLowerCase()==='viewport'){"
+                + "if(m)dups.push(ms[i]);else m=ms[i];}}"
+                + "for(var i=0;i<dups.length;i++){"
+                + "if(dups[i].parentNode)"
+                + "dups[i].parentNode.removeChild(dups[i]);}"
                 + "if(!m){m=document.createElement('meta');"
-                + "m.name='viewport';"
-                + "(document.head||document.documentElement)"
-                + ".appendChild(m);}"
+                + "m.name='viewport';}"
+                + "if(document.head&&m.parentNode!==document.head)"
+                + "document.head.appendChild(m);"
+                + "else if(!m.parentNode)"
+                + "(document.head||document.documentElement).appendChild(m);"
                 + "if(m.content!==c)m.content=c;}"
-                + "function schedule(){if(pending)return;pending=true;"
-                + "setTimeout(apply,250);}"
+                + "function schedule(){"
+                + "if(window.__mukuyuViewportPending)return;"
+                + "window.__mukuyuViewportPending=true;"
+                + "setTimeout(function(){"
+                + "window.__mukuyuViewportPending=false;apply();},250);}"
                 + "apply();"
                 + "if(window.MutationObserver&&document.head"
-                + "&&!window.__mukuyuViewportGuard){"
-                + "window.__mukuyuViewportGuard=true;"
-                + "new MutationObserver(schedule).observe("
-                + "document.head,{childList:true});}})();";
+                + "&&window.__mukuyuViewportHead!==document.head){"
+                + "if(window.__mukuyuViewportObserver)"
+                + "window.__mukuyuViewportObserver.disconnect();"
+                + "window.__mukuyuViewportHead=document.head;"
+                + "window.__mukuyuViewportObserver="
+                + "new MutationObserver(schedule);"
+                + "window.__mukuyuViewportObserver.observe(document.head,"
+                + "{childList:true,subtree:true,attributes:true,"
+                + "attributeFilter:['content','name']});}})();";
     }
 }

@@ -28,8 +28,9 @@ import java.util.Map;
  * Portal-parity component kit: mirrors the online portal visual
  * system (spec sections 1-2) so native offline screens appear the
  * same as the online system: Source Sans 3 body / Source Serif 4
- * headings, paper background, card radius 14.4dp (the portal's
- * rounded-md override), 1dp line borders, h44 controls, pill
+ * headings, paper background, unified 16dp shadow cards,
+ * 14.4dp control radius (the portal's rounded-md override),
+ * 1dp line borders, h44 controls, pill
  * chips, navy primary buttons. Programmatic only, API 23 safe,
  * no new dependencies.
  *
@@ -47,6 +48,15 @@ public final class PortalUi {
     public static final float RADIUS_3XL = 24f;
     /** Portal control height (inputClass/btnClass). */
     public static final int CONTROL_HEIGHT_DP = 44;
+    /**
+     * Unified card treatment (2026-12-22 parity clone): every
+     * PortalUi card is 16dp radius (rounded-2xl) with the soft
+     * shadow-card elevation, plain and shadow cards alike, so
+     * offline screens stop mixing flat 14.4dp boxes with 16dp
+     * shadow cards. Only shadowCard adds the tint cycle.
+     */
+    public static final float CARD_RADIUS_DP = RADIUS_2XL;
+    public static final int CARD_ELEVATION_DP = 3;
     /** Portal dialog: max-w-xl card, 16dp screen margin on phone. */
     public static final int DIALOG_MAX_WIDTH_DP = 560;
     public static final int DIALOG_MARGIN_DP = 16;
@@ -321,24 +331,34 @@ public final class PortalUi {
     }
 
     /**
-     * Plain portal card (rounded-md, border-line, bg-card, p-16).
-     * Most portal cards have NO shadow; use {@link #shadowCard}
-     * only where the portal uses shadow-card.
+     * Portal card: unified 16dp radius, border-line, bg-card,
+     * p-16, soft shadow elevation (see {@link #CARD_RADIUS_DP}).
      */
     public static LinearLayout card(Context context) {
-        return card(context, RADIUS_MD, false);
+        return card(context, CARD_RADIUS_DP, false);
     }
 
     /**
-     * Portal shadow-card (rounded-2xl comms/workspace/services
-     * cards): soft elevation plus the 5.4s background tint cycle
+     * Portal shadow-card (comms/workspace/services cards): the
+     * same unified 16dp card plus the 5.4s background tint cycle
      * (#fffefa -> #f1f9ff -> #fff7e9, staggered), when motion is
-     * enabled. The animator stops when the card detaches.
+     * enabled. The animator stops when the card detaches. The
+     * tint animator stays opt-in here: running one per card on
+     * dense screens would cost the low-end devices this app
+     * targets, for no visual difference at rest.
      */
     public static LinearLayout shadowCard(Context context) {
-        return card(context, RADIUS_2XL, true);
+        return card(context, CARD_RADIUS_DP, true);
     }
 
+    /**
+     * Unified card builder. {@code radiusDp} is retained for
+     * call-site compatibility but no longer varies the card:
+     * every card renders at {@link #CARD_RADIUS_DP} with the
+     * shadow elevation, whatever radius a legacy caller asked
+     * for (14.4dp plain / 12dp list cards were the parity drift).
+     * {@code shadow} now only opts into the tint cycle.
+     */
     public static LinearLayout card(Context context, float radiusDp,
             boolean shadow) {
         ensurePalette(context);
@@ -347,12 +367,13 @@ public final class PortalUi {
         final GradientDrawable background = rounded(
                 shadow ? PortalBackground.cardTintAt(0f,
                         PortalPalette.current()) : BrandTokens.CARD,
-                BrandTokens.LINE, radiusDp, context);
+                BrandTokens.LINE, CARD_RADIUS_DP, context);
         card.setBackground(background);
+        // shadow-card: 0 1px 0 rgba(ink,.04),
+        // 0 12px 30px rgba(navy,.06) - approximated by elevation,
+        // now on every card so the shadow is uniform too.
+        card.setElevation(dp(context, CARD_ELEVATION_DP));
         if (shadow) {
-            // shadow-card: 0 1px 0 rgba(ink,.04),
-            // 0 12px 30px rgba(navy,.06) - approximated by elevation.
-            card.setElevation(dp(context, 3));
             startTintCycle(card, background);
         }
         int pad = dp(context, 16);

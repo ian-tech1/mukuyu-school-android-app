@@ -41,6 +41,7 @@ import android.provider.MediaStore;
 import android.webkit.WebView;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebViewClient;
+import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import android.webkit.JsPromptResult;
@@ -111,6 +112,13 @@ public class MainActivity extends Activity {
     private static final String INSTALLATION_ID_KEY = "installation_id";
 
     private volatile WebView portalWebView;
+    // Desktop refit bookkeeping (UI thread only): last width each
+    // WebView was fitted to, and its document-start script handler
+    // so the baked-in viewport width can be replaced on rotation.
+    private final java.util.WeakHashMap<WebView, Integer>
+            desktopRefitWidthDp = new java.util.WeakHashMap<>();
+    private final java.util.WeakHashMap<WebView, ScriptHandler>
+            desktopScriptHandlers = new java.util.WeakHashMap<>();
     private volatile String portalBridgePageUrl;
     private WebView popupWebView;
     private FrameLayout popupShell;
@@ -650,6 +658,19 @@ public class MainActivity extends Activity {
         // first load; 0/default left a phone-width visual viewport.
         view.setInitialScale(PortalDesktopPolicy
                 .initialScalePercentForWidthDp(currentWidthDp(view)));
+        // Refit whenever the laid-out width actually changes
+        // (rotation, split-screen, fold): onConfigurationChanged
+        // fires before the new layout, so reading the width there
+        // would pin the pre-rotation initial-scale. Height-only
+        // changes (keyboard) are ignored.
+        view.addOnLayoutChangeListener(
+                (v, left, top, right, bottom,
+                        oldLeft, oldTop, oldRight, oldBottom) -> {
+                    if (right - left != oldRight - oldLeft
+                            && right - left > 0) {
+                        postDesktopRefit(view);
+                    }
+                });
         applyUserAgent(settings);
         installDesktopDocumentStartScript(view);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -812,6 +833,8 @@ public class MainActivity extends Activity {
 
     private void closeLoginPopup() {
         if (popupWebView != null) {
+            removeDesktopDocumentStartScript(popupWebView);
+            desktopRefitWidthDp.remove(popupWebView);
             popupWebView.stopLoading();
             popupWebView.loadUrl("about:blank");
             popupWebView.destroy();
@@ -1691,12 +1714,60 @@ public class MainActivity extends Activity {
             java.util.Set<String> origins = new HashSet<>();
             origins.add("https://" + PortalOriginPolicy.PRIMARY_HOST);
             origins.add("https://" + PortalOriginPolicy.ALTERNATE_HOST);
-            WebViewCompat.addDocumentStartJavaScript(view,
-                    PortalDesktopPolicy.viewportScript(currentWidthDp(view)),
-                    origins);
+            // Replace, never stack: the script bakes in the width, so
+            // after rotation the old handler would pin the stale
+            // portrait initial-scale on the next navigation.
+            removeDesktopDocumentStartScript(view);
+            ScriptHandler handler =
+                    WebViewCompat.addDocumentStartJavaScript(view,
+                            PortalDesktopPolicy.viewportScript(
+                                    currentWidthDp(view)),
+                            origins);
+            desktopScriptHandlers.put(view, handler);
         } catch (Exception ignored) {
             // Intercept + injection still apply.
         }
+    }
+
+    private void removeDesktopDocumentStartScript(WebView view) {
+        ScriptHandler handler = desktopScriptHandlers.remove(view);
+        if (handler != null) {
+            try {
+                handler.remove();
+            } catch (Exception ignored) {
+                // WebView already gone; nothing to unregister.
+            }
+        }
+    }
+
+    /**
+     * Post a desktop refit for after the pending layout pass, when
+     * the view width is the new (post-rotation) width. Coalesced by
+     * width: repeated layout/config callbacks for the same final
+     * width refit once. The refit updates the initial scale, the
+     * document-start script width for future navigations, and the
+     * live page's pinned viewport content.
+     */
+    private void postDesktopRefit(WebView view) {
+        if (view == null) return;
+        view.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (view != portalWebView && view != popupWebView) return;
+            int widthDp = currentWidthDp(view);
+            Integer last = desktopRefitWidthDp.get(view);
+            if (last != null && last == widthDp) return;
+            desktopRefitWidthDp.put(view, widthDp);
+            try {
+                view.setInitialScale(PortalDesktopPolicy
+                        .initialScalePercentForWidthDp(widthDp));
+            } catch (RuntimeException ignored) {
+                return; // destroyed between post and run
+            }
+            installDesktopDocumentStartScript(view);
+            if (isTrustedUrl(view.getUrl())) {
+                applyResponsiveViewport(view);
+            }
+        });
     }
 
     /**
@@ -1741,6 +1812,16 @@ public class MainActivity extends Activity {
                 connection.disconnect();
                 return null;
             }
+            // Bail on encodings/charsets we cannot faithfully decode
+            // (brotli "br" despite asking for gzip, non-UTF-8
+            // charset): rewriting those bytes as UTF-8 would corrupt
+            // the page. Returning null lets the WebView refetch and
+            // decode natively; the JS viewport pin still applies.
+            if (PortalDesktopPolicy.shouldBailDesktopIntercept(
+                    connection.getContentEncoding(), type)) {
+                connection.disconnect();
+                return null;
+            }
             // Preserve session cookies set by this response.
             for (Map.Entry<String, List<String>> e
                     : connection.getHeaderFields().entrySet()) {
@@ -1778,8 +1859,12 @@ public class MainActivity extends Activity {
                 headers.put(e.getKey(), e.getValue().get(0));
             }
             connection.disconnect();
-            String html = new String(buffer.toByteArray(),
-                    StandardCharsets.UTF_8);
+            byte[] body = buffer.toByteArray();
+            if (PortalDesktopPolicy.htmlBytesDeclareUnsupportedCharset(
+                    body, body.length)) {
+                return null;
+            }
+            String html = new String(body, StandardCharsets.UTF_8);
             String rewritten = PortalDesktopPolicy.rewriteHtmlViewport(
                     html, currentWidthDp(view));
             return new WebResourceResponse("text/html", "UTF-8", status,
@@ -1793,10 +1878,12 @@ public class MainActivity extends Activity {
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
         // Desktop canvas pinned (1280px, PortalDesktopPolicy); the
-        // script's observer watches the document subtree so a
-        // replaced head / mutated meta is re-pinned, and re-running
-        // it (commit-visible, rotation) refits without stacking
-        // observers. No narrow redesign.
+        // script's observer watches <head> (childList + content/name
+        // attributes in its small subtree) so a replaced head or an
+        // in-place mutated meta is re-pinned, and re-running it
+        // (commit-visible, rotation) updates the pinned width
+        // without stacking observers or a stale closure. No narrow
+        // redesign.
         view.evaluateJavascript(PortalDesktopPolicy.viewportScript(currentWidthDp(view)), null);
     }
 
@@ -3163,12 +3250,14 @@ public class MainActivity extends Activity {
         // WebView/page survive, the desktop canvas refits to the new
         // width and system-bar insets are re-applied.
         if (appRoot != null) appRoot.requestApplyInsets();
-        if (portalWebView != null && isTrustedUrl(portalWebView.getUrl())) {
-            applyResponsiveViewport(portalWebView);
-        }
-        if (popupWebView != null && isTrustedUrl(popupWebView.getUrl())) {
-            applyResponsiveViewport(popupWebView);
-        }
+        // Posted, not immediate: at this point the views still have
+        // their pre-rotation width, so an immediate refit would pin
+        // the old initial-scale. postDesktopRefit runs after layout
+        // with the new width (the layout listener is the backstop
+        // for width changes without a config change, e.g.
+        // split-screen).
+        postDesktopRefit(portalWebView);
+        postDesktopRefit(popupWebView);
     }
 
     @Override
@@ -3200,6 +3289,8 @@ public class MainActivity extends Activity {
             filePathCallback = null;
         }
         if (portalWebView != null) {
+            removeDesktopDocumentStartScript(portalWebView);
+            desktopRefitWidthDp.remove(portalWebView);
             portalWebView.stopLoading();
             portalWebView.removeJavascriptInterface("MukuyuDownloads");
             portalWebView.setWebChromeClient(null);

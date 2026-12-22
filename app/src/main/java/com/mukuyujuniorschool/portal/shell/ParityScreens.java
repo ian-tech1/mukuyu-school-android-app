@@ -3893,7 +3893,7 @@ final class ParityScreens {
             card.setBackground(PortalUi.rounded(
                     BrandTokens.withAlpha(BrandTokens.INFO, 13),
                     BrandTokens.withAlpha(BrandTokens.INFO, 102),
-                    PortalUi.RADIUS_XL, host));
+                    PortalUi.CARD_RADIUS_DP, host));
         }
         LinearLayout titleRow = PortalUi.row(host);
         TextView title = PortalUi.bodySemibold(host,
@@ -4903,8 +4903,6 @@ final class ParityScreens {
         loadV2(status, repository -> repository.homeworkProgress(task.id), rows -> {
             LinearLayout column = new LinearLayout(host);
             column.setOrientation(LinearLayout.VERTICAL);
-            int pad = host.dp(16);
-            column.setPadding(pad, pad, pad, pad);
             if (rows.isEmpty()) {
                 column.addView(host.bodyText("No learner progress rows yet. "
                         + "They are created by the school system and "
@@ -4921,11 +4919,9 @@ final class ParityScreens {
                                     () -> host.selectRoute(ShellRoutes.HOMEWORK, false))));
                 }
             }
-            new android.app.AlertDialog.Builder(host)
-                    .setTitle(task.title)
-                    .setView(scrollWrap(column))
-                    .setPositiveButton("Close", null)
-                    .show();
+            PortalUi.showPortalDialog(PortalUi.portalDialog(
+                    host, task.title, null, scrollWrap(column))
+                    .setPositiveButton("Close", null));
         });
     }
 
@@ -4941,9 +4937,8 @@ final class ParityScreens {
         final EditText instructions = dialogField("Instructions");
         final EditText due = dialogField("Due date (yyyy-MM-dd)");
         View column = dialogColumn(title, instructions, due);
-        new android.app.AlertDialog.Builder(host)
-                .setTitle("New homework task")
-                .setView(column)
+        PortalUi.showPortalDialog(PortalUi.portalDialog(
+                host, "New homework task", null, column)
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save offline", (dialog, which) -> {
                     final String titleText = textOf(title);
@@ -4960,8 +4955,7 @@ final class ParityScreens {
                                     textOf(due).isEmpty() ? null : textOf(due)),
                             "Homework saved. Learner progress appears after sync.",
                             () -> host.selectRoute(ShellRoutes.HOMEWORK, false));
-                })
-                .show();
+                }));
     }
 
     View events() {
@@ -5008,9 +5002,9 @@ final class ParityScreens {
         final EditText date = dialogField("Date (yyyy-MM-dd)");
         final EditText venue = dialogField("Venue");
         final EditText details = dialogField("Details");
-        new android.app.AlertDialog.Builder(host)
-                .setTitle("New school event")
-                .setView(dialogColumn(title, date, venue, details))
+        PortalUi.showPortalDialog(PortalUi.portalDialog(
+                host, "New school event", null,
+                dialogColumn(title, date, venue, details))
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Save offline", (dialog, which) -> {
                     if (textOf(title).isEmpty()) {
@@ -5023,8 +5017,7 @@ final class ParityScreens {
                                     "school", textOf(venue), textOf(details)),
                             "Event saved. It will sync when online.",
                             () -> host.selectRoute(ShellRoutes.EVENTS, false));
-                })
-                .show();
+                }));
     }
 
     // ------------------------------------------------------------------
@@ -5801,9 +5794,9 @@ final class ParityScreens {
         final EditText topic = dialogField("Topic");
         final EditText method = dialogField("Preferred method (in person / phone)");
         final EditText date = dialogField("Preferred date (yyyy-MM-dd)");
-        new android.app.AlertDialog.Builder(host)
-                .setTitle("Request a meeting")
-                .setView(dialogColumn(topic, method, date))
+        PortalUi.showPortalDialog(PortalUi.portalDialog(
+                host, "Request a meeting", null,
+                dialogColumn(topic, method, date))
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Send offline", (dialog, which) -> {
                     if (textOf(topic).isEmpty()) {
@@ -5817,16 +5810,15 @@ final class ParityScreens {
                                     textOf(date).isEmpty() ? null : textOf(date)),
                             "Meeting requested. It will sync when online.",
                             () -> host.selectRoute(ShellRoutes.MEETINGS, false));
-                })
-                .show();
+                }));
     }
 
     private void respondMeetingDialog(final TextView status,
                                       final V2Repository.Row row) {
         final EditText response = dialogField("Staff response");
-        new android.app.AlertDialog.Builder(host)
-                .setTitle("Respond to meeting request")
-                .setView(dialogColumn(response))
+        PortalUi.showPortalDialog(PortalUi.portalDialog(
+                host, "Respond to meeting request", null,
+                dialogColumn(response))
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Decline", (dialog, which) ->
                         writeV2(status, repository -> repository.respondMeeting(
@@ -5837,8 +5829,7 @@ final class ParityScreens {
                         writeV2(status, repository -> repository.respondMeeting(
                                         row.id, "accepted", textOf(response)),
                                 "Response saved. It will sync when online.",
-                                () -> host.selectRoute(ShellRoutes.MEETINGS, false)))
-                .show();
+                                () -> host.selectRoute(ShellRoutes.MEETINGS, false))));
     }
 
     // ------------------------------------------------------------------
@@ -6106,11 +6097,11 @@ final class ParityScreens {
                                              .structured
                                              .QrParentFeedbackEntity row) {
         final EditText reply = dialogField("Write a short reply");
-        new android.app.AlertDialog.Builder(host)
-                .setTitle("Reply")
-                .setMessage("Saved offline and recorded on sync. This "
-                        + "does not email the parent.")
-                .setView(dialogColumn(reply))
+        PortalUi.showPortalDialog(PortalUi.portalDialog(
+                host, "Reply",
+                "Saved offline and recorded on sync. This "
+                        + "does not email the parent.",
+                dialogColumn(reply))
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Reply", (dialog, which) -> {
                     if (textOf(reply).isEmpty()) {
@@ -6122,8 +6113,7 @@ final class ParityScreens {
                             "Reply saved. It will sync when online.",
                             () -> host.selectRoute("parent-feedback",
                                     false));
-                })
-                .show();
+                }));
     }
 
     // ------------------------------------------------------------------
@@ -6547,13 +6537,13 @@ final class ParityScreens {
         final EditText bodyField = dialogField(newsletter
                 ? "Write the school or class update"
                 : "Write the message");
-        new android.app.AlertDialog.Builder(host)
-                .setTitle(newsletter ? "Write a newsletter"
-                        : "Send a notification")
-                .setMessage("Audience: " + scopeLabel + ". Saved "
+        PortalUi.showPortalDialog(PortalUi.portalDialog(
+                host, newsletter ? "Write a newsletter"
+                        : "Send a notification",
+                "Audience: " + scopeLabel + ". Saved "
                         + "offline and sent when a connection returns; "
-                        + "no email copy is sent.")
-                .setView(dialogColumn(title, bodyField))
+                        + "no email copy is sent.",
+                dialogColumn(title, bodyField))
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton(newsletter ? "Publish newsletter"
                         : "Send notification", (dialog, which) -> {
@@ -6570,8 +6560,7 @@ final class ParityScreens {
                             () -> host.selectRoute(newsletter
                                     ? "newsletters" : "notifications",
                                     false));
-                })
-                .show();
+                }));
     }
 
     /** Short visible label; the row above names the record. */
@@ -6602,19 +6591,42 @@ final class ParityScreens {
         return field;
     }
 
-    /** Scrollable so fields never clip behind the keyboard/small
-     *  heights at 360dp. */
+    /**
+     * Scrollable so fields never clip behind the keyboard/small
+     * heights at 360dp. No padding here: PortalUi.portalDialog
+     * content supplies the p-16, so fields align with the title.
+     */
     private View dialogColumn(EditText... fields) {
         LinearLayout column = new LinearLayout(host);
         column.setOrientation(LinearLayout.VERTICAL);
-        int pad = host.dp(16);
-        column.setPadding(pad, pad, pad, pad);
         for (EditText field : fields) column.addView(field);
         return scrollWrap(column);
     }
 
+    /**
+     * Dialog scroll area capped at 55% of screen height (max
+     * 520dp, same cap as Quick display) so long content scrolls
+     * inside the portal dialog instead of pushing its buttons
+     * off-screen; short content still wraps.
+     */
     private android.widget.ScrollView scrollWrap(View child) {
-        android.widget.ScrollView scroll = new android.widget.ScrollView(host);
+        android.widget.ScrollView scroll =
+                new android.widget.ScrollView(host) {
+            @Override protected void onMeasure(int widthSpec,
+                    int heightSpec) {
+                int cap = Math.min(host.dp(520),
+                        getResources().getDisplayMetrics()
+                                .heightPixels * 55 / 100);
+                if (View.MeasureSpec.getMode(heightSpec)
+                        != View.MeasureSpec.UNSPECIFIED) {
+                    cap = Math.min(cap,
+                            View.MeasureSpec.getSize(heightSpec));
+                }
+                super.onMeasure(widthSpec,
+                        View.MeasureSpec.makeMeasureSpec(cap,
+                                View.MeasureSpec.AT_MOST));
+            }
+        };
         scroll.addView(child);
         return scroll;
     }
@@ -6625,12 +6637,10 @@ final class ParityScreens {
 
     private void confirmDialog(String title, String message,
                                final Runnable action) {
-        new android.app.AlertDialog.Builder(host)
-                .setTitle(title)
-                .setMessage(message)
+        PortalUi.showPortalDialog(PortalUi.portalDialog(
+                host, title, message, null)
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Yes", (dialog, which) -> action.run())
-                .show();
+                .setPositiveButton("Yes", (dialog, which) -> action.run()));
     }
 
     // ------------------------------------------------------------------
