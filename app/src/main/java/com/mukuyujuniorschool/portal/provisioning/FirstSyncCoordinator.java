@@ -283,9 +283,12 @@ public final class FirstSyncCoordinator {
             // reported honestly with the missing types named.
             for (int attempt = 0; attempt < 2; attempt++) {
                 SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
+                boolean workOutstandingOnly = outcome.ran
+                        && !outcome.authRequired
+                        && "WORK_OUTSTANDING".equals(outcome.errorCode);
                 if (outcome.ran && !outcome.authRequired
                         && (outcome.errorCode == null
-                        || "WORK_OUTSTANDING".equals(outcome.errorCode))) {
+                                || workOutstandingOnly)) {
                     // Authenticated sync renews the PIN authorisation
                     // window (account-scoped, integrity-checked).
                     authManager.recordServerContact(accountId,
@@ -293,12 +296,12 @@ public final class FirstSyncCoordinator {
                             com.mukuyujuniorschool.portal.offlineauth
                                     .RoleCategory.fromRoleName(role));
                 }
-                // WORK_OUTSTANDING means pull/checkpoint completed, but
-                // the outbox remains deliberately unconfirmed. Verify
-                // the local snapshot anyway: READY_WITH_PENDING and
-                // READY_WITH_CONFLICTS are valid offline-ready states.
-                if (outcome.errorCode != null
-                        && !"WORK_OUTSTANDING".equals(outcome.errorCode)) {
+                // Pending offline work is not unreadiness: bootstrap/
+                // pull/checkpoint succeeded and the queued change is
+                // preserved (push may be disabled/unavailable). Verify
+                // readiness (and repair PARTIAL_SCOPE) instead of
+                // failing provisioning with WORK_OUTSTANDING.
+                if (outcome.errorCode != null && !workOutstandingOnly) {
                     String message = OfflineSetupPolicy.hasDistinctFailureMessage(
                             outcome.errorCode)
                             ? OfflineSetupPolicy.failureMessageForCode(
