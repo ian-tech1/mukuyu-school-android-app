@@ -70,6 +70,23 @@ public final class OfflineCacheStore {
         }
     }
     private static volatile OfflineRoomDatabase databaseInstance;
+    // Process-wide decrypted-workspace cache (ANR fix): status/routing
+    // callers used to re-read chunked hex + Keystore-decrypt + validate
+    // the multi-MB envelope many times per cold start. Keyed by row
+    // meta (actorHash+savedAt+cipher length); any save changes the key
+    // or bumps the write counter below. Plaintext lives only in process
+    // memory, same trust boundary as every existing caller receiving it.
+    private static volatile String cachedWorkspaceRaw;
+    private static volatile String cachedWorkspaceKey;
+    private static volatile long workspaceWriteCounter;
+    static String workspaceCacheKey(String actorHash, String savedAt, Integer payloadLength, long writes) {
+        return actorHash + "|" + savedAt + "|" + payloadLength + "|" + writes;
+    }
+    static void invalidateWorkspaceCache() {
+        workspaceWriteCounter++;
+        cachedWorkspaceRaw = null;
+        cachedWorkspaceKey = null;
+    }
 
     public static final class PendingOperation {
         public final long id;
@@ -220,10 +237,12 @@ public final class OfflineCacheStore {
         if (actorId == null || actorId.trim().isEmpty()) return null;
         String expectedHash = hashActorId(actorId);
         if (!expectedHash.equals(currentAuthorizedActorHash())) return null;
-        OfflineStateEntity state = dao.getState();
-        if (state == null || state.tokenCipher == null) return null;
+        OfflineCacheDao.StateMeta state = dao.getStateMeta();
+        if (state == null || state.tokenLength == null) return null;
         if (!expectedHash.equals(state.tokenActorHash)) return null;
-        return decrypt(state.tokenCipher);
+        byte[] cipher = OfflineCacheDao.readChunkedHex(state.tokenLength,
+            offset -> dao.getTokenChunk(offset, OfflineCacheDao.BLOB_CHUNK_BYTES));
+        return cipher == null ? null : decrypt(cipher);
     }
 
     /** Remove only the server offline authorization token; preserve cached data and queued edits. */
@@ -267,14 +286,16 @@ public final class OfflineCacheStore {
         if (actorId == null || actorId.trim().isEmpty()) return null;
         String expectedHash = hashActorId(actorId);
         if (!expectedHash.equals(currentAuthorizedActorHash())) return null;
-        OfflineStateEntity state = dao.getState();
-        if (state == null || state.snapshotCipher == null) return null;
+        OfflineCacheDao.StateMeta state = dao.getStateMeta();
+        if (state == null || state.snapshotLength == null) return null;
         if (!expectedHash.equals(state.snapshotActorHash)) return null;
-        return decrypt(state.snapshotCipher);
+        byte[] cipher = OfflineCacheDao.readChunkedHex(state.snapshotLength,
+            offset -> dao.getSnapshotChunk(offset, OfflineCacheDao.BLOB_CHUNK_BYTES));
+        return cipher == null ? null : decrypt(cipher);
     }
 
     public synchronized String getSavedAt() {
-        OfflineStateEntity state = dao.getState();
+        OfflineCacheDao.StateMeta state = dao.getStateMeta();
         try {
             String actorHash = currentAuthorizedActorHash();
             if (state != null && !actorHashEquals(state.snapshotActorHash, actorHash)) return null;
@@ -288,7 +309,7 @@ public final class OfflineCacheStore {
         if (actorId == null || actorId.trim().isEmpty()) return null;
         String expectedHash = hashActorId(actorId);
         if (!expectedHash.equals(currentAuthorizedActorHash())) return null;
-        OfflineStateEntity state = dao.getState();
+        OfflineCacheDao.StateMeta state = dao.getStateMeta();
         if (state == null) return null;
         if (!expectedHash.equals(state.snapshotActorHash)) return null;
         return state.savedAt;
@@ -343,6 +364,7 @@ public final class OfflineCacheStore {
      */
     public synchronized String saveAuthorizedWorkspace(String actorId, String rawWorkspace, long expectedGeneration) throws Exception {
         synchronized (AUTHORIZED_WORKSPACE_LOCK) {
+            invalidateWorkspaceCache();
             if (expectedGeneration != authorizedWorkspaceGeneration) {
                 throw new GeneralSecurityException("The local cache was cleared before this Workspace handoff could be saved.");
             }
@@ -444,6 +466,7 @@ public final class OfflineCacheStore {
     public synchronized void saveAuthorizedModule(String actorId, String moduleKey, String rawData,
                                                    long expectedGeneration) throws Exception {
         synchronized (AUTHORIZED_WORKSPACE_LOCK) {
+            invalidateWorkspaceCache();
             if (expectedGeneration != authorizedWorkspaceGeneration) throw new GeneralSecurityException("The local cache was cleared before this module handoff could be saved.");
             if (!AUTHORIZED_MODULE_KEYS.contains(moduleKey)) throw new JSONException("This portal module is not approved for offline caching.");
             if (rawData == null || rawData.getBytes(StandardCharsets.UTF_8).length > MAX_MODULE_BYTES) throw new JSONException("The module data exceeds the 4 MB local safety limit.");
@@ -516,6 +539,11 @@ public final class OfflineCacheStore {
 
     /** Return a validated account-bound workspace; corrupt or mismatched data is reported, never silently replaced. */
     public synchronized String getAuthorizedWorkspace() throws Exception {
+        OfflineCacheDao.WorkspaceMeta meta = dao.getAuthorizedWorkspaceMeta();
+        if (meta == null || meta.payloadLength == null) return null;
+        String key = workspaceCacheKey(meta.actorHash, meta.savedAt, meta.payloadLength, workspaceWriteCounter);
+        String cached = cachedWorkspaceRaw;
+        if (cached != null && key.equals(cachedWorkspaceKey)) return cached;
         AuthorizedWorkspaceEntity saved = dao.getAuthorizedWorkspace();
         if (saved == null || saved.payloadCipher == null) return null;
         String raw = decrypt(saved.payloadCipher);
@@ -527,12 +555,15 @@ public final class OfflineCacheStore {
             throw new GeneralSecurityException("The saved portal workspace account binding could not be verified.");
         }
         AuthorizedWorkspaceValidator.validate(actorId, raw);
+        cachedWorkspaceRaw = raw;
+        cachedWorkspaceKey = key;
         return raw;
     }
 
     public synchronized String getAuthorizedWorkspaceSavedAt() {
-        AuthorizedWorkspaceEntity saved = dao.getAuthorizedWorkspace();
-        return saved == null ? null : saved.savedAt;
+        // Meta-only: never load the multi-MB payload for a timestamp.
+        OfflineCacheDao.WorkspaceMeta meta = dao.getAuthorizedWorkspaceMeta();
+        return meta == null ? null : meta.savedAt;
     }
 
     public synchronized String getLastSyncAttemptAt() {
@@ -938,6 +969,7 @@ public final class OfflineCacheStore {
     public synchronized void forgetAll() throws GeneralSecurityException {
         synchronized (AUTHORIZED_WORKSPACE_LOCK) {
             authorizedWorkspaceGeneration++;
+            invalidateWorkspaceCache();
             // One transaction clears Gen-1 and Gen-2 queues, token/snapshot
             // state and the authorized workspace; the Keystore key below is
             // deleted only after that commit, so no undecryptable Gen-2

@@ -115,6 +115,8 @@ public class MainActivity extends Activity {
     private OfflineCacheStore offlineCacheStore;
     private String offlineDatabaseError;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
+    // Startup/status checks must not queue behind a long sync (ANR fix).
+    private final ExecutorService startupExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService downloadExecutor = Executors.newSingleThreadExecutor();
     private final Object blobTransferLock = new Object();
     private boolean syncInProgress;
@@ -300,12 +302,11 @@ public class MainActivity extends Activity {
                 ? deepLinkUrl
                 : OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
         if (urlToLoad == null) {
-            if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) {
-                openOfflineFallback();
-            } else {
-                showOfflineError(PortalFallbackPolicy.unreachableMessage(
+            checkUsableOfflineAsync(usable -> {
+                if (usable) openOfflineFallback();
+                else showOfflineError(PortalFallbackPolicy.unreachableMessage(
                         isNetworkAvailable(), isEnrolledReady()));
-            }
+            });
         } else if (deepLinkUrl != null && isNetworkAvailable()) {
             portalWebView.loadUrl(urlToLoad);
         } else if (savedInstanceState != null) {
@@ -313,6 +314,20 @@ public class MainActivity extends Activity {
         } else {
             portalWebView.loadUrl(urlToLoad);
         }
+    }
+
+    /** ANR fix: usable-snapshot decrypt/validate never on main thread. */
+    private interface UsableCallback { void accept(boolean usable); }
+    private void checkUsableOfflineAsync(UsableCallback callback) {
+        if (loadingOverlay != null) loadingOverlay.setVisibility(View.VISIBLE);
+        if (offlineCacheStore == null || startupExecutor.isShutdown()) { callback.accept(false); return; }
+        startupExecutor.execute(() -> {
+            boolean usable = OfflineSupport.hasUsableOfflineData(offlineCacheStore);
+            runOnUiThread(() -> {
+                if (loadingOverlay != null) loadingOverlay.setVisibility(View.GONE);
+                if (!isFinishing() && !isDestroyed()) callback.accept(usable);
+            });
+        });
     }
 
     private boolean isOfflineDeviceUnlockRequired() {
@@ -2027,9 +2042,12 @@ public class MainActivity extends Activity {
             portalWebView == null ? null : portalWebView.getUrl());
         String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, homeUrl);
         if (urlToLoad == null) {
-            if (isEnrolledReady() || OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openNativeOfflineOrSetup();
-            else showOfflineError(PortalFallbackPolicy.unreachableMessage(
-                    isNetworkAvailable(), false));
+            if (isEnrolledReady()) openNativeOfflineOrSetup();
+            else checkUsableOfflineAsync(usable -> {
+                if (usable) openNativeOfflineOrSetup();
+                else showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                        isNetworkAvailable(), false));
+            });
             return;
         }
         offlinePanel.setVisibility(View.GONE);
@@ -2055,9 +2073,12 @@ public class MainActivity extends Activity {
         nativeOfflineRouteOpened = false;
         String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
         if (urlToLoad == null) {
-            if (isEnrolledReady() || OfflineSupport.hasUsableOfflineData(offlineCacheStore)) openNativeOfflineOrSetup();
-            else showOfflineError(PortalFallbackPolicy.unreachableMessage(
-                    isNetworkAvailable(), false));
+            if (isEnrolledReady()) openNativeOfflineOrSetup();
+            else checkUsableOfflineAsync(usable -> {
+                if (usable) openNativeOfflineOrSetup();
+                else showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                        isNetworkAvailable(), false));
+            });
             return;
         }
         portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
@@ -2392,10 +2413,21 @@ public class MainActivity extends Activity {
                                          boolean retryAllowed) {
         if (isFinishing() || isDestroyed()) return;
         boolean enrolledReady = isEnrolledReady();
+        if (!enrolledReady) {
+            // Usable check is heavy; do it off-thread then re-enter.
+            checkUsableOfflineAsync(usable -> handlePortalLoadFailureChecked(
+                    message, failedUrl, retryAllowed, enrolledReady, usable));
+            return;
+        }
+        handlePortalLoadFailureChecked(message, failedUrl, retryAllowed,
+                enrolledReady, enrolledReady);
+    }
+    private void handlePortalLoadFailureChecked(String message, String failedUrl,
+            boolean retryAllowed, boolean enrolledReady, boolean usable) {
+        if (isFinishing() || isDestroyed()) return;
         PortalFallbackPolicy.Action action = PortalFallbackPolicy.decide(
                 portalMainFrameRetried, isNetworkAvailable(), enrolledReady,
-                OfflineSupport.hasUsableOfflineData(offlineCacheStore),
-                retryAllowed);
+                usable, retryAllowed);
         switch (action) {
             case RETRY_ONCE:
                 portalMainFrameRetried = true;
@@ -2453,12 +2485,11 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (OfflineSupport.hasUsableOfflineData(offlineCacheStore)) {
-            openOfflineFallback();
-            return;
-        }
-        nativeOfflineRouteOpened = true;
-        openOfflineSetup();
+        checkUsableOfflineAsync(usable -> {
+            if (usable) { openOfflineFallback(); return; }
+            nativeOfflineRouteOpened = true;
+            openOfflineSetup();
+        });
     }
 
     private boolean isNetworkAvailable() {
@@ -2561,10 +2592,29 @@ public class MainActivity extends Activity {
         }
     }
 
+    private volatile int connectionStatusGeneration;
     private void refreshConnectionStatus() {
         if (connectionStatus == null) return;
         boolean online = OfflineReadiness.isNetworkAvailable(this);
-        String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
+        // ANR fix: statusLine decrypts/validates the workspace; never
+        // on the main thread. Show online/offline immediately, fill
+        // the readiness description when the background check returns.
+        final int generation = ++connectionStatusGeneration;
+        if (offlineCacheStore != null && !startupExecutor.isShutdown()) {
+            startupExecutor.execute(() -> {
+                String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
+                runOnUiThread(() -> {
+                    if (generation != connectionStatusGeneration || isFinishing() || isDestroyed()) return;
+                    connectionStatus.setContentDescription(readiness);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readiness);
+                    if (!online && offlineMessage != null
+                            && offlinePanel != null && offlinePanel.getVisibility() == View.VISIBLE) {
+                        offlineMessage.setText(readiness);
+                    }
+                });
+            });
+        }
+        String readiness = online ? "Online" : "Offline";
         // Visible display-mode indicator: desktop is the default and
         // the mode Ian asked for; phone view can never hide silently.
         connectionStatus.setText((online ? "● Online" : "● Offline")
@@ -2577,7 +2627,16 @@ public class MainActivity extends Activity {
 
     private void showConnectionDetails() {
         boolean online = OfflineReadiness.isNetworkAvailable(this);
-        String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
+        if (offlineCacheStore != null && !startupExecutor.isShutdown()) {
+            startupExecutor.execute(() -> {
+                String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
+                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showConnectionDetailsDialog(online, readiness); });
+            });
+            return;
+        }
+        showConnectionDetailsDialog(online, online ? "Online" : "Offline");
+    }
+    private void showConnectionDetailsDialog(boolean online, String readiness) {
         String message = readiness
             + "\n\nThe normal desktop school portal remains the only workspace. "
             + (online
@@ -2592,6 +2651,12 @@ public class MainActivity extends Activity {
     }
 
     private void maybeAutoRefreshSnapshot() {
+        if (offlineCacheStore == null || syncInProgress || !isNetworkAvailable()
+                || startupExecutor.isShutdown()) return;
+        // ANR fix: workspace decrypt/parse off the main thread.
+        startupExecutor.execute(this::maybeAutoRefreshSnapshotBlocking);
+    }
+    private void maybeAutoRefreshSnapshotBlocking() {
         if (offlineCacheStore == null || syncInProgress || !isNetworkAvailable()) return;
         long now = System.currentTimeMillis();
         if (now - lastAutoSnapshotCheckAt < AUTO_REFRESH_CHECK_COOLDOWN_MS) return;
@@ -2685,6 +2750,11 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePeriodicSyncIfEnrolled() {
+        if (offlineCacheStore == null || startupExecutor.isShutdown()) return;
+        // ANR fix: workspace decrypt off the main thread (onStart).
+        startupExecutor.execute(this::schedulePeriodicSyncIfEnrolledBlocking);
+    }
+    private void schedulePeriodicSyncIfEnrolledBlocking() {
         if (offlineCacheStore == null) return;
         try {
             String workspaceJson = offlineCacheStore.getAuthorizedWorkspace();
@@ -2720,6 +2790,7 @@ public class MainActivity extends Activity {
         portalDocumentGeneration++;
         updateHandler.removeCallbacksAndMessages(null);
         syncExecutor.shutdownNow();
+        startupExecutor.shutdownNow();
         downloadExecutor.shutdownNow();
         synchronized (blobTransferLock) {
             clearActiveBlobTransferLocked(true);
