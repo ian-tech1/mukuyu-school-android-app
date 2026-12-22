@@ -521,7 +521,9 @@ public final class OfflineAuthManager {
         String encoded = storage.get(RECORD_KEY);
         if (encoded == null) return 0L;
         try {
-            return lockoutRemainingMillis(Record.decode(encoded));
+            Record record = Record.decode(encoded);
+            return verifyIntegrity(record) == Integrity.VALID
+                    ? lockoutRemainingMillis(record) : 0L;
         } catch (RuntimeException corrupt) {
             return 0L;
         }
@@ -746,7 +748,7 @@ public final class OfflineAuthManager {
 
     /** Canonical bytes the integrity digest covers. */
     private static byte[] integrityInput(Record record) {
-        String canonical = "mukuyu-offline-auth-integrity-v1\n"
+        String canonical = "mukuyu-offline-auth-integrity-v2\n"
                 + "accountId=" + HexCodec.encode(
                         record.accountId.getBytes(StandardCharsets.UTF_8))
                 + "\nrole=" + record.role.name()
@@ -755,7 +757,14 @@ public final class OfflineAuthManager {
                 + "\nwrappedDek=" + HexCodec.encode(record.wrappedDek)
                 + "\ncheckValue=" + HexCodec.encode(record.checkValue)
                 + "\nlastServerContactMillis="
-                + record.lastServerContactMillis + "\n";
+                + record.lastServerContactMillis
+                + "\nconsecutiveFailures=" + record.consecutiveFailures
+                + "\nlockoutUntilWallMillis=" + record.lockoutUntilWallMillis
+                + "\nlockoutAnchorElapsedMillis="
+                + record.lockoutAnchorElapsedMillis
+                + "\nlockoutDurationMillis=" + record.lockoutDurationMillis
+                + "\nlastObservedWallMillis=" + record.lastObservedWallMillis
+                + "\n";
         return canonical.getBytes(StandardCharsets.UTF_8);
     }
 
@@ -823,6 +832,16 @@ public final class OfflineAuthManager {
             record.lockoutDurationMillis = duration;
             record.lockoutUntilWallMillis = nowWall + duration;
             record.lockoutAnchorElapsedMillis = clock.elapsedRealtimeMillis();
+        }
+        try {
+            sealRecord(record);
+        } catch (GeneralSecurityException sealFailure) {
+            // Do not leave an older valid digest on a record whose lockout
+            // state changed. Invalidate it so a later attempt fails closed.
+            record.integrity = null;
+            storage.put(RECORD_KEY, record.encode());
+            return new UnlockResult(UnlockStatus.CORRUPT_RECORD, 0L,
+                    expiresAt, null);
         }
         storage.put(RECORD_KEY, record.encode());
         if (duration > 0L) {

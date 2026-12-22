@@ -64,6 +64,9 @@ public final class AuthorizedWorkspaceAgeTest {
                 payload("parent"), iso(NOW - 13L * DAY), NOW);
         assertRejected(payload("teacher"), iso(NOW - 31L * DAY));
         assertRejected(payload("student"), iso(NOW - 15L * DAY));
+        // A clock set ahead when the snapshot was saved must not extend
+        // its effective authorization window after the clock is restored.
+        assertRejected(payload("teacher"), iso(NOW + DAY));
         assertRejected(payload("teacher"), null);
         assertRejected(payload("teacher"), "not-a-date");
     }

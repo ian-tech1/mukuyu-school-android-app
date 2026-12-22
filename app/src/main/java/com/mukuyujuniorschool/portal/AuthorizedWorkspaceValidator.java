@@ -106,10 +106,10 @@ public final class AuthorizedWorkspaceValidator {
                 .optJSONObject("me").optString("role", "");
         long windowMillis = maxAgeMillisForRole(role);
         long savedAt = parseSavedAtMillis(savedAtIso);
-        if (savedAt <= 0 || nowMillis - savedAt > windowMillis
-                || savedAt - nowMillis > windowMillis) {
+        if (savedAt <= 0 || savedAt > nowMillis
+                || nowMillis - savedAt > windowMillis) {
             throw new JSONException(
-                    "The saved offline records are older than the "
+                    "The saved offline records are outside the "
                     + (windowMillis / (24L * 60L * 60L * 1000L))
                     + "-day offline window for this account. Connect "
                     + "to the internet and sign in to refresh them; "

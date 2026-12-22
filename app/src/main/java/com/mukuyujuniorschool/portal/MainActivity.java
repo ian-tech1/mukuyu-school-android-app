@@ -226,6 +226,14 @@ public class MainActivity extends Activity {
             setIntent(sanitized);
         }
         String deepLinkUrl = portalDeepLinkUrl(getIntent());
+        if (isExternalViewIntent(getIntent()) && deepLinkUrl == null) {
+            // Match onNewIntent: reject unsupported external routes instead
+            // of silently substituting the portal root on a cold launch.
+            showIntentFeedback(
+                    "That link is not a school portal page and was not opened.");
+            finish();
+            return;
+        }
         requestedPortalRoute = isExternalViewIntent(getIntent())
                 || getIntent() == null ? null
                 : getIntent().getStringExtra(

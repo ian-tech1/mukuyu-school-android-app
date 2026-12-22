@@ -2,6 +2,7 @@ package com.mukuyujuniorschool.portal.offlineauth;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager.UnlockStatus;
 import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager.VerifierStatus;
@@ -77,6 +78,57 @@ public final class OfflineAuthIntegrityTest {
         assertNull(manager.enrolledAccountIdOrNull());
         // No lockout was recorded for corruption.
         assertEquals(0L, manager.currentLockoutRemainingMillis());
+    }
+
+    @Test
+    public void tamperedLockoutFieldsAreCorruptAndCannotClearLockout()
+            throws Exception {
+        String[][] mutations = {
+            {"consecutiveFailures=0", "consecutiveFailures=1"},
+            {"lockoutUntilWallMillis=0", "lockoutUntilWallMillis=60000"},
+            {"lockoutAnchorElapsedMillis=-1", "lockoutAnchorElapsedMillis=0"},
+            {"lockoutDurationMillis=0", "lockoutDurationMillis=60000"},
+            {"lastObservedWallMillis=" + T0,
+                    "lastObservedWallMillis=" + (T0 + 1L)}
+        };
+        for (String[] mutation : mutations) {
+            InMemoryOfflineAuthStorage storage =
+                    new InMemoryOfflineAuthStorage();
+            FakeClock clock = new FakeClock();
+            OfflineAuthManager manager = enrolled(storage, clock);
+            String original = storage.get(RECORD_KEY);
+            String altered = original.replace(mutation[0], mutation[1]);
+            assertTrue("test mutation must change a stored field",
+                    !original.equals(altered));
+            storage.put(RECORD_KEY, altered);
+            assertEquals(VerifierStatus.CORRUPT,
+                    manager.verifierStatus("test-account-1"));
+            assertEquals(UnlockStatus.CORRUPT_RECORD,
+                    manager.unlock(PIN).status);
+            assertEquals(0L, manager.currentLockoutRemainingMillis());
+        }
+
+        InMemoryOfflineAuthStorage lockedStorage =
+                new InMemoryOfflineAuthStorage();
+        FakeClock lockedClock = new FakeClock();
+        OfflineAuthManager lockedManager = enrolled(lockedStorage, lockedClock);
+        for (int i = 0; i < 5; i++) {
+            lockedManager.unlock("000000".toCharArray());
+        }
+        String locked = lockedStorage.get(RECORD_KEY);
+        String cleared = locked
+                .replace("consecutiveFailures=5", "consecutiveFailures=0")
+                .replace("lockoutUntilWallMillis=" + (T0 + 60_000L),
+                        "lockoutUntilWallMillis=0")
+                .replace("lockoutAnchorElapsedMillis=0",
+                        "lockoutAnchorElapsedMillis=-1")
+                .replace("lockoutDurationMillis=60000",
+                        "lockoutDurationMillis=0");
+        assertTrue("clearing the lockout must alter persisted fields",
+                !locked.equals(cleared));
+        lockedStorage.put(RECORD_KEY, cleared);
+        assertEquals(UnlockStatus.CORRUPT_RECORD,
+                lockedManager.unlock(PIN).status);
     }
 
     @Test
