@@ -73,6 +73,8 @@ public final class FirstSyncCoordinator {
     private final ProvisioningState state;
     private final TokenWrapper tokenWrapper;
     private final PinEnroller pinEnroller;
+    private final Context appContext;
+    private final com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager authManager;
     private ProgressListener progressListener;
 
     public FirstSyncCoordinator(Context context, MukuyuNativeDatabase db,
@@ -80,6 +82,18 @@ public final class FirstSyncCoordinator {
                                 ProvisioningFlags provisioningFlags,
                                 NativeSyncClient client,
                                 TokenWrapper tokenWrapper, PinEnroller pinEnroller) {
+        this(context, db, syncFlags, provisioningFlags, client,
+                tokenWrapper, pinEnroller, null);
+    }
+
+    /** Test seam: inject the auth manager readiness must verify. */
+    public FirstSyncCoordinator(Context context, MukuyuNativeDatabase db,
+                                NativeSyncFlags syncFlags,
+                                ProvisioningFlags provisioningFlags,
+                                NativeSyncClient client,
+                                TokenWrapper tokenWrapper, PinEnroller pinEnroller,
+                                com.mukuyujuniorschool.portal.offlineauth
+                                        .OfflineAuthManager authManager) {
         this.db = db;
         this.syncFlags = syncFlags;
         this.provisioningFlags = provisioningFlags;
@@ -88,6 +102,15 @@ public final class FirstSyncCoordinator {
         this.state = new ProvisioningState(context);
         this.tokenWrapper = tokenWrapper;
         this.pinEnroller = pinEnroller;
+        this.appContext = context.getApplicationContext();
+        this.authManager = authManager != null ? authManager
+                : new com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager(
+                        new com.mukuyujuniorschool.portal.offlineauth
+                                .SharedPreferencesOfflineAuthStorage(appContext),
+                        new com.mukuyujuniorschool.portal.offlineauth
+                                .KeystoreOuterWrap(),
+                        new com.mukuyujuniorschool.portal.offlineauth
+                                .AndroidAuthClock());
     }
 
     public void setProgressListener(ProgressListener listener) {
@@ -249,7 +272,8 @@ public final class FirstSyncCoordinator {
                     progressListener.onModuleProgress(stage, applied, expected);
                 }
             });
-            ReadinessVerifier verifier = new ReadinessVerifier(db, manifestStore);
+            ReadinessVerifier verifier = new ReadinessVerifier(db, manifestStore,
+                    authManager);
             // At most one repair pass: when verification finds record
             // types locally short of the manifest (PARTIAL_SCOPE),
             // the engine's self-heal resets the download and the

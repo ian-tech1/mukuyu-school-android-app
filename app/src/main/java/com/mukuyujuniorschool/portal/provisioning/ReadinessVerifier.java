@@ -5,7 +5,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
 import com.mukuyujuniorschool.portal.structured.AccountProfileEntity;
 import com.mukuyujuniorschool.portal.structured.DeviceEnrolmentEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
-import com.mukuyujuniorschool.portal.structured.OfflineAuthEntity;
+import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager;
 import com.mukuyujuniorschool.portal.structured.PermissionSnapshotEntity;
 import com.mukuyujuniorschool.portal.structured.SyncStateEntity;
 import com.mukuyujuniorschool.portal.sync.RowApplier;
@@ -130,7 +130,24 @@ public final class ReadinessVerifier {
                         + " Sign in again while online to rebuild it.";
             }
             if ("offline_verifier_not_enrolled".equals(check)) {
-                return "The offline PIN is not set up yet.";
+                return "The offline PIN is not set up yet. Sign in again"
+                        + " while online to set it up; downloaded records"
+                        + " and offline work are kept.";
+            }
+            if ("offline_verifier_corrupt".equals(check)) {
+                return "The offline PIN record on this phone is damaged."
+                        + " Sign in again while online to repair it;"
+                        + " downloaded records and offline work are kept.";
+            }
+            if ("offline_verifier_account_mismatch".equals(check)) {
+                return "The offline PIN on this phone belongs to a"
+                        + " different account. Sign in again while online"
+                        + " with the correct account.";
+            }
+            if ("key_unavailable".equals(check)) {
+                return "The device key that protects offline records is"
+                        + " unavailable. Sign in again while online to"
+                        + " repair offline access; nothing was erased.";
             }
             if ("not_enrolled".equals(check)) {
                 return "Offline mode is not set up on this device yet.";
@@ -154,6 +171,7 @@ public final class ReadinessVerifier {
         boolean integrityOk;
         boolean foreignKeysOk;
         boolean verifierEnrolled;
+        String verifierCheck = "offline_verifier_not_enrolled";
         boolean keyAvailable;
         boolean grantInFuture;
         boolean cursorDurable;
@@ -205,7 +223,7 @@ public final class ReadinessVerifier {
             return ReadyState.PARTIAL_SCOPE;
         }
         if (!in.verifierEnrolled) {
-            failedChecks.add("offline_verifier_not_enrolled");
+            failedChecks.add(in.verifierCheck);
             return ReadyState.BOOTSTRAP_INCOMPLETE;
         }
         if (!in.grantInFuture) {
@@ -219,16 +237,27 @@ public final class ReadinessVerifier {
 
     private final MukuyuNativeDatabase db;
     private final SyncManifestStore manifestStore;
+    private final OfflineAuthManager authManager;
     private final long minFreeBytes;
 
+    /**
+     * Without the production auth manager readiness fails closed:
+     * a Room offline-auth marker alone never proves a usable PIN.
+     */
     public ReadinessVerifier(MukuyuNativeDatabase db, SyncManifestStore manifestStore) {
-        this(db, manifestStore, 20L * 1024 * 1024);
+        this(db, manifestStore, null, 20L * 1024 * 1024);
+    }
+
+    public ReadinessVerifier(MukuyuNativeDatabase db, SyncManifestStore manifestStore,
+                             OfflineAuthManager authManager) {
+        this(db, manifestStore, authManager, 20L * 1024 * 1024);
     }
 
     ReadinessVerifier(MukuyuNativeDatabase db, SyncManifestStore manifestStore,
-                      long minFreeBytes) {
+                      OfflineAuthManager authManager, long minFreeBytes) {
         this.db = db;
         this.manifestStore = manifestStore;
+        this.authManager = authManager;
         this.minFreeBytes = minFreeBytes;
     }
 
@@ -319,12 +348,28 @@ public final class ReadinessVerifier {
             in.integrityOk = pragmaOk(sql, "PRAGMA integrity_check", "ok");
             in.foreignKeysOk = pragmaEmpty(sql, "PRAGMA foreign_key_check");
 
-            OfflineAuthEntity auth = expectedAccountId == null ? null
-                    : db.syncDao().offlineAuth(expectedAccountId);
-            in.verifierEnrolled = auth != null && auth.wrappedKey != null;
-            // Key availability is proven by the verifier record existing;
-            // actual unwrap is exercised at unlock (A4), never here.
-            in.keyAvailable = auth == null || auth.wrappedKey != null;
+            // READY requires the real account-bound PIN verifier in
+            // OfflineAuthManager storage plus its device key-wrap.
+            // The Room OfflineAuthEntity row is only a marker written
+            // at enrolment; marker-only state must not report READY.
+            OfflineAuthManager.VerifierStatus verifier = authManager == null
+                    ? OfflineAuthManager.VerifierStatus.MISSING
+                    : authManager.verifierStatus(expectedAccountId);
+            in.verifierEnrolled =
+                    verifier == OfflineAuthManager.VerifierStatus.VALID;
+            in.keyAvailable =
+                    verifier != OfflineAuthManager.VerifierStatus.KEY_UNAVAILABLE;
+            switch (verifier) {
+                case CORRUPT:
+                    in.verifierCheck = "offline_verifier_corrupt";
+                    break;
+                case ACCOUNT_MISMATCH:
+                    in.verifierCheck = "offline_verifier_account_mismatch";
+                    break;
+                default:
+                    in.verifierCheck = "offline_verifier_not_enrolled";
+                    break;
+            }
 
             long grantUntil = SyncTime.parseIso(report.grantValidUntil);
             in.grantInFuture = grantUntil > nowMs;
