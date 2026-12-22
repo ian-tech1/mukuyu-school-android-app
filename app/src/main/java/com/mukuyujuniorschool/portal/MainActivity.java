@@ -1792,8 +1792,8 @@ public class MainActivity extends Activity {
             HttpURLConnection connection =
                     (HttpURLConnection) new URL(url).openConnection();
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(8000);
-            connection.setReadTimeout(15000);
+            connection.setConnectTimeout(4000);
+            connection.setReadTimeout(8000);
             connection.setRequestProperty("User-Agent", DESKTOP_USER_AGENT);
             connection.setRequestProperty("Accept-Encoding", "gzip");
             if (accept != null) connection.setRequestProperty("Accept", accept);
@@ -1904,11 +1904,11 @@ public class MainActivity extends Activity {
             + "';(document.head||document.documentElement).appendChild(style);}"
             + "function hideInstallPrompt(root){var nodes=(root||document).querySelectorAll?"
             + "(root||document).querySelectorAll('[id*=install i],[class*=install i],[id*=pwa i],[class*=pwa i],[aria-label*=install i]'):[];"
-            + "for(var i=0;i<nodes.length;i++){var n=nodes[i],t=(n.innerText||n.textContent||'').toLowerCase();"
+            + "for(var i=0;i<nodes.length;i++){var n=nodes[i],t=(n.textContent||'').toLowerCase();"
             + "if(/add chrome shortcut|add to home screen|install (this )?(app|pwa)|progressive web app|install mukuyu/.test(t)&&!/install(ed)? (school|report|data)/.test(t))n.style.setProperty('display','none','important');}}"
-            + "hideInstallPrompt();var pending=false;if(window.MutationObserver)new MutationObserver(function(){"
+            + "hideInstallPrompt();setTimeout(hideInstallPrompt,2000);if(window.__mukuyuInstallGuard)return;window.__mukuyuInstallGuard=1;var pending=false;if(window.MutationObserver)new MutationObserver(function(){"
             + "if(pending)return;pending=true;setTimeout(function(){pending=false;hideInstallPrompt();},1000);"
-            + "}).observe(document.documentElement,{childList:true,subtree:true});})();";
+            + "}).observe(document.body||document.documentElement,{childList:true});})();";
         view.evaluateJavascript(script, null);
     }
 
@@ -3226,10 +3226,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onPause() {
-        // Persist the portal session cookie immediately so a process
-        // kill does not log the user out.
+    @Override protected void onResume() {
+        super.onResume();
+        if (portalWebView != null) portalWebView.onResume();
+        if (popupWebView != null) popupWebView.onResume();
+    }
+    @Override protected void onPause() {
         CookieManager.getInstance().flush();
+        if (portalWebView != null) portalWebView.onPause();
+        if (popupWebView != null) popupWebView.onPause();
         super.onPause();
     }
 
