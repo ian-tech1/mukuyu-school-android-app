@@ -123,6 +123,7 @@ public class MainActivity extends Activity {
             desktopRefitWidthDp = new java.util.WeakHashMap<>();
     private final java.util.WeakHashMap<WebView, ScriptHandler>
             desktopScriptHandlers = new java.util.WeakHashMap<>();
+    private boolean desktopReloadAttempted;
     private volatile String portalBridgePageUrl;
     private WebView popupWebView;
     private FrameLayout popupShell;
@@ -1002,6 +1003,9 @@ public class MainActivity extends Activity {
                 loadingOverlay.setVisibility(View.GONE);
                 offlinePanel.setVisibility(View.GONE);
                 applyResponsiveViewport(view);
+                verifyDesktopInnerWidth(view, url);
+                view.evaluateJavascript(
+                        PortalDesktopPolicy.loginFormVisibilityScript(), null);
                 injectNativeAndroidPresentation(view);
                 injectBlobDownloadHook(view);
                 injectWorkspaceCacheBridge(view);
@@ -1968,6 +1972,32 @@ public class MainActivity extends Activity {
         } catch (Exception exception) {
             return null;
         }
+    }
+
+    /** Settings can claim desktop while SW/cache/SPA still lays out
+     * mobile. Verify actual innerWidth; one cache-clear reload only,
+     * never loop, never during a load/POST navigation. */
+    private void verifyDesktopInnerWidth(final WebView view,
+            final String url) {
+        if (view == null || desktopReloadAttempted) return;
+        view.postDelayed(() -> {
+            if (view != portalWebView || !isTrustedUrl(view.getUrl())) return;
+            view.evaluateJavascript(PortalDesktopPolicy.innerWidthScript(),
+                    value -> {
+                        int inner = 0;
+                        try { inner = (int) Double.parseDouble(
+                                String.valueOf(value).replace("\"", "")); }
+                        catch (Exception ignored) { }
+                        if (PortalDesktopPolicy.shouldReloadForDesktop(
+                                inner, desktopReloadAttempted,
+                                mainFrameLoadingUrl != null)) {
+                            desktopReloadAttempted = true;
+                            applyResponsiveViewport(view);
+                            view.clearCache(true);
+                            view.reload();
+                        }
+                    });
+        }, 700);
     }
 
     private void applyResponsiveViewport(WebView view) {
