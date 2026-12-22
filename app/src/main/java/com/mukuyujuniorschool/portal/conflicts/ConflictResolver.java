@@ -131,20 +131,45 @@ public final class ConflictResolver {
         return moved[0];
     }
 
-    /** Keep the local value: rebase the queued operation on the server row. */
+    /**
+     * Keep the local value: rebase the EARLIEST queued operation for
+     * the record on the server row, under a fresh operation ID,
+     * preserving its kind (a queued delete stays a delete) and
+     * payload; later queued edits stay chained behind it. This covers
+     * pull-side conflicts (no operationId) where queued work exists:
+     * minting a new upsert from the local row would duplicate the
+     * queue and silently turn a delete into an upsert. An in-flight
+     * operation cannot be rebased (it may already be on the wire):
+     * fail loudly instead of mutating it.
+     */
     public void keepMine(final ConflictEntity conflict) {
         db.runInTransaction(new Runnable() {
             @Override public void run() {
-                OutboxOperationEntity op = conflict.operationId == null
-                        || conflict.operationId.isEmpty() ? null
-                        : db.syncDao().outboxOperation(accountId, conflict.operationId);
+                java.util.List<OutboxOperationEntity> queued =
+                        queuedOpsFor(conflict);
+                OutboxOperationEntity op = null;
+                if (!queued.isEmpty()) {
+                    op = queued.get(0);
+                } else if (conflict.operationId != null
+                        && !conflict.operationId.isEmpty()) {
+                    op = db.syncDao().outboxOperation(accountId,
+                            conflict.operationId);
+                }
                 if (op != null) {
+                    if (OutboxWriter.STATE_IN_FLIGHT.equals(op.state)) {
+                        throw new IllegalStateException(
+                                "This change is being sent right now. "
+                                + "Wait for sync to finish, then review "
+                                + "it again.");
+                    }
                     // Fresh operation ID: the conflicted attempt may
                     // already be in the server idempotency ledger, and
                     // rebasing changes the payload (base version/hash),
                     // so reusing the ID would be rejected as
                     // IDEMPOTENCY_KEY_REUSE and strand the edit.
                     // Dependents chained behind it follow the new ID.
+                    // Kind and payload are untouched (delete stays
+                    // delete).
                     String newOperationId = java.util.UUID.randomUUID().toString();
                     writable().execSQL(
                             "UPDATE outbox_operations SET operation_id = ?,"
@@ -162,8 +187,24 @@ public final class ConflictResolver {
                                     + " WHERE account_id = ? AND depends_on = ?",
                             new Object[]{newOperationId, accountId,
                                     op.operationId});
+                    // The conflict record may name a later operation;
+                    // it is superseded by the rebased earliest one.
+                    if (conflict.operationId != null
+                            && !conflict.operationId.isEmpty()
+                            && !conflict.operationId.equals(op.operationId)) {
+                        writable().execSQL(
+                                "UPDATE outbox_operations SET state = 'pending',"
+                                        + " next_attempt_at = NULL,"
+                                        + " claimed_at = NULL, updated_at = ?"
+                                        + " WHERE account_id = ?"
+                                        + " AND operation_id = ?"
+                                        + " AND state = 'conflicted'",
+                                new Object[]{SyncTime.nowIso(), accountId,
+                                        conflict.operationId});
+                    }
                 } else {
-                    // Pull-side conflict: no queued operation exists yet.
+                    // Pull-side conflict, nothing queued: re-send the
+                    // local row as a fresh upsert.
                     JSONObject data = localRowData(conflict);
                     if (data == null) {
                         throw new IllegalStateException(
@@ -180,13 +221,59 @@ public final class ConflictResolver {
         });
     }
 
+    /**
+     * Queued operations for the conflict's record, earliest first
+     * (seq order). Includes every non-terminal state so in-flight
+     * work is seen and refused, never silently rebased/discarded.
+     */
+    private java.util.List<OutboxOperationEntity> queuedOpsFor(
+            ConflictEntity conflict) {
+        java.util.List<OutboxOperationEntity> ops =
+                new java.util.ArrayList<OutboxOperationEntity>();
+        Cursor cursor = writable().query(
+                "SELECT operation_id FROM outbox_operations"
+                        + " WHERE account_id = ? AND entity = ?"
+                        + " AND entity_key = ?"
+                        + " AND state IN ('pending','in_flight','failed',"
+                        + "'conflicted','blocked')"
+                        + " ORDER BY seq ASC",
+                new Object[]{accountId, conflict.entity,
+                        conflict.entityKey});
+        try {
+            while (cursor.moveToNext()) {
+                OutboxOperationEntity op = db.syncDao().outboxOperation(
+                        accountId, cursor.getString(0));
+                if (op != null) ops.add(op);
+            }
+        } finally {
+            cursor.close();
+        }
+        return ops;
+    }
+
     /** Use the school system version locally and discard the local change. */
     public void useServer(final ConflictEntity conflict) {
         db.runInTransaction(new Runnable() {
             @Override public void run() {
+                boolean pullConflict = conflict.operationId == null
+                        || conflict.operationId.isEmpty();
+                java.util.List<OutboxOperationEntity> queued =
+                        queuedOpsFor(conflict);
+                for (OutboxOperationEntity op : queued) {
+                    if (OutboxWriter.STATE_IN_FLIGHT.equals(op.state)) {
+                        throw new IllegalStateException(
+                                "This change is being sent right now. "
+                                + "Wait for sync to finish, then review "
+                                + "it again.");
+                    }
+                }
+                if (!pullConflict) {
                 // Never silently discard a newer queued edit for the
                 // same row: only the conflicted operation itself is
-                // the user's to discard here.
+                // the user's to discard here. (Pull-side conflicts
+                // have no named operation: choosing the school
+                // version discards the queued local edits for the
+                // record, which is exactly the choice being made.)
                 Cursor newer = writable().query(
                         "SELECT COUNT(*) FROM outbox_operations"
                                 + " WHERE account_id = ? AND entity = ?"
@@ -207,6 +294,7 @@ public final class ConflictResolver {
                     }
                 } finally {
                     newer.close();
+                }
                 }
                 try {
                     if (conflict.serverJson == null) {
@@ -233,7 +321,14 @@ public final class ConflictResolver {
                     throw new IllegalStateException(
                             "Could not apply the school system version: " + e.getMessage(), e);
                 }
-                if (conflict.operationId != null && !conflict.operationId.isEmpty()) {
+                if (pullConflict) {
+                    // Discard every queued local edit for the record;
+                    // dependents of a discarded op are in the same
+                    // record queue and go with it.
+                    for (OutboxOperationEntity op : queued) {
+                        db.syncDao().deleteOutbox(accountId, op.operationId);
+                    }
+                } else {
                     db.syncDao().deleteOutbox(accountId, conflict.operationId);
                 }
                 resolve(conflict);
