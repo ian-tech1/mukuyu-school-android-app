@@ -1,6 +1,7 @@
 package com.mukuyujuniorschool.portal;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import com.mukuyujuniorschool.portal.shell.DesktopTableGeometry;
@@ -35,6 +36,37 @@ public final class PortalDesktopPolicyTest {
         assertTrue(script.contains(
                 "addEventListener('DOMContentLoaded',install)"));
         assertTrue(script.contains("__mukuyuViewportObserver"));
+    }
+
+    @Test
+    public void desktopClientHintsMetadataMatchesUserAgent() {
+        // UA string alone is not enough: Chromium Client Hints keep
+        // handset defaults (mobile=true, Android, phone model) unless
+        // WebSettingsCompat metadata overrides them. Pin every field
+        // MainActivity feeds to UserAgentMetadata.Builder so the two
+        // identities cannot drift apart again.
+        assertFalse(PortalDesktopPolicy.DESKTOP_UA_MOBILE);
+        assertEquals("Linux", PortalDesktopPolicy.DESKTOP_UA_PLATFORM);
+        assertEquals("", PortalDesktopPolicy.DESKTOP_UA_PLATFORM_VERSION);
+        assertEquals("x86", PortalDesktopPolicy.DESKTOP_UA_ARCHITECTURE);
+        assertEquals(64, PortalDesktopPolicy.DESKTOP_UA_BITNESS);
+        assertEquals("", PortalDesktopPolicy.DESKTOP_UA_MODEL);
+        assertEquals("Google Chrome",
+                PortalDesktopPolicy.DESKTOP_UA_BRAND);
+        assertEquals("131",
+                PortalDesktopPolicy.DESKTOP_UA_MAJOR_VERSION);
+        assertEquals("131.0.0.0",
+                PortalDesktopPolicy.DESKTOP_UA_FULL_VERSION);
+        // Metadata version must match the Chrome version in the UA.
+        assertTrue(PortalDesktopPolicy.DESKTOP_USER_AGENT.contains(
+                "Chrome/" + PortalDesktopPolicy.DESKTOP_UA_FULL_VERSION));
+        assertTrue(PortalDesktopPolicy.DESKTOP_USER_AGENT
+                .contains("X11; Linux x86_64"));
+        assertFalse(PortalDesktopPolicy.DESKTOP_USER_AGENT
+                .contains("Mobile"));
+        // (MukuyuAndroidNative/1 app token aside, no Android OS token.)
+        assertFalse(PortalDesktopPolicy.DESKTOP_USER_AGENT
+                .contains("; Android"));
     }
 
     @Test
