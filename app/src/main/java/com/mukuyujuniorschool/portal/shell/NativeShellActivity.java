@@ -93,10 +93,37 @@ public final class NativeShellActivity extends Activity {
                 .OfflineAuthManager.SessionStatus.VALID;
     }
 
+    /**
+     * Resume recheck decision (test seam): an account-bound shell
+     * may stay in the foreground only while its session is still
+     * VALID. Expiry, authorisation lapse, sign-out (NONE), scope
+     * mismatch or corruption while backgrounded all send the user
+     * back through PIN setup / online sign-in. No account (no
+     * gateway, no cached data surface) and the instrumentation
+     * gateway keep the existing onCreate behaviour.
+     */
+    static boolean resumeRequiresSessionGate(boolean hasAccount,
+                                             boolean testGateway,
+                                             com.mukuyujuniorschool.portal
+                                                     .offlineauth
+                                                     .OfflineAuthManager
+                                                     .SessionStatus status) {
+        return hasAccount && !testGateway
+                && !sessionAllowsShell(status);
+    }
+
     String role = "teacher";
     boolean online;
     String accountId;
     String schoolId = "";
+    /** Role the offline session was scoped to (intent extra, may be
+     *  null); kept so onResume can revalidate the same scope. */
+    private String sessionRole;
+    /** onCreate just validated; the immediately following onResume
+     *  need not validate twice. Consumed once. */
+    private boolean sessionCheckedInOnCreate;
+    /** Resume gate already redirected; never start setup twice. */
+    private boolean sessionGateRedirected;
     ShellFlags flags = ShellFlags.disabled();
     private TabRouter router = TabRouter.defaults();
     ShellDataGateway gateway;
@@ -177,24 +204,15 @@ public final class NativeShellActivity extends Activity {
         // (and therefore any sensitive data load) is created only
         // after this passes; otherwise OfflineSetupActivity asks for
         // the PIN (or online sign-in when the window has lapsed).
+        sessionRole = intentRole;
         if (gatewayForTest == null && accountId != null
                 && !accountId.isEmpty()) {
-            com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager
-                    .SessionStatus session =
-                    new com.mukuyujuniorschool.portal.offlineauth
-                            .OfflineAuthManager(
-                            new com.mukuyujuniorschool.portal.offlineauth
-                                    .SharedPreferencesOfflineAuthStorage(this),
-                            new com.mukuyujuniorschool.portal.offlineauth
-                                    .KeystoreOuterWrap(),
-                            new com.mukuyujuniorschool.portal.offlineauth
-                                    .AndroidAuthClock())
-                            .validateSession(accountId, schoolId, intentRole);
-            if (!sessionAllowsShell(session)) {
+            if (!sessionAllowsShell(validateCurrentSession())) {
                 startActivity(new Intent(this, OfflineSetupActivity.class));
                 finish();
                 return;
             }
+            sessionCheckedInOnCreate = true;
         }
         SharedPreferences prefs = getSharedPreferences(ShellFlags.PREFS, MODE_PRIVATE);
         router = TabRouter.fromJson(prefs.getString(ShellFlags.KEY_TAB_ROUTES_JSON, null));
@@ -301,9 +319,68 @@ public final class NativeShellActivity extends Activity {
         }
     }
 
+    /** Live session status for this shell's account/school/role. */
+    private com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager
+            .SessionStatus validateCurrentSession() {
+        return new com.mukuyujuniorschool.portal.offlineauth
+                .OfflineAuthManager(
+                new com.mukuyujuniorschool.portal.offlineauth
+                        .SharedPreferencesOfflineAuthStorage(this),
+                new com.mukuyujuniorschool.portal.offlineauth
+                        .KeystoreOuterWrap(),
+                new com.mukuyujuniorschool.portal.offlineauth
+                        .AndroidAuthClock())
+                .validateSession(accountId, schoolId, sessionRole);
+    }
+
+    /**
+     * Foreground recheck: a session that expired, lapsed its
+     * authorisation window or was signed out while the shell was
+     * backgrounded must not resume onto already-rendered cached
+     * data. Runs before any sync scheduling, status refresh or
+     * watcher start in onResume; on failure the rendered content is
+     * hidden and pending async loads invalidated before redirecting
+     * to PIN setup (which itself routes to online sign-in when the
+     * authorisation window has lapsed). Returns false when the
+     * caller must stop (redirecting/finishing).
+     */
+    private boolean recheckSessionOnResume() {
+        if (sessionGateRedirected || isFinishing()) return false;
+        if (sessionCheckedInOnCreate) {
+            sessionCheckedInOnCreate = false;
+            return true;
+        }
+        boolean hasAccount = accountId != null && !accountId.isEmpty();
+        if (!hasAccount || gatewayForTest != null) return true;
+        com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager
+                .SessionStatus status;
+        try {
+            status = validateCurrentSession();
+        } catch (RuntimeException unreadable) {
+            // Fail closed: an unreadable session store is not a
+            // live session.
+            status = com.mukuyujuniorschool.portal.offlineauth
+                    .OfflineAuthManager.SessionStatus.CORRUPT;
+        }
+        if (!resumeRequiresSessionGate(true, false, status)) {
+            return true;
+        }
+        sessionGateRedirected = true;
+        loadToken++;
+        if (connectivityWatcher != null) connectivityWatcher.stop();
+        if (backdrop != null) backdrop.stop();
+        // No data render on the way out: drop the rendered shell
+        // before starting setup so nothing cached stays visible.
+        setContentView(new FrameLayout(this));
+        startActivity(new Intent(this, OfflineSetupActivity.class));
+        finish();
+        return false;
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
+        if (!recheckSessionOnResume()) return;
         // Never trust the launch-time connectivity snapshot: it went
         // stale (toast claimed offline setup needed internet while
         // the phone was online and already READY).

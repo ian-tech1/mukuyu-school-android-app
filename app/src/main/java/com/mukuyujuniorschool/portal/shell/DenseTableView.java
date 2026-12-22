@@ -35,6 +35,10 @@ public final class DenseTableView extends LinearLayout {
     private float zoom = 1.0f;
     private String[] headers = new String[0];
     private List<String[]> rows;
+    private final HorizontalScrollView headerScroll;
+    private final HorizontalScrollView bodyScroll;
+    /** Re-entrancy guard for two-way header/body scroll sync. */
+    private boolean syncingScroll;
 
     public DenseTableView(Context context) {
         super(context);
@@ -44,8 +48,11 @@ public final class DenseTableView extends LinearLayout {
                 PortalUi.RADIUS_MD, context));
         setClipToOutline(true);
 
-        HorizontalScrollView headerScroll = new HorizontalScrollView(context);
+        headerScroll = new HorizontalScrollView(context);
         headerScroll.setHorizontalScrollBarEnabled(false);
+        // Header is not independently scrollable: touch/fling on it
+        // desynced it from the body. Body drives, header follows.
+        headerScroll.setOnTouchListener((v, event) -> true);
         headerTable = new TableLayout(context);
         headerTable.setBackgroundColor(BrandTokens.PAPER);
         headerScroll.addView(headerTable);
@@ -56,16 +63,35 @@ public final class DenseTableView extends LinearLayout {
         // Tables sit inside a scrolling page; nested scrolling lets
         // the table body scroll instead of fighting the page.
         vertical.setNestedScrollingEnabled(true);
-        HorizontalScrollView bodyScroll = new HorizontalScrollView(context);
+        // Overlay scrollbar: an inset vertical scrollbar narrows the
+        // body viewport vs the header and desyncs the columns.
+        vertical.setScrollBarStyle(View.SCROLLBARS_OUTSIDE_OVERLAY);
+        bodyScroll = new HorizontalScrollView(context);
+        // Same scrollbar policy as the header (none): a body-only
+        // horizontal scrollbar changed the effective geometry.
+        bodyScroll.setHorizontalScrollBarEnabled(false);
         bodyTable = new TableLayout(context);
         bodyScroll.addView(bodyTable);
         vertical.addView(bodyScroll);
         addView(vertical, new LayoutParams(
                 LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Keep header and body horizontally in step (sticky header).
-        bodyScroll.getViewTreeObserver().addOnScrollChangedListener(() ->
-                headerScroll.scrollTo(bodyScroll.getScrollX(), 0));
+        // Keep header and body horizontally in step (sticky header),
+        // both ways with a guard so neither can drift.
+        bodyScroll.getViewTreeObserver().addOnScrollChangedListener(() -> {
+            if (syncingScroll) return;
+            syncingScroll = true;
+            headerScroll.scrollTo(bodyScroll.getScrollX(), 0);
+            syncingScroll = false;
+        });
+        headerScroll.getViewTreeObserver().addOnScrollChangedListener(() -> {
+            if (syncingScroll) return;
+            if (headerScroll.getScrollX() != bodyScroll.getScrollX()) {
+                syncingScroll = true;
+                headerScroll.scrollTo(bodyScroll.getScrollX(), 0);
+                syncingScroll = false;
+            }
+        });
     }
 
     public void setData(String[] headers, List<String[]> rows) {
@@ -142,12 +168,21 @@ public final class DenseTableView extends LinearLayout {
         headerTable.removeAllViews();
         bodyTable.removeAllViews();
         int[] widths = columnWidths();
+        int totalWidth = 0;
+        for (int width : widths) totalWidth += width;
+        // Identical table widths => identical scroll ranges.
+        headerTable.setMinimumWidth(totalWidth);
+        bodyTable.setMinimumWidth(totalWidth);
         TableRow headerRow = new TableRow(getContext());
         StringBuilder headerDescription = new StringBuilder("Columns: ");
         for (int i = 0; i < headers.length; i++) {
             headerRow.addView(cell(headers[i], true, widths[i]));
             if (i > 0) headerDescription.append(", ");
             headerDescription.append(headers[i]);
+        }
+        // Pad a short header to the body column count.
+        for (int i = headers.length; i < widths.length; i++) {
+            headerRow.addView(cell("", true, widths[i]));
         }
         headerRow.setContentDescription(headerDescription.toString());
         headerRow.setFocusable(true);
@@ -172,6 +207,13 @@ public final class DenseTableView extends LinearLayout {
                     description.append(headers[i]).append(": ")
                             .append(row[i] == null ? "blank" : row[i]);
                 }
+            }
+            // Pad a short row to the header column count.
+            for (int i = row.length; i < widths.length; i++) {
+                TextView pad = cell("", false, widths[i]);
+                pad.setImportantForAccessibility(
+                        View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                tableRow.addView(pad);
             }
             tableRow.setContentDescription(description.toString());
             tableRow.setFocusable(true);
