@@ -146,6 +146,13 @@ public final class MarksRepository {
         // Validate every cell first: one bad mark saves nothing.
         final Map<String, Double> parsed = new LinkedHashMap<String, Double>();
         for (Entry entry : entries) {
+            // Duplicate learner rows must never silently coalesce
+            // last-wins: refuse the whole sheet, save nothing.
+            if (parsed.containsKey(entry.learnerId)) {
+                throw new IllegalArgumentException(
+                        learnerName(entry.learnerId)
+                        + ": this learner appears twice on the sheet. Nothing was saved.");
+            }
             try {
                 parsed.put(entry.learnerId, MarksCalculator.parseScore(entry.scoreText));
             } catch (IllegalArgumentException e) {
@@ -172,8 +179,16 @@ public final class MarksRepository {
                     MarkEntity existing = db.marksDao().mark(accountId, learnerId,
                             selection.subjectId, selection.examId,
                             selection.yearId, selection.termId);
+                    // A tombstoned row is a pending delete: re-entering
+                    // the same score must queue an upsert that cancels
+                    // the delete, not read as "unchanged" while the
+                    // delete still syncs. Clearing an already-tombstoned
+                    // row is the true no-op.
                     boolean unchanged = (existing == null && score == null)
-                            || (existing != null && score != null
+                            || (existing != null && existing.isTombstone
+                                    && score == null)
+                            || (existing != null && !existing.isTombstone
+                                    && score != null
                                     && existing.score != null
                                     && Double.compare(existing.score, score) == 0);
                     if (unchanged) {
@@ -354,7 +369,14 @@ public final class MarksRepository {
                     String existingText = existing == null
                             || existing.remark == null
                             ? "" : existing.remark.trim();
-                    if (existingText.equals(text)) {
+                    // Same tombstone rule as marks: re-typing a cleared
+                    // remark must cancel the pending delete.
+                    boolean remarkUnchanged = existing == null
+                            ? text.isEmpty()
+                            : existing.isTombstone
+                                    ? text.isEmpty()
+                                    : existingText.equals(text);
+                    if (remarkUnchanged) {
                         result.unchanged++;
                         continue;
                     }
