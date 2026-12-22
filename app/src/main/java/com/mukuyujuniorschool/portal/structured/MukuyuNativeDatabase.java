@@ -43,9 +43,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase;
         HomeworkTaskEntity.class, HomeworkProgressEntity.class,
         SchoolEventEntity.class, TextbookAssignmentEntity.class,
         NotificationRecipientEntity.class, ParentMeetingRequestEntity.class,
-        QrParentFeedbackEntity.class, DocumentUploadEntity.class
+        QrParentFeedbackEntity.class, DocumentUploadEntity.class,
+        PathwayScoreEntity.class, TermAssessmentEntity.class,
+        LearnerYearPlacementEntity.class
     },
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 public abstract class MukuyuNativeDatabase extends RoomDatabase {
@@ -58,6 +60,7 @@ public abstract class MukuyuNativeDatabase extends RoomDatabase {
     public abstract AccountDao accountDao();
     public abstract SyncDao syncDao();
     public abstract V2Dao v2Dao();
+    public abstract V4Dao v4Dao();
 
     /**
      * v1 -> v2: store the two staff-scope sync entities v1 could not.
@@ -208,6 +211,51 @@ public abstract class MukuyuNativeDatabase extends RoomDatabase {
             db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_levels_color` TEXT");
             db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_position_color` TEXT");
             db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_cat_position_color` TEXT");
+        }
+    };
+
+    /** v4 -> v5: registry v3/v4 (pathway_scores, term_assessments,
+     * learner_year_placements), the 21 school_profile report fields,
+     * term_dates catNote/greeting, attendance year/term and the
+     * exams.code / academic_years.sort drops. Additive only: no
+     * existing row, pending outbox operation or PIN record is
+     * touched; the encrypted file migrates in place. */
+    public static final Migration MIGRATION_4_5 = new Migration(4, 5) {
+        @Override public void migrate(SupportSQLiteDatabase db) {
+            db.execSQL("CREATE TABLE IF NOT EXISTS `pathway_scores` (`learner_id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `arts_sports` REAL, `social_sciences` REAL, `stem` REAL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `year_id`, `term_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_pathway_scores_account_id_is_tombstone` ON `pathway_scores` (`account_id`, `is_tombstone`)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS `term_assessments` (`year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `exam_id` TEXT NOT NULL, `active` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`year_id`, `term_id`, `exam_id`), FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`term_id`) REFERENCES `terms`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`exam_id`) REFERENCES `exams`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_term_assessments_account_id_is_tombstone` ON `term_assessments` (`account_id`, `is_tombstone`)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS `learner_year_placements` (`learner_id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `grade_id` TEXT NOT NULL, `stream_id` TEXT NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `year_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_learner_year_placements_year_id_grade_id_stream_id` ON `learner_year_placements` (`year_id`, `grade_id`, `stream_id`)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_learner_year_placements_account_id_is_tombstone` ON `learner_year_placements` (`account_id`, `is_tombstone`)");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `requirements` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `greeting` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `home_note` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `public_base_url` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `logo_data` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_qr` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_subject_spotlight` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_previous_term` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_attendance` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_custom_remarks` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `term1_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `term2_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `term3_color` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `underline_cat_positions` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `cat_position_line_style` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_level_colors` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_primary_domain` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `report_backup_domain` TEXT");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_report_links_on_card` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_report_primary_link` INTEGER");
+            db.execSQL("ALTER TABLE `school_profile` ADD COLUMN `show_report_backup_link` INTEGER");
+            db.execSQL("ALTER TABLE `term_dates` ADD COLUMN `cat_note` TEXT");
+            db.execSQL("ALTER TABLE `term_dates` ADD COLUMN `greeting` TEXT");
+            db.execSQL("ALTER TABLE `daily_attendance` ADD COLUMN `year_id` TEXT");
+            db.execSQL("ALTER TABLE `daily_attendance` ADD COLUMN `term_id` TEXT");
+            db.execSQL("ALTER TABLE `exams` ADD COLUMN `code` TEXT");
+            db.execSQL("ALTER TABLE `academic_years` ADD COLUMN `sort_order` INTEGER NOT NULL DEFAULT 0");
         }
     };
 }

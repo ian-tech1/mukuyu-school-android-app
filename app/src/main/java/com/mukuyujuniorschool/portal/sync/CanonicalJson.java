@@ -136,4 +136,28 @@ public final class CanonicalJson {
     public static String rowHash(String[] allowList, JSONObject data) throws JSONException {
         return sha256Hex(canonicalize(projectRow(allowList, data)));
     }
+
+    /**
+     * Hash over the row exactly as received: every received field
+     * (including additive fields this client does not store yet)
+     * plus explicit nulls for allow-listed fields the sender
+     * omitted. The server hashes its full current allow-list, so
+     * verifying only the local subset made every additive server
+     * field a breaking change; verifying the received payload
+     * keeps integrity while unknown non-sensitive fields are
+     * stripped before storage.
+     */
+    public static String receivedRowHash(String[] allowList, JSONObject data)
+            throws JSONException {
+        JSONObject union = projectRow(allowList, data);
+        if (data != null) {
+            Iterator<String> keys = data.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                Object value = data.opt(key);
+                union.put(key, value == null ? JSONObject.NULL : value);
+            }
+        }
+        return sha256Hex(canonicalize(union));
+    }
 }

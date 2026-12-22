@@ -131,7 +131,9 @@ public final class AnalysisAnalytics {
         ctx.input = input;
         ctx.bands = OverviewAnalytics.bandsOf(input);
         ctx.subjects = OverviewAnalytics.sortedBySort(input.subjects);
-        ctx.exams = OverviewAnalytics.activeExams(input);
+        ctx.exams = OverviewAnalytics.activeExams(input,
+                scope.yearId != null ? scope.yearId : input.currentYearId,
+                scope.termId != null ? scope.termId : input.currentTermId);
         ctx.gradeNames = OverviewAnalytics.names(input.grades);
         ctx.streamNames = OverviewAnalytics.names(input.streams);
         ctx.subjectNames = OverviewAnalytics.names(input.subjects);

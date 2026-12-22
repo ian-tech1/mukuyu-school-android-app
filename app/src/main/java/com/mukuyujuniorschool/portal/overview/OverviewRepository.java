@@ -117,6 +117,7 @@ public final class OverviewRepository {
             OverviewAnalytics.NamedRow named =
                     new OverviewAnalytics.NamedRow(row.id, row.name);
             named.isCurrent = row.isCurrent;
+            named.sortOrder = row.sortOrder;
             if (row.isCurrent) input.currentYearId = row.id;
             input.years.add(named);
         }
@@ -151,6 +152,30 @@ public final class OverviewRepository {
                 }
             }
         }
+        try {
+            for (com.mukuyujuniorschool.portal.structured
+                    .TermAssessmentEntity row
+                    : db.v4Dao().allTermAssessments(accountId)) {
+                OverviewAnalytics.TermAssessmentRow assessment =
+                        new OverviewAnalytics.TermAssessmentRow();
+                assessment.yearId = row.yearId;
+                assessment.termId = row.termId;
+                assessment.examId = row.examId;
+                assessment.active = row.active;
+                input.termAssessments.add(assessment);
+            }
+            for (com.mukuyujuniorschool.portal.structured
+                    .LearnerYearPlacementEntity row
+                    : db.v4Dao().allPlacements(accountId)) {
+                OverviewAnalytics.PlacementRow placement =
+                        new OverviewAnalytics.PlacementRow();
+                placement.learnerId = row.learnerId;
+                placement.yearId = row.yearId;
+                placement.gradeId = row.gradeId;
+                placement.streamId = row.streamId;
+                input.placements.add(placement);
+            }
+        } catch (Exception ignored) { }
         for (TermEntity row : db.structureDao().terms(accountId)) {
             OverviewAnalytics.NamedRow named =
                     new OverviewAnalytics.NamedRow(row.id, row.name);

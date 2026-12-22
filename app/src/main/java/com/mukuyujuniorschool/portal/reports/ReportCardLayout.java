@@ -80,6 +80,12 @@ public final class ReportCardLayout {
         public String openingDate = "";
         public boolean showDates = true;
         public String catNote = "";
+        public String requirements = "";
+        public String greeting = "";
+        public String homeNote = "";
+        /** Band code -> 0xRRGGBB overrides (reportLevelColors). */
+        public java.util.Map<String, Integer> levelColors =
+                new java.util.HashMap<String, Integer>();
         public String gradeLevel = "";
         public String streamName = "";
         public String classTeacherLabel = "";
@@ -510,7 +516,7 @@ public final class ReportCardLayout {
                     : "points".equals(part[1]) ? card.colorPoints
                     : "levels".equals(part[1])
                         ? (part[2] != null
-                            ? ReportCardSpec.levelColor(part[2], card.bandCodes)
+                            ? levelColorFor(card, part[2])
                             : card.colorLevels)
                     : 0x555555;
             pen.text(part[0], cursor, y, "left",
@@ -905,8 +911,7 @@ public final class ReportCardLayout {
                 }
                 int color = "LEVEL".equals(headers[i])
                         && !values.get(i).isEmpty()
-                        ? ReportCardSpec.levelColor(values.get(i),
-                                card.bandCodes)
+                        ? levelColorFor(card, values.get(i))
                         : kinds[i] != null ? metricColor(card, kinds[i])
                         : ReportCardSpec.INK;
                 pen.color = color;
@@ -1069,6 +1074,26 @@ public final class ReportCardLayout {
         }
         pen.style = "normal";
         pen.color = ReportCardSpec.INK;
+        // Requirements / greeting / home note (term + profile),
+        // fitted above the parent signature line.
+        pen.font = "helvetica"; pen.style = "normal"; pen.size = 6.5;
+        pen.color = ReportCardSpec.INK;
+        double noteY = 188;
+        if (card.requirements != null
+                && !card.requirements.trim().isEmpty()) {
+            drawFitted(pen, card.requirements.trim(), 8, noteY, 210,
+                    6.5, 3.2, "normal");
+            noteY += 4;
+        }
+        if (card.greeting != null && !card.greeting.trim().isEmpty()) {
+            drawFitted(pen, card.greeting.trim(), 8, noteY, 210,
+                    6.5, 3.2, "normal");
+            noteY += 4;
+        }
+        if (card.homeNote != null && !card.homeNote.trim().isEmpty()) {
+            drawFitted(pen, card.homeNote.trim(), 8, noteY, 210,
+                    6.5, 3.2, "italic");
+        }
         pen.text("PARENT'S SIGN  ______________________________", 8, 200);
 
         pen.stroke = navy;
@@ -1087,7 +1112,7 @@ public final class ReportCardLayout {
             int metricColor = "POSITION".equals(label) ? card.colorPositions
                     : "TOTAL POINTS".equals(label) ? card.colorPoints
                     : "LEVEL".equals(label)
-                        ? ReportCardSpec.levelColor(value, card.bandCodes)
+                        ? levelColorFor(card, value)
                         : ReportCardSpec.INK;
             pen.font = "helvetica"; pen.style = "bold";
             pen.size = ("POSITION".equals(label)
@@ -1111,6 +1136,15 @@ public final class ReportCardLayout {
             }
         }
         return pen.ops;
+    }
+
+    static int levelColorFor(Card card, String code) {
+        if (code != null && card.levelColors != null) {
+            Integer override = card.levelColors.get(
+                    code.trim().toUpperCase(Locale.US));
+            if (override != null) return override.intValue();
+        }
+        return ReportCardSpec.levelColor(code, card.bandCodes);
     }
 
     private static int metricColor(Card card, String kind) {
@@ -1139,6 +1173,57 @@ public final class ReportCardLayout {
             out.append("Conduct ").append(conduct.trim());
         }
         return out.toString();
+    }
+
+    /** Website reportFootnote attendance part, incl. comment. */
+    public static String attendanceFootnote(Integer daysPresent,
+                                            Integer daysExpected,
+                                            String conduct, String comment) {
+        boolean hasContent = daysPresent != null || daysExpected != null
+                || (conduct != null && !conduct.trim().isEmpty())
+                || (comment != null && !comment.trim().isEmpty());
+        if (!hasContent) return "";
+        StringBuilder out = new StringBuilder("Attendance ")
+                .append(daysPresent == null ? "—" : daysPresent)
+                .append("/")
+                .append(daysExpected == null ? "—" : daysExpected);
+        if (conduct != null && !conduct.trim().isEmpty()) {
+            out.append(", Conduct ").append(conduct.trim());
+        }
+        if (comment != null && !comment.trim().isEmpty()) {
+            out.append(", ").append(comment.trim());
+        }
+        return out.toString();
+    }
+
+    /** Website spotlightLine over subject averages. */
+    public static String spotlightLine(
+            List<ReportCalculator.SubjectResult> subjects) {
+        String bestName = null, weakName = null;
+        double best = 0, weak = 0;
+        for (ReportCalculator.SubjectResult cell : subjects) {
+            if (cell.average == null) continue;
+            String name = cell.subject.name == null
+                    ? "Subject" : cell.subject.name;
+            if (bestName == null || cell.average > best
+                    || (cell.average == best
+                            && name.compareTo(bestName) < 0)) {
+                best = cell.average; bestName = name;
+            }
+            if (weakName == null || cell.average < weak
+                    || (cell.average == weak
+                            && name.compareTo(weakName) < 0)) {
+                weak = cell.average; weakName = name;
+            }
+        }
+        if (bestName == null) return "";
+        if (bestName.equals(weakName)) {
+            return "Best subject: " + bestName + " ("
+                    + Math.round(best) + ")";
+        }
+        return "Best subject: " + bestName + " (" + Math.round(best)
+                + ") · Needs attention: " + weakName + " ("
+                + Math.round(weak) + ")";
     }
 
     /**

@@ -231,6 +231,36 @@ public final class LearnerRepository {
         return LearnerYearFilter.options(probes);
     }
 
+    /**
+     * Learners placed in an academic year (learner_year_placements,
+     * registry v4), shown in their placement grade/stream for that
+     * year. Staff only; empty when placements have not synced.
+     */
+    public List<Summary> searchByPlacementYear(String yearId, int limit) {
+        LearnerPolicy.Actor actor = actor();
+        List<Summary> out = new ArrayList<Summary>();
+        if (!actor.isStaff() || yearId == null) return out;
+        java.util.Map<String, String> gradeNames = gradeNames();
+        java.util.Map<String, String> streamNames = streamNames();
+        try {
+            for (com.mukuyujuniorschool.portal.structured
+                    .LearnerYearPlacementEntity placement
+                    : db.v4Dao().placementsForYear(accountId, yearId)) {
+                if (out.size() >= Math.max(1, limit)) break;
+                LearnerEntity row = db.learnerDao().learner(
+                        accountId, placement.learnerId);
+                if (row == null || !isActive(row)) continue;
+                Summary summary = summary(row, gradeNames, streamNames);
+                summary.gradeId = placement.gradeId;
+                summary.gradeName = gradeNames.get(placement.gradeId);
+                summary.streamId = placement.streamId;
+                summary.streamName = streamNames.get(placement.streamId);
+                out.add(summary);
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
     public Detail detail(String learnerId) {
         LearnerPolicy.Actor actor = actor();
         LearnerEntity row = requireLearner(learnerId);

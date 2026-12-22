@@ -27,8 +27,30 @@ public final class NativeSyncContractFixtureTest {
         in.close();
         JSONObject contract = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
         assertEquals(1, contract.getInt("protocolVersion"));
-        assertEquals(1, contract.getInt("registryVersion"));
-        assertEquals(3, contract.getJSONArray("entities").length());
+        assertEquals(4, contract.getInt("registryVersion"));
+        assertEquals(34, contract.getJSONArray("entities").length());
+        // Pin entity + field lists against the live registry so
+        // fixture and code cannot drift apart again.
+        org.json.JSONArray entities = contract.getJSONArray("entities");
+        org.json.JSONObject fields = contract.getJSONObject("fields");
+        assertEquals(entities.length(),
+                com.mukuyujuniorschool.portal.sync.SyncEntityRegistry
+                        .all().size());
+        for (int i = 0; i < entities.length(); i++) {
+            String entity = entities.getString(i);
+            com.mukuyujuniorschool.portal.sync.SyncEntityRegistry
+                    .EntityDef def = com.mukuyujuniorschool.portal.sync
+                    .SyncEntityRegistry.get(entity);
+            assertNotNull(entity, def);
+            org.json.JSONArray expected = fields.getJSONArray(entity);
+            assertEquals(entity + " field count",
+                    def.fields.length, expected.length());
+            for (int j = 0; j < expected.length(); j++) {
+                assertEquals(entity + " field " + j,
+                        def.fields[j], expected.getString(j));
+            }
+        }
+        assertEquals(55, fields.getJSONArray("school_profile").length());
         JSONObject op = contract.getJSONObject("operationExample");
         assertEquals("marks", op.getString("entity"));
         assertEquals("upsert", op.getString("kind"));

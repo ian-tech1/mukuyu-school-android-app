@@ -5,27 +5,22 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * Client mirror of the server sync registry v2 (31 entities) (mukuyujs
- * src/lib/school/sync-registry.ts, tranche 2 S2): entity names, key
- * fields and field allow-lists used for inbound validation and row-hash
- * verification, plus the A2 structured table / primary-key columns each
- * entity lands in. Contract changes must be versioned on both sides,
- * never silent (design section 8.2). Unknown entities are never stored;
- * unknown or credential-shaped fields are rejected, never persisted.
- *
- * Known schema gaps vs A2 (documented, not hidden): term_notes
- * daysPresent/daysExpected/conduct, mark_controls detailed permission
- * flags, school_profile extras and learners roll/cohortYear have no A2
- * columns yet and are verified by hash but not column-stored.
- * role_access_policy lands in permission_snapshot.capabilities_json.
- * Every server registry entity (20) is mapped: guardian_contacts was
- * missing here and admission_number_settings had no table until
- * schema v2, so staff bootstrap rows for both were dropped and READY
- * failed with PARTIAL_SCOPE on a complete download.
+ * Client mirror of the server sync registry v4 (34 entities): entity
+ * names, key fields and field allow-lists used for inbound storage,
+ * plus the structured table / primary-key columns each entity lands
+ * in. Registry v3 added pathway_scores and the 21 school_profile
+ * report fields + term_dates catNote/greeting; v4 adds
+ * term_assessments and learner_year_placements (read-only).
+ * Unknown non-sensitive fields are stripped by RowApplier (never
+ * stored) and the row hash is verified over the received payload,
+ * so future additive server fields do not break this client;
+ * credential-shaped fields are still rejected outright. QR/link
+ * flags and domains are stored only: no QR or printed link is
+ * rendered and publicCode never syncs (Ian's deferred decision).
  */
 public final class SyncEntityRegistry {
     public static final int PROTOCOL_VERSION = 1;
-    public static final int REGISTRY_VERSION = 2;
+    public static final int REGISTRY_VERSION = 4;
 
     public static final class EntityDef {
         public final String entity;
@@ -78,7 +73,11 @@ public final class SyncEntityRegistry {
         }
         return lower.contains("password") || lower.contains("token")
                 || lower.contains("secret") || lower.contains("publiccode")
-                || lower.contains("public_code") || lower.contains("hash");
+                || lower.contains("public_code") || lower.contains("hash")
+                || lower.contains("credential") || lower.contains("apikey")
+                || lower.contains("api_key") || lower.contains("privatekey")
+                || lower.contains("private_key") || lower.contains("session")
+                || lower.contains("cookie") || lower.contains("otp");
     }
 
     /** Entity key: parts joined by | with % escaping, as on the server. */
@@ -123,7 +122,7 @@ public final class SyncEntityRegistry {
                 new String[]{"id"}, 11);
         add(map, "term_dates", "term_dates", new String[]{"yearId", "termId"},
                 new String[]{"yearId", "termId", "closingDate", "openingDate",
-                        "reportTitle", "requirements"},
+                        "reportTitle", "requirements", "catNote", "greeting"},
                 new String[]{"year_id", "term_id"}, 12);
         add(map, "grading_bands", "grading_bands", new String[]{"minScore"},
                 new String[]{"minScore", "code", "points", "subjectRemark",
@@ -173,7 +172,16 @@ public final class SyncEntityRegistry {
                         "showMarkPoints", "reportExamCount",
                         "reportMarksColor", "reportTotalMarksColor",
                         "reportPointsColor", "reportLevelsColor",
-                        "reportPositionColor", "reportCatPositionColor"},
+                        "reportPositionColor", "reportCatPositionColor",
+                        "requirements", "greeting", "homeNote",
+                        "publicBaseUrl", "logoData", "showQr",
+                        "showSubjectSpotlight", "showPreviousTerm",
+                        "showAttendance", "showCustomRemarks",
+                        "term1Color", "term2Color", "term3Color",
+                        "underlineCatPositions", "catPositionLineStyle",
+                        "reportLevelColors", "reportPrimaryDomain",
+                        "reportBackupDomain", "showReportLinksOnCard",
+                        "showReportPrimaryLink", "showReportBackupLink"},
                 new String[]{"id"}, 10);
         add(map, "role_access_policy", "permission_snapshot", new String[]{"id"},
                 new String[]{"id", "policy"},
@@ -250,6 +258,23 @@ public final class SyncEntityRegistry {
                         "sizeBytes", "contentHash", "visibility", "learnerId",
                         "uploadedBy", "createdAt"},
                 new String[]{"id"}, 39);
+        // --- Registry v3: official KJSEA pathway scores (read-only).
+        add(map, "pathway_scores", "pathway_scores",
+                new String[]{"learnerId", "yearId", "termId"},
+                new String[]{"learnerId", "yearId", "termId", "artsSports",
+                        "socialSciences", "stem"},
+                new String[]{"learner_id", "year_id", "term_id"}, 34);
+        // --- Registry v4: per-period CAT selection + historical
+        // placements (read-only; field lists from the server tables
+        // term_assessments / learner_year_placements, no credentials).
+        add(map, "term_assessments", "term_assessments",
+                new String[]{"yearId", "termId", "examId"},
+                new String[]{"yearId", "termId", "examId", "active"},
+                new String[]{"year_id", "term_id", "exam_id"}, 13);
+        add(map, "learner_year_placements", "learner_year_placements",
+                new String[]{"learnerId", "yearId"},
+                new String[]{"learnerId", "yearId", "gradeId", "streamId"},
+                new String[]{"learner_id", "year_id"}, 22);
         return map;
     }
 

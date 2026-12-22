@@ -20,9 +20,9 @@ public final class RegistryV2Test {
             "parent_meeting_requests", "qr_parent_feedback", "documents"};
 
     @Test
-    public void registryDeclaresV2WithAllElevenEntitiesMapped() {
-        assertEquals(2, SyncEntityRegistry.REGISTRY_VERSION);
-        assertEquals(31, SyncEntityRegistry.all().size());
+    public void registryDeclaresV4WithAllEntitiesMapped() {
+        assertEquals(4, SyncEntityRegistry.REGISTRY_VERSION);
+        assertEquals(34, SyncEntityRegistry.all().size());
         for (String entity : V2) {
             SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(entity);
             assertNotNull(entity, def);
@@ -127,7 +127,7 @@ public final class RegistryV2Test {
         JSONObject body = new JSONObject(transport.bodies.get(0));
         assertFalse(body.has("password"));
         assertFalse(body.has("email"));
-        assertEquals(2, body.getInt("registryVersion"));
+        assertEquals(4, body.getInt("registryVersion"));
     }
 
     @Test
@@ -154,22 +154,22 @@ public final class RegistryV2Test {
     }
 
     @Test
-    public void bootstrapAndPullDeclareRegistryVersion2() throws Exception {
+    public void bootstrapAndPullDeclareRegistryVersion4() throws Exception {
         CookieTransport transport = new CookieTransport();
         NativeSyncClient client = new NativeSyncClient(transport);
         transport.next = json(200, "{\"epoch\":1,\"snapshotSeq\":1,"
-                + "\"dataScopeVersion\":\"s\",\"registryVersion\":2,"
+                + "\"dataScopeVersion\":\"s\",\"registryVersion\":4,"
                 + "\"rows\":[],\"nextCursor\":null,\"complete\":true,"
                 + "\"counts\":{},\"manifestHash\":\"m\",\"pageHash\":\"p\"}");
         client.bootstrap("tok", null, 500, null);
-        assertEquals(2, new JSONObject(transport.bodies.get(0))
+        assertEquals(4, new JSONObject(transport.bodies.get(0))
                 .getInt("registryVersion"));
         transport.next = json(200, "{\"epoch\":1,\"changes\":[],"
                 + "\"nextSeq\":1,\"highWaterSeq\":1,\"hasMore\":false,"
                 + "\"directives\":[],\"dataScopeVersion\":\"s\","
                 + "\"capabilityVersion\":\"c\",\"pageHash\":\"p\"}");
         client.pull("tok", 0, null, null, 500);
-        assertEquals(2, new JSONObject(transport.bodies.get(1))
+        assertEquals(4, new JSONObject(transport.bodies.get(1))
                 .getInt("registryVersion"));
     }
 }

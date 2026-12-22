@@ -334,7 +334,8 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                 return new AttendanceRepository(database(), accountId, schoolId)
                         .saveRegister(selection.gradeId, selection.streamId,
                                 selection.date, entries,
-                                AttendanceRepository.todayNairobi());
+                                AttendanceRepository.todayNairobi(),
+                                selection.yearId, selection.termId);
             }
         }, callback);
     }

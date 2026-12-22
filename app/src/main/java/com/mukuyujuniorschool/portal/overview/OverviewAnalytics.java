@@ -165,7 +165,25 @@ public final class OverviewAnalytics {
         public String dueDate;
     }
 
+    public static final class TermAssessmentRow {
+        public String yearId;
+        public String termId;
+        public String examId;
+        public boolean active;
+    }
+
+    public static final class PlacementRow {
+        public String learnerId;
+        public String yearId;
+        public String gradeId;
+        public String streamId;
+    }
+
     public static final class Input {
+        public List<TermAssessmentRow> termAssessments =
+                new ArrayList<TermAssessmentRow>();
+        public List<PlacementRow> placements =
+                new ArrayList<PlacementRow>();
         public List<LearnerRow> learners = new ArrayList<LearnerRow>();
         public List<MarkRow> marks = new ArrayList<MarkRow>();
         public List<AttendanceRow> attendance = new ArrayList<AttendanceRow>();
@@ -443,9 +461,37 @@ public final class OverviewAnalytics {
         return out;
     }
 
-    /** Portal activeExamsForPeriod without termAssessments in Room. */
     static List<NamedRow> activeExams(Input input) {
+        return activeExams(input, input.currentYearId, input.currentTermId);
+    }
+
+    /**
+     * Portal activeExamsForPeriod: when term_assessments are
+     * configured for the period, only active exams count; none
+     * configured means every exam (website rule).
+     */
+    static List<NamedRow> activeExams(Input input, String yearId,
+                                      String termId) {
         List<NamedRow> all = sortedBySort(input.exams);
+        if (yearId != null && termId != null
+                && input.termAssessments != null) {
+            Set<String> configured = new HashSet<String>();
+            Set<String> activeIds = new HashSet<String>();
+            for (TermAssessmentRow row : input.termAssessments) {
+                if (yearId.equals(row.yearId)
+                        && termId.equals(row.termId)) {
+                    configured.add(row.examId);
+                    if (row.active) activeIds.add(row.examId);
+                }
+            }
+            if (!configured.isEmpty()) {
+                List<NamedRow> active = new ArrayList<NamedRow>();
+                for (NamedRow exam : all) {
+                    if (activeIds.contains(exam.id)) active.add(exam);
+                }
+                return active;
+            }
+        }
         List<NamedRow> active = new ArrayList<NamedRow>();
         for (NamedRow exam : all) if (exam.active) active.add(exam);
         return active.isEmpty() ? all : active;
@@ -516,6 +562,32 @@ public final class OverviewAnalytics {
                 || input.currentYearId == null
                 || yearId.equals(input.currentYearId);
         List<LearnerRow> out = new ArrayList<LearnerRow>();
+        // Explicit placements (registry v4) win over live class and
+        // over mark stamps, exactly as website learnersForYear.
+        Map<String, PlacementRow> placed =
+                new HashMap<String, PlacementRow>();
+        if (yearId != null && input.placements != null) {
+            for (PlacementRow row : input.placements) {
+                if (yearId.equals(row.yearId)) {
+                    placed.put(row.learnerId, row);
+                }
+            }
+        }
+        if (!placed.isEmpty()) {
+            for (LearnerRow learner : input.learners) {
+                PlacementRow placement = placed.get(learner.id);
+                if (placement != null) {
+                    LearnerRow copy = learner.copy();
+                    copy.gradeId = placement.gradeId;
+                    copy.streamId = placement.streamId;
+                    out.add(copy);
+                } else if (activeYear) {
+                    out.add(learner);
+                }
+                // No placement in a non-active year: not in cohort.
+            }
+            return out;
+        }
         if (activeYear) {
             for (LearnerRow learner : input.learners) out.add(learner);
             return out;
@@ -740,7 +812,9 @@ public final class OverviewAnalytics {
         ctx.scope = scope;
         ctx.bands = bandsOf(input);
         ctx.subjects = sortedBySort(input.subjects);
-        ctx.exams = activeExams(input);
+        ctx.exams = activeExams(input, scope.yearId != null
+                ? scope.yearId : input.currentYearId,
+                scope.termId != null ? scope.termId : input.currentTermId);
         ctx.gradeNames = names(input.grades);
         ctx.streamNames = names(input.streams);
         ctx.subjectNames = names(input.subjects);

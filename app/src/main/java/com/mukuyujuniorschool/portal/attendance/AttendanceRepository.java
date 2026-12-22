@@ -86,10 +86,36 @@ public final class AttendanceRepository {
      * Save a register. entries maps learnerId -> status (null/blank =
      * leave unmarked). All statuses validated before anything saves.
      */
+    public SaveResult saveRegister(String gradeId, String streamId,
+                                   String date,
+                                   Map<String, String> entries,
+                                   String today) {
+        // Legacy callers without a period: fall back to the synced
+        // active period so the payload still carries year/term.
+        com.mukuyujuniorschool.portal.structured.SchoolProfileEntity profile =
+                db.structureDao().schoolProfile(accountId);
+        return saveRegister(gradeId, streamId, date, entries, today,
+                profile == null ? null : profile.activeYearId,
+                profile == null ? null : profile.activeTermId);
+    }
+
+    /**
+     * Save with the selected period. yearId/termId are required by
+     * the server push contract; a register without them was queued
+     * locally and rejected on every sync, so saving without a
+     * period now fails here with a clear message instead.
+     */
     public SaveResult saveRegister(final String gradeId, final String streamId,
                                    final String date,
                                    final Map<String, String> entries,
-                                   final String today) {
+                                   final String today,
+                                   final String yearId, final String termId) {
+        if (yearId == null || yearId.trim().isEmpty()
+                || termId == null || termId.trim().isEmpty()) {
+            throw new IllegalArgumentException(
+                    "Choose the academic year and term for this register "
+                            + "before saving.");
+        }
         validateDate(date, today);
         for (Map.Entry<String, String> entry : entries.entrySet()) {
             String status = entry.getValue();
@@ -114,7 +140,9 @@ public final class AttendanceRepository {
                         result.unmarked++;
                         continue;
                     }
-                    if (existing != null && status.equals(existing.status)) {
+                    if (existing != null && status.equals(existing.status)
+                            && yearId.equals(existing.yearId)
+                            && termId.equals(existing.termId)) {
                         result.unchanged++;
                         continue;
                     }
@@ -125,6 +153,8 @@ public final class AttendanceRepository {
                     row.status = status;
                     row.gradeId = gradeId;
                     row.streamId = streamId;
+                    row.yearId = yearId;
+                    row.termId = termId;
                     row.schoolId = schoolId;
                     row.accountId = accountId;
                     row.isTombstone = false;
@@ -137,6 +167,8 @@ public final class AttendanceRepository {
                     try {
                         data.put("learnerId", learnerId);
                         data.put("attendanceDate", date);
+                        data.put("yearId", yearId);
+                        data.put("termId", termId);
                         data.put("gradeId", gradeId);
                         data.put("streamId", streamId);
                         data.put("status", status);
@@ -199,6 +231,8 @@ public final class AttendanceRepository {
             row.note = text(cursor, "note");
             row.gradeId = text(cursor, "grade_id");
             row.streamId = text(cursor, "stream_id");
+            row.yearId = text(cursor, "year_id");
+            row.termId = text(cursor, "term_id");
             row.schoolId = text(cursor, "school_id");
             row.accountId = accountId;
             row.serverVersion = cursor.getLong(

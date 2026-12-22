@@ -21,4 +21,7 @@ public final class DailyAttendanceEntity extends SyncMeta {
     @Nullable @ColumnInfo(name = "note") public String note;
     @Nullable @ColumnInfo(name = "grade_id") public String gradeId;
     @Nullable @ColumnInfo(name = "stream_id") public String streamId;
+    // Schema v5: period the register belongs to (server requires it).
+    @Nullable @ColumnInfo(name = "year_id") public String yearId;
+    @Nullable @ColumnInfo(name = "term_id") public String termId;
 }

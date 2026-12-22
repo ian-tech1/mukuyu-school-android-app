@@ -18,4 +18,5 @@ public final class ExamEntity extends SyncMeta {
     @NonNull @ColumnInfo(name = "name") public String name = "";
     @ColumnInfo(name = "sort_order") public int sortOrder;
     @ColumnInfo(name = "is_active") public boolean isActive;
+    @Nullable @ColumnInfo(name = "code") public String code;
 }
