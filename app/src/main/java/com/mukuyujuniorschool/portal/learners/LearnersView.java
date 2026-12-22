@@ -822,7 +822,9 @@ public final class LearnersView extends ScrollView {
         CheckBox selectAll = new CheckBox(getContext());
         selectAll.setContentDescription("Select all learners shown");
         selectAll.setLayoutParams(new LinearLayout.LayoutParams(
-                dp(40), LinearLayout.LayoutParams.WRAP_CONTENT));
+                dp(com.mukuyujuniorschool.portal.shell
+                        .DesktopTableGeometry.LEARNERS_COLUMN_DP[0]),
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         boolean allSelected = !shown.isEmpty();
         for (LearnerRepository.Summary summary : shown) {
             if (!selectedIds.contains(summary.id)) allSelected = false;
@@ -843,13 +845,18 @@ public final class LearnersView extends ScrollView {
                 renderResults();
             }
         });
+        // One shared column geometry for header and body
+        // (DesktopTableGeometry): Name is a fixed column, not
+        // weighted independently in header and body.
+        int[] learnerCols = com.mukuyujuniorschool.portal.shell
+                .DesktopTableGeometry.LEARNERS_COLUMN_DP;
         header.addView(selectAll);
-        header.addView(tableHead("No.", 44));
-        header.addView(tableHead("Name", 0));
-        header.addView(tableHead("Admission no.", 112));
-        header.addView(tableHead("Entry cohort", 132));
-        header.addView(tableHead("Gender", 72));
-        header.addView(tableHead("Report code", 92));
+        header.addView(tableHead("No.", learnerCols[1]));
+        header.addView(tableHead("Name", learnerCols[2]));
+        header.addView(tableHead("Admission no.", learnerCols[3]));
+        header.addView(tableHead("Entry cohort", learnerCols[4]));
+        header.addView(tableHead("Gender", learnerCols[5]));
+        header.addView(tableHead("Report code", learnerCols[6]));
         // Portal table scrolls sideways on phone width instead of
         // squishing the Name column to nothing.
         LinearLayout tableColumn = new LinearLayout(getContext());
@@ -867,7 +874,8 @@ public final class LearnersView extends ScrollView {
             CheckBox select = new CheckBox(getContext());
             select.setContentDescription("Select " + summary.fullName);
             select.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(40), LinearLayout.LayoutParams.WRAP_CONTENT));
+                    dp(learnerCols[0]),
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
             select.setChecked(selectedIds.contains(summary.id));
             select.setOnClickListener(new OnClickListener() {
                 @Override public void onClick(View v) {
@@ -882,7 +890,7 @@ public final class LearnersView extends ScrollView {
             cells.addView(select);
             cells.addView(tableCell(summary.roll == null
                     || summary.roll.trim().isEmpty() ? "\u2014"
-                    : summary.roll.trim(), 44));
+                    : summary.roll.trim(), learnerCols[1]));
             LinearLayout nameCell = new LinearLayout(getContext());
             nameCell.setOrientation(LinearLayout.VERTICAL);
             TextView nameView = PortalUi.bodySemibold(getContext(),
@@ -913,16 +921,19 @@ public final class LearnersView extends ScrollView {
                         LinearLayout.LayoutParams.WRAP_CONTENT));
                 nameCell.addView(classLine);
             }
-            cells.addView(nameCell, PortalUi.weighted());
+            nameCell.setLayoutParams(new LinearLayout.LayoutParams(
+                    dp(learnerCols[2]),
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            cells.addView(nameCell);
             cells.addView(tableCell(summary.provisionalAdmission
-                    ? "On sync" : summary.admissionNumber, 112));
+                    ? "On sync" : summary.admissionNumber, learnerCols[3]));
             cells.addView(tableCell(summary.cohortYear == null
                     || summary.cohortYear.trim().isEmpty() ? "\u2014"
                     : "Grade 7\u20139 entry "
-                            + summary.cohortYear.trim(), 132));
+                            + summary.cohortYear.trim(), learnerCols[4]));
             cells.addView(tableCell(summary.gender == null ? "\u2014"
-                    : summary.gender, 72));
-            cells.addView(tableCell("Online only", 92));
+                    : summary.gender, learnerCols[5]));
+            cells.addView(tableCell("Online only", learnerCols[6]));
             row.addView(cells);
             row.setOnClickListener(new OnClickListener() {
                 @Override public void onClick(View v) {
@@ -938,7 +949,9 @@ public final class LearnersView extends ScrollView {
                 new android.widget.HorizontalScrollView(getContext());
         tableScroll.setHorizontalScrollBarEnabled(false);
         tableScroll.addView(tableColumn, new android.view.ViewGroup.LayoutParams(
-                dp(696), android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+                dp(com.mukuyujuniorschool.portal.shell
+                        .DesktopTableGeometry.learnersTableWidthDp()),
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         resultsColumn.addView(tableScroll);
         TextView count = PortalUi.muted(getContext(),
                 results.size() + (results.size() == 1 ? " learner" : " learners")
