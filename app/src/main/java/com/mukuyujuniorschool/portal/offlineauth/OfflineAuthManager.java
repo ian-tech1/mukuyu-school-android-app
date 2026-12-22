@@ -136,6 +136,60 @@ public final class OfflineAuthManager {
         return storage.get(RECORD_KEY) != null;
     }
 
+    /** Production PIN-verifier state, without exposing PIN/key material. */
+    public enum VerifierStatus {
+        VALID,
+        /** No production verifier record (a Room marker alone is not one). */
+        MISSING,
+        /** Record present but undecodable or structurally invalid. */
+        CORRUPT,
+        /** Verifier belongs to a different account. */
+        ACCOUNT_MISMATCH,
+        /** Device key-wrap unavailable: wrapped DEK cannot be unwrapped. */
+        KEY_UNAVAILABLE
+    }
+
+    /**
+     * Verify the real account-bound PIN credential exists and its
+     * device key-wrap is available. Does not need (or reveal) the PIN:
+     * the outer wrap is removed and only the inner wrapped-DEK length
+     * is checked, then wiped. Fail-closed on every anomaly.
+     */
+    public synchronized VerifierStatus verifierStatus(String expectedAccountId) {
+        String encoded = storage.get(RECORD_KEY);
+        if (encoded == null) return VerifierStatus.MISSING;
+        Record record;
+        try {
+            record = Record.decode(encoded);
+        } catch (RuntimeException corrupt) {
+            return VerifierStatus.CORRUPT;
+        }
+        if (expectedAccountId == null || expectedAccountId.isEmpty()
+                || !expectedAccountId.equals(record.accountId)) {
+            return VerifierStatus.ACCOUNT_MISMATCH;
+        }
+        // checkValue = [ivLen][iv][CHECK_CONSTANT + GCM tag]
+        if (record.checkValue == null
+                || record.checkValue.length != 1 + IV_BYTES
+                        + CHECK_CONSTANT.length + TAG_BITS / 8
+                || record.wrappedDek == null || record.wrappedDek.length == 0) {
+            return VerifierStatus.CORRUPT;
+        }
+        byte[] pinWrappedDek = null;
+        try {
+            pinWrappedDek = outerWrap.unwrap(record.wrappedDek);
+        } catch (GeneralSecurityException | RuntimeException unavailable) {
+            return VerifierStatus.KEY_UNAVAILABLE;
+        } finally {
+            if (pinWrappedDek != null) Arrays.fill(pinWrappedDek, (byte) 0);
+        }
+        // Inner value = [ivLen][iv][DEK + GCM tag]
+        if (pinWrappedDek.length != 1 + IV_BYTES + DEK_BYTES + TAG_BITS / 8) {
+            return VerifierStatus.CORRUPT;
+        }
+        return VerifierStatus.VALID;
+    }
+
     /** Account the enrolled PIN belongs to, or null when not enrolled. */
     public String enrolledAccountIdOrNull() {
         String encoded = storage.get(RECORD_KEY);
