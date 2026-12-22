@@ -71,14 +71,29 @@ public final class OfflineSupport {
 
     /** Return true only when the requested feature is allowed to make a network call now. */
     public static boolean allowNetworkCall(Context context, OfflineCacheStore store, Feature feature) {
-        if (canRunOffline(feature) && hasUsableOfflineData(store)) return false;
+        // Features that cannot run offline (e.g. SYNC) never need the
+        // expensive usable-snapshot decrypt/validate check.
+        if (!canRunOffline(feature)) return isOnline(context);
+        if (hasUsableOfflineData(store)) return false;
         return isOnline(context);
     }
 
     /** Return the live URL, or null when MainActivity must open the native offline surface. */
     public static String decidePortalUrl(Context context, OfflineCacheStore store, String liveUrl) {
-        if (shouldUseOfflineMode(context, store) && hasUsableOfflineData(store)) return null;
-        if (isOnline(context)) return liveUrl != null ? liveUrl : PortalOriginPolicy.PRIMARY_PORTAL_URL;
+        // Online fast path (ANR fix, 2026-12-22): routing must never
+        // decrypt/validate the multi-MB authorized workspace on the
+        // caller's thread. Previously shouldUseOfflineMode() checked
+        // hasUsableOfflineData() first even when online, so every cold
+        // start after the authorization-save fix decrypted the envelope
+        // repeatedly on the main thread and Android showed
+        // "app isn't responding" on Ian's Redmi 14C. Online always
+        // opens the live portal; offline returns null and the caller
+        // checks cached data on a background executor.
+        return decidePortalUrlForOnline(isOnline(context), liveUrl);
+    }
+
+    static String decidePortalUrlForOnline(boolean online, String liveUrl) {
+        if (online) return liveUrl != null ? liveUrl : PortalOriginPolicy.PRIMARY_PORTAL_URL;
         return null;
     }
 
