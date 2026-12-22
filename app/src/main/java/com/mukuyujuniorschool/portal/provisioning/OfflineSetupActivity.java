@@ -95,6 +95,17 @@ public final class OfflineSetupActivity extends Activity {
             // post-enrolment flags/scheduler are in place and offer the
             // native shell. This never runs before a READY first sync.
             enableFlagsAndSchedule();
+            // Already authenticated (live cached session from online
+            // sign-in or a recent PIN unlock): open the shell directly.
+            // No repeated offline PIN/password just because connectivity
+            // dropped or the user re-entered the app. The PIN is asked
+            // again only when the session has lapsed or after sign-out.
+            if (authManager().validateSession(state.accountId, null,
+                    state.role) == OfflineAuthManager.SessionStatus.VALID) {
+                openShellHome(state.accountId, state.role);
+                finish();
+                return;
+            }
             showPinUnlock(state);
             return;
         }
@@ -152,11 +163,7 @@ public final class OfflineSetupActivity extends Activity {
                         char[] pin = pinField.getText().toString()
                                 .toCharArray();
                         pinField.setText("");
-                        OfflineAuthManager authManager =
-                                new OfflineAuthManager(
-                                        new SharedPreferencesOfflineAuthStorage(this),
-                                        new KeystoreOuterWrap(),
-                                        new AndroidAuthClock());
+                        OfflineAuthManager authManager = authManager();
                         OfflineAuthManager.UnlockResult result;
                         try {
                             result = authManager.unlock(pin);
@@ -888,7 +895,22 @@ public final class OfflineSetupActivity extends Activity {
         secondaryButton.setOnClickListener(view -> finish());
     }
 
+    private OfflineAuthManager authManager() {
+        return new OfflineAuthManager(
+                new SharedPreferencesOfflineAuthStorage(this),
+                new KeystoreOuterWrap(),
+                new AndroidAuthClock());
+    }
+
     private void showReady(final String accountId, final String role, String message) {
+        // READY was just verified for this enrolled device (online
+        // sign-in / PIN enrolment / stored-token resume): cache the scoped
+        // session so opening the shell, and later online<->offline
+        // switches, never demand a separate offline password. Fails
+        // closed inside establishSession if scope/window do not match.
+        if (accountId != null) {
+            authManager().establishSession(accountId, null, role);
+        }
         showStatusScreen();
         setStatus("Offline mode ready", message, false);
         primaryButton.setText("Open offline app");

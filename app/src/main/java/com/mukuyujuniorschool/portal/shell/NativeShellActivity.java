@@ -6,8 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
-import android.net.ConnectivityManager;
-import android.net.NetworkInfo;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -100,6 +98,11 @@ public final class NativeShellActivity extends Activity {
     private TextView headerTerm;
     private TextView headerModule;
     private TextView headerNotifBadge;
+    private LinearLayout headerNetworkPill;
+    private View headerNetworkDot;
+    private TextView headerNetworkLabel;
+    private com.mukuyujuniorschool.portal.sync.ConnectivityWatcher
+            connectivityWatcher;
     private TextView headerNewsBadge;
     private int unreadNotifications;
     private int unreadNewsletters;
@@ -280,12 +283,76 @@ public final class NativeShellActivity extends Activity {
         if (backdrop != null) {
             backdrop.setMotionEnabled(PortalUi.motionEnabled(this));
         }
+        // Automatic online/offline switching while the shell is open:
+        // debounced connectivity + API-health transitions update the
+        // header pill/banner in place and auto-sync on reconnect,
+        // preserving the current route, selection and unsaved input.
+        if (connectivityWatcher == null) {
+            connectivityWatcher =
+                    new com.mukuyujuniorschool.portal.sync
+                            .ConnectivityWatcher(this,
+                                    this::onLinkTransition);
+        }
+        connectivityWatcher.start();
     }
 
     @Override
     protected void onPause() {
+        if (connectivityWatcher != null) connectivityWatcher.stop();
         if (backdrop != null) backdrop.stop();
         super.onPause();
+    }
+
+    /**
+     * Stable connectivity transition (already debounced + health-
+     * checked by ConnectivityWatcher). The current screen is NOT
+     * rebuilt: route, selection, scroll and any unsaved input survive
+     * the switch; only the network pill, sync banner and (on the sync
+     * centre itself) the diagnostics refresh. Reconnect schedules one
+     * sync through the existing SyncScheduler/outbox path.
+     */
+    private void onLinkTransition(
+            com.mukuyujuniorschool.portal.sync.ConnectivityStateMachine
+                    .Transition transition) {
+        online = transition.to == com.mukuyujuniorschool.portal.sync
+                .ConnectivityStateMachine.LinkState.ONLINE;
+        updateNetworkPill();
+        if (transition.syncNow()) {
+            com.mukuyujuniorschool.portal.sync.SyncScheduler
+                    .scheduleSyncSoon(this);
+        }
+        refreshSyncStatus();
+        if (isSyncRoute(selectedRouteKey)) {
+            selectRoute(selectedRouteKey, false);
+        }
+        showMessage(com.mukuyujuniorschool.portal.sync
+                .ConnectivityStateMachine.userMessage(
+                        transition.to == com.mukuyujuniorschool.portal.sync
+                                .ConnectivityStateMachine.LinkState.ONLINE
+                                ? com.mukuyujuniorschool.portal.sync
+                                        .ConnectivityStateMachine
+                                        .FailureKind.NONE
+                                : transition.failure));
+    }
+
+    /** Repaint the retained header network pill for the live state. */
+    private void updateNetworkPill() {
+        if (headerNetworkPill == null) return;
+        int colour = online ? BrandTokens.GOOD : BrandTokens.WARN;
+        headerNetworkPill.setBackground(PortalUi.rounded(
+                BrandTokens.withAlpha(colour, online ? 13 : 26),
+                BrandTokens.withAlpha(colour, online ? 64 : 77),
+                999, this));
+        headerNetworkPill.setContentDescription(
+                online ? "Network online" : "Offline");
+        if (headerNetworkDot != null) {
+            headerNetworkDot.setBackground(
+                    PortalUi.rounded(colour, 0, 999, this));
+        }
+        if (headerNetworkLabel != null) {
+            headerNetworkLabel.setText(online ? "Network" : "Offline");
+            headerNetworkLabel.setTextColor(colour);
+        }
     }
 
     @Override
@@ -2071,6 +2138,18 @@ public final class NativeShellActivity extends Activity {
                         ShellSyncStatusMapper.blockedCount(data.status));
                 String detail = SyncStatusFormatter.lastSyncLine(
                         ShellSyncStatusMapper.lastSyncEpochMs(data.status))
+                        + (data.status == null ? ""
+                                : "\nPending " + data.status.pending
+                                        + " \u00b7 Failed " + data.status.failed
+                                        + " \u00b7 Conflicts "
+                                        + data.status.conflicts
+                                        + " \u00b7 Blocked "
+                                        + data.status.blocked
+                                        + (data.status.lastAttemptAt == null
+                                                ? ""
+                                                : "\nLast attempt "
+                                                        + data.status
+                                                                .lastAttemptAt))
                         + (online ? "" : "\nOffline: changes stay safely on "
                                 + "this device until you reconnect.");
                 // Surface the real reason, never silent waiting.
@@ -2244,6 +2323,7 @@ public final class NativeShellActivity extends Activity {
         // semibold, 8dp dot, good/25 border + good/5 bg online,
         // warn/30 + warn/10 offline. Label always shown.
         LinearLayout network = PortalUi.row(this);
+        headerNetworkPill = network;
         network.setGravity(Gravity.CENTER);
         network.setBackground(PortalUi.rounded(
                 BrandTokens.withAlpha(online ? BrandTokens.GOOD
@@ -2256,11 +2336,13 @@ public final class NativeShellActivity extends Activity {
         network.setContentDescription(online ? "Network online"
                 : "Offline");
         View dot = new View(this);
+        headerNetworkDot = dot;
         dot.setBackground(PortalUi.rounded(
                 online ? BrandTokens.GOOD : BrandTokens.WARN, 0, 999, this));
         network.addView(dot, new LinearLayout.LayoutParams(dp(8), dp(8)));
         if (!compactNetwork) {
             TextView networkLabel = new TextView(this);
+            headerNetworkLabel = networkLabel;
             networkLabel.setText(online ? "Network" : "Offline");
             networkLabel.setTextSize(11);
             networkLabel.setTypeface(PortalUi.sans(this, 600));
@@ -2623,15 +2705,11 @@ public final class NativeShellActivity extends Activity {
     }
 
     private boolean isOnlineNow() {
-        try {
-            ConnectivityManager manager =
-                    (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (manager == null) return false;
-            NetworkInfo info = manager.getActiveNetworkInfo();
-            return info != null && info.isConnected();
-        } catch (RuntimeException failure) {
-            return false;
-        }
+        // Validated internet only: a captive portal / dead Wi-Fi must
+        // read as offline, not "Network" (shared check with
+        // MainActivity via ConnectivityWatcher).
+        return com.mukuyujuniorschool.portal.sync.ConnectivityWatcher
+                .hasValidatedInternet(this);
     }
 
     private void buildBottomBar() {

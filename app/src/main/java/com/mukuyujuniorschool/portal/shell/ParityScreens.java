@@ -1920,7 +1920,10 @@ final class ParityScreens {
             AnalysisAnalytics.Result result) {
         return result.termLabel + " · " + result.yearLabel + " · "
                 + (state.examId == null ? "Average of CATs"
-                        : result.examLabel);
+                        : result.examLabel)
+                + " · Ranked by "
+                + ("points".equals(state.rankingMode)
+                        ? "total subject points" : "total marks");
     }
 
     private LinearLayout analysisDownloadPanel(
@@ -2053,6 +2056,10 @@ final class ParityScreens {
             footer = com.mukuyujuniorschool.portal.parity.ExportSheets
                     .analyticsLines(kpiLines, result.subjectMeans,
                             result.streamMeans);
+            // Subject positions follow the position-by selector,
+            // exactly as previewed in the Preview tab.
+            footer.addAll(AnalysisAnalytics
+                    .subjectPositionLines(result));
         }
         final com.mukuyujuniorschool.portal.reports.MarkListFileWriter
                 .Sheet sheet = com.mukuyujuniorschool.portal.parity
@@ -2238,6 +2245,21 @@ final class ParityScreens {
         PortalUi.topMargin(review, 12);
         trendCard.addView(review);
         analytics.addView(trendCard);
+        // Subject positions (ranked by the position-by selector);
+        // the same lines ride the PDF/XLSX analytics footer.
+        LinearLayout positionsCard = analysisSubCard(null, true);
+        TextView positionsTitle = PortalUi.bodySemibold(host,
+                "Subject positions");
+        positionsTitle.setTextColor(BrandTokens.NAVY);
+        positionsCard.addView(positionsTitle);
+        for (String line : AnalysisAnalytics
+                .subjectPositionLines(result)) {
+            TextView positionLine = PortalUi.muted(host, line);
+            positionLine.setTextSize(12);
+            PortalUi.topMargin(positionLine, 4);
+            positionsCard.addView(positionLine);
+        }
+        analytics.addView(positionsCard);
         panel.addView(analytics);
 
         TextView rowsTitle = PortalUi.serifHeading(host,

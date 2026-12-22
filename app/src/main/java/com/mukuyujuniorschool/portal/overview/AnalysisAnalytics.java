@@ -9,7 +9,6 @@ import com.mukuyujuniorschool.portal.overview.OverviewAnalytics.NamedRow;
 import com.mukuyujuniorschool.portal.overview.OverviewAnalytics.Row;
 import com.mukuyujuniorschool.portal.overview.OverviewAnalytics.Section;
 import com.mukuyujuniorschool.portal.overview.OverviewAnalytics.Tile;
-import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import com.mukuyujuniorschool.portal.parity.ParityAnalytics;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -57,6 +56,27 @@ public final class AnalysisAnalytics {
         public List<String> subjectLevels = new ArrayList<String>();
     }
 
+    /**
+     * Subject position (portal subject-position.ts
+     * rankSubjectsByMean, carried in the merit PDF analytics):
+     * subjects ranked by descending mean with competition ties;
+     * unscored subjects are unranked (position 0, shown "—") and
+     * sort last by name. The ranking basis follows the
+     * position-by selector: mean marks in Total marks mode, mean
+     * subject points in Total subject points mode (the portal
+     * points-analytics subjectPositions). Means are over recorded
+     * scores only for the selected CAT / Average mode.
+     */
+    public static final class SubjectPosition {
+        public String name;
+        public Double meanMarks;
+        public Double meanPoints;
+        /** Band code of meanMarks, or null when unscored. */
+        public String level;
+        /** Competition position; 0 = unranked (no recorded marks). */
+        public int position;
+    }
+
     public static final class StreamRow {
         public String name;
         public Double mean;
@@ -81,6 +101,8 @@ public final class AnalysisAnalytics {
         public List<LearnerRowOut> rows;
         public List<Tile> kpiTiles;
         public List<ParityAnalytics.GroupMean> subjectMeans;
+        /** Ranked subject positions for the selected modes. */
+        public List<SubjectPosition> subjectPositions;
         public List<ParityAnalytics.GroupMean> streamMeans;
         public List<StreamRow> streamSummary;
         public List<Tile> advancedInsights;
@@ -243,7 +265,8 @@ public final class AnalysisAnalytics {
                 row.subjectPoints.add(OverviewAnalytics.pointsFor(
                         input, ctx.bands, score));
                 row.subjectLevels.add(score == null ? null
-                        : MarksCalculator.gradeFor(score, ctx.bands));
+                        : OverviewAnalytics.bandCodeFor(score,
+                                ctx.bands));
             }
             out.rows.add(row);
         }
@@ -372,6 +395,68 @@ public final class AnalysisAnalytics {
             out.subjectMeans.add(row);
         }
 
+        // Subject positions: same recorded scores as the ranking
+        // rows, so CAT/Average and marks/points selectors move
+        // them together with learner positions.
+        out.subjectPositions = new ArrayList<SubjectPosition>();
+        for (int s = 0; s < ctx.subjects.size(); s++) {
+            List<Double> marks = new ArrayList<Double>();
+            List<Double> points = new ArrayList<Double>();
+            for (LearnerRowOut row : out.rows) {
+                marks.add(row.subjectScores.get(s));
+                Integer point = row.subjectPoints.get(s);
+                points.add(point == null ? null
+                        : (double) point.intValue());
+            }
+            SubjectPosition subject = new SubjectPosition();
+            subject.name = ctx.subjects.get(s).name;
+            subject.meanMarks = OverviewAnalytics.meanOfValues(marks);
+            subject.meanPoints =
+                    OverviewAnalytics.meanOfValues(points);
+            subject.level = OverviewAnalytics.bandCodeFor(
+                    subject.meanMarks, ctx.bands);
+            out.subjectPositions.add(subject);
+        }
+        Collections.sort(out.subjectPositions,
+                new Comparator<SubjectPosition>() {
+                    @Override public int compare(SubjectPosition a,
+                                                 SubjectPosition b) {
+                        Double av = pointsMode ? a.meanPoints
+                                : a.meanMarks;
+                        Double bv = pointsMode ? b.meanPoints
+                                : b.meanMarks;
+                        if (av == null || bv == null) {
+                            if (av == bv) {
+                                return String.valueOf(a.name)
+                                        .compareTo(String.valueOf(
+                                                b.name));
+                            }
+                            return av == null ? 1 : -1;
+                        }
+                        int byMean = Double.compare(bv, av);
+                        return byMean != 0 ? byMean
+                                : String.valueOf(a.name).compareTo(
+                                        String.valueOf(b.name));
+                    }
+                });
+        Double previousMean = null;
+        int previousPosition = 0;
+        for (int i = 0; i < out.subjectPositions.size(); i++) {
+            SubjectPosition subject = out.subjectPositions.get(i);
+            Double mean = pointsMode ? subject.meanPoints
+                    : subject.meanMarks;
+            if (mean == null) {
+                subject.position = 0;
+                continue;
+            }
+            if (previousMean == null
+                    || Double.compare(mean, previousMean) != 0) {
+                previousMean = mean;
+                previousPosition = i + 1;
+            }
+            subject.position = previousPosition;
+        }
+
         // KPI Info tiles.
         LearnerRowOut topRow = null;
         for (LearnerRowOut row : out.rows) {
@@ -418,11 +503,20 @@ public final class AnalysisAnalytics {
     private static Double totalMarks(Board board, String examId) {
         if (examId == null) return board.avgTotal;
         double total = 0;
+        boolean any = false;
         for (Map<String, Double> byExam : board.byExam.values()) {
             Double score = byExam.get(examId);
-            if (score != null) total += score;
+            if (score != null) {
+                total += score;
+                any = true;
+            }
         }
-        return total;
+        // No recorded mark in this CAT = no total (position "—",
+        // excluded from the ranking mean), never a ranked zero.
+        // A learner whose recorded CAT marks really sum to 0 keeps
+        // total 0 and ranks. (The website buildBoards totals map
+        // yields 0 here; the verified missing-never-zero rule wins.)
+        return any ? total : null;
     }
 
     private static Integer totalPoints(Input input, Ctx ctx, Board board,
@@ -803,6 +897,37 @@ public final class AnalysisAnalytics {
         for (Board board : boards) names.add(board.learner.name);
         return names.isEmpty() ? "\u2014"
                 : OverviewAnalytics.joinComma(names);
+    }
+
+    /**
+     * Subject-position lines for the Preview tab and the PDF/XLSX
+     * analytics footer (one definition, so preview = download):
+     * "1. Mathematics — mean marks 72.50 · mean points 6.25 · ME1",
+     * unscored subjects "—. English — no marks".
+     */
+    public static List<String> subjectPositionLines(Result result) {
+        List<String> lines = new ArrayList<String>();
+        if (result == null || result.subjectPositions == null) {
+            return lines;
+        }
+        lines.add("Subject positions (ranked by "
+                + ("Total subject points".equals(result.rankingLabel)
+                        ? "mean subject points" : "mean marks")
+                + "):");
+        for (SubjectPosition subject : result.subjectPositions) {
+            if (subject.position == 0) {
+                lines.add("\u2014. " + subject.name + " \u2014 no marks");
+            } else {
+                lines.add(subject.position + ". " + subject.name
+                        + " \u2014 mean marks "
+                        + OverviewAnalytics.fmt(subject.meanMarks)
+                        + " \u00b7 mean points "
+                        + OverviewAnalytics.fmt(subject.meanPoints)
+                        + (subject.level == null ? ""
+                                : " \u00b7 " + subject.level));
+            }
+        }
+        return lines;
     }
 
     /** Portal Merit list · CSV export, from Room rows. */
