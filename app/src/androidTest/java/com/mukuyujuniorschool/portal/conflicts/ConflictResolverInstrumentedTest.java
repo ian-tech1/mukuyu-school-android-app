@@ -30,6 +30,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -41,6 +42,14 @@ import static org.junit.Assert.assertTrue;
 @RunWith(AndroidJUnit4.class)
 public final class ConflictResolverInstrumentedTest {
     private static final String ACCOUNT = "usr_teacher1";
+    // Server row hashes are SHA-256 hex; non-hex fixtures are
+    // (correctly) nulled before the wire by baseHashForWire.
+    private static final String BASE_HASH =
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private static final String SERVER_HASH =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String APPLIED_HASH =
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     private MukuyuNativeDatabase db;
     private ConflictResolver resolver;
     private String mode = "conflict";
@@ -64,7 +73,7 @@ public final class ConflictResolverInstrumentedTest {
                         result.put("status", "conflict");
                         result.put("code", "VERSION_CONFLICT");
                         result.put("serverVersion", 6);
-                        result.put("serverHash", "serverhash");
+                        result.put("serverHash", SERVER_HASH);
                         result.put("serverData", new JSONObject(
                                 "{\"learnerId\":\"l1\",\"subjectId\":\"s1\",\"examId\":\"e1\","
                                         + "\"yearId\":\"y1\",\"termId\":\"t1\",\"score\":85,"
@@ -73,7 +82,7 @@ public final class ConflictResolverInstrumentedTest {
                     } else {
                         result.put("status", "applied");
                         result.put("version", 7);
-                        result.put("hash", "appliedhash");
+                        result.put("hash", APPLIED_HASH);
                         result.put("seq", 20);
                     }
                     results.put(result);
@@ -149,7 +158,7 @@ public final class ConflictResolverInstrumentedTest {
         String key = SyncEntityRegistry.entityKey(
                 new String[]{"l1", "s1", "e1", "y1", "t1"});
         OutboxWriter.EnqueueResult result = new OutboxWriter(db, ACCOUNT, "school1")
-                .enqueue("marks", OutboxWriter.KIND_UPSERT, key, data, 5L, "basehash", null,
+                .enqueue("marks", OutboxWriter.KIND_UPSERT, key, data, 5L, BASE_HASH, null,
                         new Runnable() {
                             @Override public void run() { db.marksDao().upsertMark(mark); }
                         });
@@ -179,11 +188,14 @@ public final class ConflictResolverInstrumentedTest {
         OutboxProcessor.PushOutcome second =
                 processor().pushDue("token", 1, "scope1", System.currentTimeMillis());
         assertEquals(1, second.applied);
-        // Rebased on the server version from the conflict, same UUID.
+        // Rebased on the server version/hash from the conflict,
+        // under a FRESH operation ID: the conflicted attempt is in
+        // the server idempotency ledger and rebasing changes the
+        // payload, so reusing its ID would strand the edit.
         JSONObject sent = lastPushBody.getJSONArray("operations").getJSONObject(0);
-        assertEquals(opId, sent.getString("operationId"));
+        assertFalse(opId.equals(sent.getString("operationId")));
         assertEquals(6, sent.getLong("baseVersion"));
-        assertEquals("serverhash", sent.getString("baseHash"));
+        assertEquals(SERVER_HASH, sent.getString("baseHash"));
         assertEquals(0, resolver.counts().pending);
         MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1");
         assertEquals(74.0, mark.score, 0.001);
@@ -202,6 +214,9 @@ public final class ConflictResolverInstrumentedTest {
         MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1");
         assertEquals(85.0, mark.score, 0.001);
         assertEquals("clean", mark.syncState);
+        assertEquals(6L, mark.serverVersion);
+        assertEquals(SERVER_HASH, mark.serverHash);
+        assertEquals(SERVER_HASH, mark.baseHash);
     }
 
     @Test
@@ -236,5 +251,84 @@ public final class ConflictResolverInstrumentedTest {
         assertNull(db.syncDao().outboxOperation(ACCOUNT, opId).nextAttemptAt);
         assertEquals(1, db.syncDao().dueOutbox(ACCOUNT,
                 "2026-12-21T00:00:00.000Z", 10).size());
+    }
+
+    private ConflictEntity pullConflict() {
+        ConflictEntity conflict = new ConflictEntity();
+        conflict.id = "conflict-pull-1";
+        conflict.accountId = ACCOUNT;
+        conflict.entity = "marks";
+        conflict.entityKey = SyncEntityRegistry.entityKey(
+                new String[]{"l1", "s1", "e1", "y1", "t1"});
+        conflict.operationId = "";
+        conflict.serverVersion = 6L;
+        conflict.serverHash = SERVER_HASH;
+        conflict.serverJson = "{\"learnerId\":\"l1\",\"subjectId\":\"s1\","
+                + "\"examId\":\"e1\",\"yearId\":\"y1\",\"termId\":\"t1\","
+                + "\"score\":85,\"status\":\"recorded\",\"gradeId\":\"g1\","
+                + "\"streamId\":\"st1\"}";
+        conflict.state = "open";
+        conflict.createdAt = "2026-12-22T00:00:00.000Z";
+        db.syncDao().upsertConflict(conflict);
+        return conflict;
+    }
+
+    @Test
+    public void pullKeepMineRebasesEarliestQueuedDelete()
+            throws Exception {
+        String opId = queueMark(74);
+        // Turn the queued op into a delete (kind must survive).
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "UPDATE outbox_operations SET kind = 'delete'"
+                        + " WHERE operation_id = ?",
+                new Object[]{opId});
+        ConflictEntity conflict = pullConflict();
+        resolver.keepMine(conflict);
+        assertEquals(0, resolver.counts().conflicts);
+        assertEquals(1, resolver.counts().pending);
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .OutboxOperationEntity> due = db.syncDao().dueOutbox(
+                        ACCOUNT, "2999-01-01T00:00:00.000Z", 10);
+        assertEquals(1, due.size());
+        assertFalse(opId.equals(due.get(0).operationId));
+        assertEquals("delete", due.get(0).kind);
+        assertEquals(Long.valueOf(6L), due.get(0).baseVersion);
+        assertEquals(SERVER_HASH, due.get(0).baseHash);
+    }
+
+    @Test
+    public void pullUseServerDeletesQueuedOps() throws Exception {
+        queueMark(74);
+        ConflictEntity conflict = pullConflict();
+        resolver.useServer(conflict);
+        assertEquals(0, resolver.counts().conflicts);
+        assertEquals(0, resolver.counts().pending);
+        MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1",
+                "y1", "t1");
+        assertEquals(85.0, mark.score, 0.001);
+    }
+
+    @Test
+    public void inFlightQueuedOpRefusesBothResolutions()
+            throws Exception {
+        String opId = queueMark(74);
+        db.syncDao().updateOutboxState(ACCOUNT, opId,
+                OutboxWriter.STATE_IN_FLIGHT, 1, null,
+                "2026-12-22T00:00:00.000Z", null, null,
+                "2026-12-22T00:00:00.000Z");
+        ConflictEntity conflict = pullConflict();
+        try {
+            resolver.keepMine(conflict);
+            org.junit.Assert.fail("in-flight keepMine must throw");
+        } catch (IllegalStateException expected) {
+            // Expected.
+        }
+        try {
+            resolver.useServer(conflict);
+            org.junit.Assert.fail("in-flight useServer must throw");
+        } catch (IllegalStateException expected) {
+            // Expected.
+        }
+        assertEquals(1, resolver.counts().conflicts);
     }
 }

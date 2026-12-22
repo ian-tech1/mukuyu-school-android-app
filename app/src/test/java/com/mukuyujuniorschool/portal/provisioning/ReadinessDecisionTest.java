@@ -21,6 +21,7 @@ public final class ReadinessDecisionTest {
         in.verifierEnrolled = true;
         in.keyAvailable = true;
         in.grantInFuture = true;
+        in.pinWindowInFuture = true;
         in.cursorDurable = true;
         in.lastSyncPresent = true;
         return in;
@@ -39,6 +40,18 @@ public final class ReadinessDecisionTest {
         ReadinessVerifier.Inputs conflicts = complete();
         conflicts.conflicts = 1;
         assertEquals(ReadinessVerifier.ReadyState.READY_WITH_CONFLICTS, decide(conflicts));
+    }
+
+    @Test
+    public void grantAndPinWindowBothRequired() {
+        ReadinessVerifier.Inputs in = complete();
+        in.pinWindowInFuture = false;
+        assertEquals(ReadinessVerifier.ReadyState.AUTHORISATION_EXPIRED,
+                decide(in));
+        in = complete();
+        in.grantInFuture = false;
+        assertEquals(ReadinessVerifier.ReadyState.AUTHORISATION_EXPIRED,
+                decide(in));
     }
 
     @Test

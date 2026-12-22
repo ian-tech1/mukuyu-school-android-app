@@ -4,6 +4,8 @@ import android.database.Cursor;
 import androidx.sqlite.db.SupportSQLiteDatabase;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.OutboxOperationEntity;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 import org.json.JSONObject;
 
@@ -13,12 +15,15 @@ import org.json.JSONObject;
  * local mutation as a Runnable executed inside that transaction, so a
  * crash cannot produce one without the other.
  *
- * Coalescing: an unsent upsert for the same record replaces the payload
- * and retains the operation UUID, sequence and base version/hash (the
- * idempotency key the server may already have seen is never recycled
- * for different content once sent; in_flight rows are not coalesced).
- * Create-then-delete before send cancels both. Ordering uses the
- * persisted per-device sequence, never the wall clock.
+ * Coalescing: a provably unsent operation for the same record absorbs
+ * the newer edit, retaining the operation UUID, sequence and base
+ * version/hash. An operation that may already have reached the server
+ * (failed, in flight, or returned to pending after a send) is never
+ * mutated under its id — the server ledger rejects a changed payload
+ * under a seen id — so the newer edit queues behind it under a fresh
+ * id with a dependency on it. Create-then-delete before first send
+ * cancels both. Ordering uses the persisted per-device sequence,
+ * never the wall clock.
  */
 public final class OutboxWriter {
     public static final String KIND_UPSERT = "upsert";
@@ -74,62 +79,145 @@ public final class OutboxWriter {
         return holder[0];
     }
 
+    /** One existing outbox row for the same record, oldest first. */
+    private static final class ExistingOp {
+        String operationId;
+        String kind;
+        String state;
+        int attempts;
+        String claimedAt;
+        String lastErrorCode;
+        String lastErrorMessage;
+        String dependsOn;
+        Long baseVersion;
+
+        boolean mayHaveReachedServer() {
+            return OutboxWriter.mayHaveReachedServer(state, attempts, claimedAt,
+                    lastErrorCode, lastErrorMessage);
+        }
+
+        boolean isTerminal() {
+            return STATE_BLOCKED.equals(state) || STATE_CONFLICTED.equals(state);
+        }
+    }
+
+    /**
+     * True when an operation may already have reached the server, so
+     * its id must never be reused for different content: the server
+     * ledger keys idempotency on operationId + payload hash and
+     * rejects a changed payload under a seen id
+     * (IDEMPOTENCY_KEY_REUSE), which would strand the newer edit as
+     * blocked. Failed/in-flight/blocked/conflicted rows were sent (or
+     * claimed for sending); a pending row with attempts, a claim stamp
+     * or a recorded error was sent and returned to pending (auth
+     * failure, push unavailable, stale-claim reclaim). Only a pending
+     * row with none of those marks is provably unsent.
+     */
+    static boolean mayHaveReachedServer(String state, int attempts, String claimedAt,
+                                        String lastErrorCode, String lastErrorMessage) {
+        if (!STATE_PENDING.equals(state)) return true;
+        return attempts > 0 || claimedAt != null
+                || lastErrorCode != null || lastErrorMessage != null;
+    }
+
     private EnqueueResult enqueueInTransaction(String entity, String kind, String entityKey,
                                                JSONObject data, Long baseVersion,
                                                String baseHash, String dependsOn) {
         SupportSQLiteDatabase sql = db.getOpenHelper().getWritableDatabase();
+        List<ExistingOp> existing = new ArrayList<ExistingOp>();
         Cursor cursor = sql.query(
-                "SELECT operation_id, kind, state FROM outbox_operations"
+                "SELECT operation_id, kind, state, attempts, claimed_at,"
+                        + " last_error_code, last_error_message, depends_on, base_version"
+                        + " FROM outbox_operations"
                         + " WHERE account_id = ? AND entity = ? AND entity_key = ?"
-                        + " AND state IN ('pending', 'failed') ORDER BY seq LIMIT 1",
+                        + " ORDER BY seq",
                 new Object[]{accountId, entity, entityKey});
-        String existingId = null;
-        String existingKind = null;
         try {
-            if (cursor.moveToFirst()) {
-                existingId = cursor.getString(0);
-                existingKind = cursor.getString(1);
+            while (cursor.moveToNext()) {
+                ExistingOp op = new ExistingOp();
+                op.operationId = cursor.getString(0);
+                op.kind = cursor.getString(1);
+                op.state = cursor.getString(2);
+                op.attempts = cursor.getInt(3);
+                op.claimedAt = cursor.getString(4);
+                op.lastErrorCode = cursor.getString(5);
+                op.lastErrorMessage = cursor.getString(6);
+                op.dependsOn = cursor.getString(7);
+                op.baseVersion = cursor.isNull(8) ? null : cursor.getLong(8);
+                existing.add(op);
             }
         } finally {
             cursor.close();
         }
         String now = SyncTime.nowIso();
-        if (existingId != null) {
-            if (KIND_DELETE.equals(kind) && KIND_UPSERT.equals(existingKind)
-                    && baseVersion == null) {
+        ExistingOp latest = existing.isEmpty() ? null : existing.get(existing.size() - 1);
+        if (latest != null && !latest.mayHaveReachedServer()) {
+            // Provably unsent: coalesce into it, retaining id/seq/base.
+            if (KIND_DELETE.equals(kind) && KIND_UPSERT.equals(latest.kind)
+                    && baseVersion == null && existing.size() == 1) {
                 // Created offline and deleted before first send: cancel both.
-                db.syncDao().deleteOutbox(accountId, existingId);
+                db.syncDao().deleteOutbox(accountId, latest.operationId);
                 return new EnqueueResult(null, false, true);
             }
-            if (!kind.equals(existingKind)) {
-                // Flip a pending delete<->upsert into ONE operation
-                // retaining id/seq/base (exactly-once identity),
-                // instead of queueing a second operation for the same
-                // stable key behind the first. No baseVersion check:
-                // a pending delete is by construction server-known
-                // (create-then-delete cancelled above), and the flip
-                // keeps the existing row's base even when the caller
-                // could not see the tombstoned record to pass it.
+            // An earlier non-terminal operation for this record may
+            // still be applied first; chain behind it (this row is
+            // unsent, so recording the dependency cannot recycle an id
+            // the server has seen) so ordering holds and the processor
+            // can rebase this edit onto that acknowledgement.
+            String chainBehind = null;
+            if (dependsOn == null && latest.dependsOn == null) {
+                for (int i = existing.size() - 2; i >= 0; i--) {
+                    if (!existing.get(i).isTerminal()) {
+                        chainBehind = existing.get(i).operationId;
+                        break;
+                    }
+                }
+            }
+            if (kind.equals(latest.kind) && KIND_DELETE.equals(kind)) {
+                if (chainBehind != null) {
+                    sql.execSQL("UPDATE outbox_operations SET depends_on = ?,"
+                                    + " updated_at = ?"
+                                    + " WHERE account_id = ? AND operation_id = ?",
+                            new Object[]{chainBehind, now, accountId, latest.operationId});
+                }
+                return new EnqueueResult(latest.operationId, true, false);
+            }
+            // Upsert-over-upsert and delete<->upsert flips alike: one
+            // operation retaining id/seq/base (exactly-once identity),
+            // instead of queueing a second operation for the same
+            // stable key behind the first. No baseVersion check: a
+            // pending delete is by construction server-known
+            // (create-then-delete cancelled above), and the flip keeps
+            // the existing row's base even when the caller could not
+            // see the tombstoned record to pass it.
+            if (chainBehind != null) {
+                sql.execSQL("UPDATE outbox_operations SET kind = ?,"
+                                + " payload_json = ?, depends_on = ?, updated_at = ?"
+                                + " WHERE account_id = ? AND operation_id = ?",
+                        new Object[]{kind, data == null ? "{}" : data.toString(),
+                                chainBehind, now, accountId, latest.operationId});
+            } else {
                 sql.execSQL("UPDATE outbox_operations SET kind = ?,"
                                 + " payload_json = ?, updated_at = ?"
                                 + " WHERE account_id = ? AND operation_id = ?",
                         new Object[]{kind, data == null ? "{}" : data.toString(),
-                                now, accountId, existingId});
-                return new EnqueueResult(existingId, true, false);
+                                now, accountId, latest.operationId});
             }
-            if (KIND_UPSERT.equals(kind) && KIND_UPSERT.equals(existingKind)) {
-                OutboxOperationEntity existing =
-                        db.syncDao().outboxOperation(accountId, existingId);
-                if (existing != null) {
-                    existing.payloadJson = data == null ? "{}" : data.toString();
-                    existing.updatedAt = now;
-                    // Retain operationId/seq/base: idempotency identity.
-                    sql.execSQL("UPDATE outbox_operations SET payload_json = ?,"
-                                    + " updated_at = ? WHERE account_id = ? AND operation_id = ?",
-                            new Object[]{existing.payloadJson, now, accountId, existingId});
-                    return new EnqueueResult(existingId, true, false);
-                }
-            }
+            return new EnqueueResult(latest.operationId, true, false);
+        }
+        // No coalescing target. When the latest operation may already
+        // have reached the server (failed, in flight, or returned to
+        // pending after a send), it is left byte-for-byte untouched so
+        // its retry replays as applied/duplicate, and this edit queues
+        // behind it under a fresh id. The processor rebases it onto
+        // the older acknowledgement, so a lost response cannot turn
+        // the user's own sequential edits into a conflict. A terminal
+        // (blocked/conflicted) latest operation is not chained behind:
+        // this enqueue is its resolution/supersession and must be free
+        // to push.
+        String effectiveDependsOn = dependsOn;
+        if (effectiveDependsOn == null && latest != null && !latest.isTerminal()) {
+            effectiveDependsOn = latest.operationId;
         }
         OutboxOperationEntity row = new OutboxOperationEntity();
         row.operationId = UUID.randomUUID().toString();
@@ -142,7 +230,7 @@ public final class OutboxWriter {
         row.baseVersion = baseVersion;
         row.baseHash = baseHash;
         row.payloadJson = data == null ? "{}" : data.toString();
-        row.dependsOn = dependsOn;
+        row.dependsOn = effectiveDependsOn;
         row.state = STATE_PENDING;
         row.attempts = 0;
         row.origin = "native";

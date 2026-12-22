@@ -39,7 +39,8 @@ public final class OfflineReadiness {
         if (store == null) return false;
         try {
             String workspace = store.getAuthorizedWorkspace();
-            if (!isUsableAuthorizedWorkspace(workspace)) return false;
+            if (!isUsableAuthorizedWorkspace(workspace,
+                    store.getAuthorizedWorkspaceSavedAt())) return false;
             org.json.JSONObject envelope = new org.json.JSONObject(workspace);
             String actorId = envelope.optString("actorId", "");
             String snapshot = store.getSnapshotForActor(actorId);
@@ -62,11 +63,19 @@ public final class OfflineReadiness {
 
     /** Validate the same complete envelope that is accepted by the encrypted cache bridge. */
     static boolean isUsableAuthorizedWorkspace(String rawWorkspace) {
+        return isUsableAuthorizedWorkspace(rawWorkspace, null);
+    }
+
+    static boolean isUsableAuthorizedWorkspace(String rawWorkspace,
+                                               String savedAtIso) {
         if (rawWorkspace == null || rawWorkspace.trim().isEmpty()) return false;
         try {
             org.json.JSONObject envelope = new org.json.JSONObject(rawWorkspace);
             String actorId = envelope.optString("actorId", "");
-            AuthorizedWorkspaceValidator.validate(actorId, rawWorkspace);
+            // Legacy open window: role + savedAt age (30/14 days).
+            AuthorizedWorkspaceValidator.validateForOfflineOpen(
+                    actorId, rawWorkspace, savedAtIso,
+                    System.currentTimeMillis());
             return true;
         } catch (Exception ignored) {
             return false;

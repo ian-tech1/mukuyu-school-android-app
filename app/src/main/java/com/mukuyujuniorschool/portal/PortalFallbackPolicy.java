@@ -15,23 +15,69 @@ package com.mukuyujuniorschool.portal;
  *   <li>if the network is validated and this load has not been
  *       retried yet, retry the portal once (transient failures and
  *       service-worker hiccups often clear);</li>
- *   <li>otherwise, if this device already has native offline records
- *       (verified READY enrolment) or a legacy validated workspace,
- *       open the native offline surface instead of the dead page;</li>
+ *   <li>otherwise, if this device has verified READY enrolment, route
+ *       to the PIN/session gate instead of the dead page. A legacy
+ *       cached workspace NEVER auto-opens: it is reachable only by an
+ *       explicit panel tap plus the device credential, on any network;</li>
  *   <li>otherwise show the native panel with an honest message and
  *       retry / offline-setup actions.</li>
  * </ol>
- * SSL failures never retry automatically: the connection could not be
- * verified, so the app goes straight to the offline surface/panel.
+ * SSL and HTTP 401/403 failures never retry and never auto-open any
+ * offline surface: the connection/account could not be verified, so
+ * the honest panel is shown and the user chooses.
  */
 public final class PortalFallbackPolicy {
     public enum Action {
         /** Reload the portal once; the network claims to be up. */
         RETRY_ONCE,
-        /** Open native offline (READY shell/setup or legacy workspace). */
+        /** Open the READY PIN/session gate (never the legacy workspace). */
         OPEN_NATIVE_OFFLINE,
         /** Show the native honest panel with retry + offline setup. */
         SHOW_PANEL
+    }
+
+    /** Why the main frame failed; auth/SSL kinds are panel-only. */
+    public enum FailureKind {
+        NETWORK,
+        HTTP_OTHER,
+        /** HTTP 401/403: sign-in/access problem, never auto-open. */
+        HTTP_AUTH,
+        /** Certificate could not be verified, never auto-open/retry. */
+        SSL
+    }
+
+    public static FailureKind kindForHttpStatus(int status) {
+        return status == 401 || status == 403
+                ? FailureKind.HTTP_AUTH : FailureKind.HTTP_OTHER;
+    }
+
+    /** What an SSL error should do; the handler is always cancelled. */
+    public enum SslAction {
+        /** Popup: close it and tell the user; main page stays. */
+        CLOSE_POPUP_WITH_MESSAGE,
+        /** Subresource: cancel that load, stay on the page. */
+        STAY_ON_PAGE,
+        /** Main frame: honest panel (host+cause de-duplicated). */
+        SHOW_MAIN_PANEL,
+        /** Same host+cause already shown: stay silent. */
+        SUPPRESS_DUPLICATE
+    }
+
+    public static SslAction sslAction(boolean popup, boolean mainFrame,
+                                      String failureKey,
+                                      String lastShownKey) {
+        if (popup) return SslAction.CLOSE_POPUP_WITH_MESSAGE;
+        if (!mainFrame) return SslAction.STAY_ON_PAGE;
+        if (failureKey != null && failureKey.equals(lastShownKey)) {
+            return SslAction.SUPPRESS_DUPLICATE;
+        }
+        return SslAction.SHOW_MAIN_PANEL;
+    }
+
+    /** De-dupe key for a main-frame SSL panel: host + primary cause. */
+    public static String sslFailureKey(String url, int primaryError) {
+        String host = PortalRoutePolicy.hostOfTrustedUrl(url);
+        return (host == null ? "unknown-host" : host) + "|" + primaryError;
     }
 
     private PortalFallbackPolicy() { }
@@ -41,10 +87,28 @@ public final class PortalFallbackPolicy {
                                 boolean enrolledReady,
                                 boolean hasLegacyWorkspace,
                                 boolean retryAllowed) {
-        if (retryAllowed && networkValidated && !alreadyRetried) {
+        return decide(retryAllowed ? FailureKind.NETWORK : FailureKind.SSL,
+                alreadyRetried, networkValidated, enrolledReady,
+                hasLegacyWorkspace);
+    }
+
+    /**
+     * Failure-kind-aware routing. {@code hasLegacyWorkspace} is kept
+     * for the panel copy only: a legacy workspace never auto-opens,
+     * whatever the failure or network state.
+     */
+    public static Action decide(FailureKind kind,
+                                boolean alreadyRetried,
+                                boolean networkValidated,
+                                boolean enrolledReady,
+                                boolean hasLegacyWorkspace) {
+        if (kind == FailureKind.HTTP_AUTH || kind == FailureKind.SSL) {
+            return Action.SHOW_PANEL;
+        }
+        if (networkValidated && !alreadyRetried) {
             return Action.RETRY_ONCE;
         }
-        if (enrolledReady || hasLegacyWorkspace) {
+        if (enrolledReady) {
             return Action.OPEN_NATIVE_OFFLINE;
         }
         return Action.SHOW_PANEL;

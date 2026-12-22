@@ -34,16 +34,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Android SDK packages
-        shell: bash
-        run: |
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT}}"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | sort | tail -n 1)"
-          test -n "$SDKMANAGER" && test -x "$SDKMANAGER"
-          set +o pipefail
-          yes | "$SDKMANAGER" --licenses >/dev/null
-          set -o pipefail
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+      # Single SDK install (setup-android also accepts licences).
+      # platform 36 is compileSdk (SQLCipher AAR metadata); no
+      # platform 35: targetSdk 35 is a manifest value, not a compile
+      # platform, and build-tools 35.0.0 is independent. The Android
+      # 6 emulator image is installed separately below.
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;35.0.0 platform-tools'
       - name: Resolve website source commit
         shell: bash
         env:

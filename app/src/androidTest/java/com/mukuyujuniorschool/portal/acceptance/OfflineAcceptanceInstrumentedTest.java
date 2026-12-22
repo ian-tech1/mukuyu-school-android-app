@@ -309,9 +309,24 @@ public final class OfflineAcceptanceInstrumentedTest {
                 .allowMainThreadQueries().build();
     }
 
+    private OfflineAuthManager acceptanceAuthManager() {
+        return new OfflineAuthManager(
+                new InMemoryOfflineAuthStorage(),
+                new OuterWrap() {
+                    @Override public byte[] wrap(byte[] plaintext) {
+                        return plaintext.clone();
+                    }
+                    @Override public byte[] unwrap(byte[] wrapped) {
+                        return wrapped.clone();
+                    }
+                },
+                new AndroidAuthClock());
+    }
+
     @Test
     public void enrolBootstrapReadyAgainstFakeTransport() {
         db = inMemoryDb();
+        final OfflineAuthManager authManager = acceptanceAuthManager();
         FirstSyncCoordinator coordinator = new FirstSyncCoordinator(context, db,
                 new NativeSyncFlags(true, true, NativeSyncFlags.DEFAULT_BASE_URL),
                 new ProvisioningFlags(true),
@@ -326,20 +341,21 @@ public final class OfflineAcceptanceInstrumentedTest {
                 },
                 new FirstSyncCoordinator.PinEnroller() {
                     @Override public boolean isEnrolled(String accountId) {
-                        OfflineAuthEntity auth = db.syncDao().offlineAuth(accountId);
-                        return auth != null && auth.wrappedKey != null;
+                        return authManager.isEnrolled()
+                                && accountId.equals(
+                                        authManager.enrolledAccountIdOrNull());
                     }
                     @Override public void enrol(String accountId, String role,
-                                                String grantValidUntil) {
-                        OfflineAuthEntity auth = new OfflineAuthEntity();
-                        auth.id = "auth:" + accountId;
-                        auth.accountId = accountId;
-                        auth.wrappedKey = "test-wrapped-key";
-                        auth.grantValidUntil = grantValidUntil;
-                        auth.enrolledAt = "2026-12-18T00:00:00.000Z";
-                        db.syncDao().upsertOfflineAuth(auth);
+                                                String grantValidUntil)
+                            throws Exception {
+                        // Real production-format verifier: a Room
+                        // marker alone must never satisfy READY.
+                        authManager.enrol(
+                                new char[]{'1', '2', '3', '4', '5', '6'},
+                                accountId, RoleCategory.fromRoleName(role),
+                                System.currentTimeMillis(), 100_000);
                     }
-                });
+                }, authManager);
         FirstSyncCoordinator.Result result = coordinator.provision(
                 "teacher@example.invalid", "fake-password",
                 "install-acceptance", "Acceptance test");

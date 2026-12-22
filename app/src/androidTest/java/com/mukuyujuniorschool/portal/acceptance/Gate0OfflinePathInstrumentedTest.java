@@ -579,7 +579,7 @@ public final class Gate0OfflinePathInstrumentedTest {
                                 RoleCategory.fromRoleName(role),
                                 System.currentTimeMillis(), 100_000);
                     }
-                });
+                }, authManager());
     }
 
     private FirstSyncCoordinator.Result provisionReady() {

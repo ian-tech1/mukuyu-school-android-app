@@ -403,7 +403,7 @@ public final class OfflineSetupActivity extends Activity {
                 }
                 opened = DatabaseKeyManager.openEncryptedDatabase(this);
                 ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
-                        opened.db, new SyncManifestStore(this))
+                        opened.db, new SyncManifestStore(this), authManager())
                         .verify(state.accountId, -1, System.currentTimeMillis());
                 runOnUiThread(() -> {
                     busy = false;

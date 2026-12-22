@@ -45,10 +45,12 @@ public final class NativeSyncWorker extends Worker {
         try {
             opened = DatabaseKeyManager.openEncryptedDatabase(context);
         } catch (DatabaseKeyManager.KeyUnavailableException failure) {
-            // Key missing/corrupt or database unreadable: fail closed,
-            // preserve everything, do not timer-retry a state only
-            // re-enrolment/admin help can resolve.
-            return Result.success();
+            // Retryable (transient I/O) failures retry with backoff,
+            // capped; permanent key/corruption failures fail closed
+            // and do not timer-retry a state only re-enrolment/admin
+            // help can resolve. Everything is preserved either way.
+            return failure.retryable && mayRetry() ? Result.retry()
+                    : Result.success();
         }
         MukuyuNativeDatabase db = opened.db;
         try {
@@ -72,13 +74,77 @@ public final class NativeSyncWorker extends Worker {
             } catch (Exception ignored) {
                 // Upload rows keep their own backoff state; sync proceeds.
             }
-            SyncEngine.SyncOutcome outcome = engine.syncNow(token);
+            SyncEngine.SyncOutcome outcome;
+            try {
+                outcome = engine.syncNow(token);
+            } catch (RuntimeException failure) {
+                // Unexpected local failure (database I/O, migration):
+                // WorkManager retries with the exponential backoff the
+                // scheduler set (30s doubling, platform-capped), and
+                // every queued operation is preserved meanwhile.
+                return mayRetry() ? Result.retry() : Result.success();
+            }
             if (outcome.authRequired) provider.onTokenInvalid();
-            if (outcome.transientFailure) return Result.retry();
+            if (outcome.ran && !outcome.authRequired
+                    && outcome.errorCode == null) {
+                // Authenticated sync renews the PIN authorisation
+                // window so regular syncing never lapses offline
+                // access. Account-scoped + integrity-checked inside.
+                try {
+                    String role = null;
+                    com.mukuyujuniorschool.portal.structured
+                            .AccountProfileEntity profile =
+                            db.accountDao().accountProfile(accountId);
+                    if (profile != null) role = profile.role;
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .OfflineAuthManager(
+                            new com.mukuyujuniorschool.portal.offlineauth
+                                    .SharedPreferencesOfflineAuthStorage(
+                                            context),
+                            new com.mukuyujuniorschool.portal.offlineauth
+                                    .KeystoreOuterWrap(),
+                            new com.mukuyujuniorschool.portal.offlineauth
+                                    .AndroidAuthClock())
+                            .recordServerContact(accountId,
+                                    System.currentTimeMillis(),
+                                    // Null keeps the enrolled role:
+                                    // a missing profile must not
+                                    // downgrade a staff window.
+                                    role == null ? null
+                                            : com.mukuyujuniorschool.portal
+                                                    .offlineauth.RoleCategory
+                                                    .fromRoleName(role));
+                } catch (RuntimeException ignored) {
+                    // Renewal failure never fails the sync itself;
+                    // readiness will name the lapsed window honestly.
+                }
+            }
+            if (outcome.transientFailure) {
+                return mayRetry() ? Result.retry() : Result.success();
+            }
+            // Belt and braces: a transient push outcome must retry
+            // even if a future engine path forgets to flag it.
+            if (outcome.push != null
+                    && (outcome.push.transientFailures > 0
+                            || outcome.push.serverDeferred > 0
+                            || outcome.push.moreDueWork)) {
+                return mayRetry() ? Result.retry() : Result.success();
+            }
             return Result.success();
+        } catch (RuntimeException failure) {
+            // Enrolment/database read failure: retry with backoff
+            // (capped) rather than failing the work request outright.
+            return mayRetry() ? Result.retry() : Result.success();
         } finally {
             opened.close();
         }
+    }
+
+    /** Retry cap: never timer-retry forever. */
+    static final int MAX_RETRY_ATTEMPTS = 5;
+
+    private boolean mayRetry() {
+        return getRunAttemptCount() < MAX_RETRY_ATTEMPTS;
     }
 
     /**

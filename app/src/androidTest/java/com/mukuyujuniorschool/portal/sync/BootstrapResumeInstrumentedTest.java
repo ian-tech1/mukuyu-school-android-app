@@ -51,6 +51,32 @@ public final class BootstrapResumeInstrumentedTest {
 
     private Context context;
     private MukuyuNativeDatabase db;
+    private OfflineAuthManager authManager;
+
+    /** Real PIN verifier (fake PIN): marker-only readiness must fail. */
+    private OfflineAuthManager authManager() {
+        if (authManager == null) {
+            authManager = new OfflineAuthManager(
+                    new InMemoryOfflineAuthStorage(),
+                    new OuterWrap() {
+                        @Override public byte[] wrap(byte[] plaintext) {
+                            return plaintext.clone();
+                        }
+                        @Override public byte[] unwrap(byte[] wrapped) {
+                            return wrapped.clone();
+                        }
+                    },
+                    new AndroidAuthClock());
+            try {
+                authManager.enrol(new char[]{'1', '2', '3', '4', '5', '6'},
+                        ACCOUNT, RoleCategory.STAFF,
+                        System.currentTimeMillis(), 100_000);
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        }
+        return authManager;
+    }
     private FakeServer server;
     private SyncManifestStore manifestStore;
     private final List<Long> sleeps = new ArrayList<Long>();
@@ -691,6 +717,15 @@ public final class BootstrapResumeInstrumentedTest {
         rows.add(FakeServer.row("admission_number_settings", "1", new JSONObject()
                 .put("id", 1).put("prefix", "ADM").put("includeYear", true)
                 .put("numberDigits", 4)));
+        // Real server manifests count every scoped entity, including
+        // the reference entities strict validation requires.
+        rows.add(FakeServer.row("academic_years", "yr_1", new JSONObject()
+                .put("id", "yr_1").put("name", "2026").put("sort", 1)));
+        rows.add(FakeServer.row("terms", "trm_1", new JSONObject()
+                .put("id", "trm_1").put("name", "Term 1").put("sort", 1)));
+        rows.add(FakeServer.row("subjects", "sub_1", new JSONObject()
+                .put("id", "sub_1").put("name", "Mathematics")
+                .put("shortName", "MATH").put("sort", 1)));
         rows.add(FakeServer.row("future_entity", "x1", new JSONObject()
                 .put("id", "x1")));
         server.buildSmall(rows);
@@ -706,8 +741,8 @@ public final class BootstrapResumeInstrumentedTest {
         });
         SyncEngine.SyncOutcome outcome = engine.syncNow("token");
         assertNull(outcome.errorMessage, outcome.errorCode);
-        assertEquals(3, lastProgress[0]);
-        assertEquals(3, lastProgress[1]);
+        assertEquals(6, lastProgress[0]);
+        assertEquals(6, lastProgress[1]);
         assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
     }
 
@@ -765,8 +800,9 @@ public final class BootstrapResumeInstrumentedTest {
                     @Override public void enrol(String accountId, String role,
                                                 String grantValidUntil) {
                         pinEnrolled[0] = true;
+                        authManager();
                     }
-                });
+                }, authManager());
         FirstSyncCoordinator.Result result = coordinator.provision(
                 "teacher@example.invalid", "fake-password",
                 "install-bootstrap-resume", "Test");
@@ -775,7 +811,7 @@ public final class BootstrapResumeInstrumentedTest {
         assertEquals("OFFLINE MODE READY", result.report.banner());
         assertEquals(SCALE_TOTAL, result.report.expectedRows);
         ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
-                db, manifestStore).verify(ACCOUNT, -1, System.currentTimeMillis());
+                db, manifestStore, authManager()).verify(ACCOUNT, -1, System.currentTimeMillis());
         assertTrue(report.detail(), report.isReady());
 
         // Offline PIN unlock (fake test PIN only).
@@ -856,7 +892,7 @@ public final class BootstrapResumeInstrumentedTest {
         db.getOpenHelper().getWritableDatabase().execSQL(
                 "DELETE FROM guardians");
         ReadinessVerifier.ReadyReport broken = new ReadinessVerifier(
-                db, manifestStore).verify(ACCOUNT, -1,
+                db, manifestStore, authManager()).verify(ACCOUNT, -1,
                 System.currentTimeMillis());
         assertEquals(ReadinessVerifier.ReadyState.PARTIAL_SCOPE, broken.state);
         assertTrue(broken.detail(),
@@ -891,7 +927,7 @@ public final class BootstrapResumeInstrumentedTest {
         assertEquals(2, db.learnerDao()
                 .contactsForLearner(ACCOUNT, "lrn_0").size());
         ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
-                db, manifestStore).verify(ACCOUNT, -1,
+                db, manifestStore, authManager()).verify(ACCOUNT, -1,
                 System.currentTimeMillis());
         assertTrue(report.detail(), report.isReady());
     }
@@ -916,8 +952,10 @@ public final class BootstrapResumeInstrumentedTest {
                         return true;
                     }
                     @Override public void enrol(String accountId, String role,
-                                                String grantValidUntil) { }
-                });
+                                                String grantValidUntil) {
+                        authManager();
+                    }
+                }, authManager());
     }
 
     private List<JSONObject> smallRows() throws Exception {

@@ -29,9 +29,50 @@ public final class PortalFallbackPolicyTest {
     }
 
     @Test
-    public void legacyWorkspaceStillOpensNativeOffline() {
-        assertEquals(PortalFallbackPolicy.Action.OPEN_NATIVE_OFFLINE,
+    public void legacyWorkspaceNeverAutoOpens() {
+        // Explicit panel tap + device credential only, any network.
+        assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
                 PortalFallbackPolicy.decide(true, true, false, true, true));
+        assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
+                PortalFallbackPolicy.decide(false, false, false, true, true));
+        assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
+                PortalFallbackPolicy.decide(
+                        PortalFallbackPolicy.FailureKind.NETWORK,
+                        true, false, false, true));
+    }
+
+    @Test
+    public void authAndSslNeverAutoOpenOrRetry() {
+        for (PortalFallbackPolicy.FailureKind kind
+                : new PortalFallbackPolicy.FailureKind[] {
+                        PortalFallbackPolicy.FailureKind.HTTP_AUTH,
+                        PortalFallbackPolicy.FailureKind.SSL}) {
+            assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
+                    PortalFallbackPolicy.decide(kind, false, true, true, true));
+            assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
+                    PortalFallbackPolicy.decide(kind, false, false, false, true));
+        }
+        assertEquals(PortalFallbackPolicy.FailureKind.HTTP_AUTH,
+                PortalFallbackPolicy.kindForHttpStatus(401));
+        assertEquals(PortalFallbackPolicy.FailureKind.HTTP_AUTH,
+                PortalFallbackPolicy.kindForHttpStatus(403));
+        assertEquals(PortalFallbackPolicy.FailureKind.HTTP_OTHER,
+                PortalFallbackPolicy.kindForHttpStatus(503));
+    }
+
+    @Test
+    public void sslActionPopupSubresourceMainDedupe() {
+        assertEquals(PortalFallbackPolicy.SslAction.CLOSE_POPUP_WITH_MESSAGE,
+                PortalFallbackPolicy.sslAction(true, false, "h|2", null));
+        assertEquals(PortalFallbackPolicy.SslAction.STAY_ON_PAGE,
+                PortalFallbackPolicy.sslAction(false, false, "h|2", null));
+        assertEquals(PortalFallbackPolicy.SslAction.SHOW_MAIN_PANEL,
+                PortalFallbackPolicy.sslAction(false, true, "h|2", null));
+        assertEquals(PortalFallbackPolicy.SslAction.SUPPRESS_DUPLICATE,
+                PortalFallbackPolicy.sslAction(false, true, "h|2", "h|2"));
+        assertEquals("mukuyujs.vercel.app|2",
+                PortalFallbackPolicy.sslFailureKey(
+                        "https://mukuyujs.vercel.app/portal?view=home", 2));
     }
 
     @Test
@@ -43,10 +84,10 @@ public final class PortalFallbackPolicyTest {
     }
 
     @Test
-    public void sslFailureNeverAutoRetries() {
+    public void sslFailureNeverAutoRetriesOrOpens() {
         assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
                 PortalFallbackPolicy.decide(false, true, false, false, false));
-        assertEquals(PortalFallbackPolicy.Action.OPEN_NATIVE_OFFLINE,
+        assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
                 PortalFallbackPolicy.decide(false, true, true, false, false));
     }
 

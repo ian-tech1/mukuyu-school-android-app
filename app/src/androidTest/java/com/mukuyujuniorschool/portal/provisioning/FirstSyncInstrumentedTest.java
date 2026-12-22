@@ -4,6 +4,11 @@ import android.content.Context;
 import androidx.room.Room;
 import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.AndroidJUnit4;
+import com.mukuyujuniorschool.portal.offlineauth.AndroidAuthClock;
+import com.mukuyujuniorschool.portal.offlineauth.InMemoryOfflineAuthStorage;
+import com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager;
+import com.mukuyujuniorschool.portal.offlineauth.OuterWrap;
+import com.mukuyujuniorschool.portal.offlineauth.RoleCategory;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.OfflineAuthEntity;
 import com.mukuyujuniorschool.portal.sync.CanonicalJson;
@@ -36,6 +41,17 @@ public final class FirstSyncInstrumentedTest {
     private Context context;
     private MukuyuNativeDatabase db;
     private FakeServer server;
+    private final OfflineAuthManager authManager = new OfflineAuthManager(
+            new InMemoryOfflineAuthStorage(),
+            new OuterWrap() {
+                @Override public byte[] wrap(byte[] plaintext) {
+                    return plaintext.clone();
+                }
+                @Override public byte[] unwrap(byte[] wrapped) {
+                    return wrapped.clone();
+                }
+            },
+            new AndroidAuthClock());
 
     static final class FakeServer implements SyncTransport {
         /** Drop bootstrap this many times before serving it. */
@@ -216,12 +232,23 @@ public final class FirstSyncInstrumentedTest {
                         auth.grantValidUntil = grantValidUntil;
                         auth.enrolledAt = "2026-12-18T00:00:00.000Z";
                         db.syncDao().upsertOfflineAuth(auth);
+                        // Real production-format PIN verifier: readiness
+                        // no longer accepts the Room marker alone.
+                        try {
+                            authManager.enrol(
+                                    new char[]{'1', '2', '3', '4', '5', '6'},
+                                    accountId, RoleCategory.STAFF,
+                                    System.currentTimeMillis(), 100_000);
+                        } catch (Exception failure) {
+                            throw new IllegalStateException(failure);
+                        }
                     }
                 };
         return new FirstSyncCoordinator(context, db,
                 new NativeSyncFlags(true, false, NativeSyncFlags.DEFAULT_BASE_URL),
                 new ProvisioningFlags(true),
-                new NativeSyncClient(server), wrapper, pinEnroller);
+                new NativeSyncClient(server), wrapper, pinEnroller,
+                authManager);
     }
 
     @Test

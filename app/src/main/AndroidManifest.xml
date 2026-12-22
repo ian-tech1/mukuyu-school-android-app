@@ -41,12 +41,16 @@
             android:name=".NativePortalActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />
+        <!-- Rotation must not recreate setup/shell and lose PIN,
+             progress or scroll state. -->
         <activity
             android:name=".provisioning.OfflineSetupActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
             android:exported="false"
             android:screenOrientation="unspecified" />
         <activity
             android:name=".shell.NativeShellActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
             android:exported="false"
             android:screenOrientation="unspecified" />
         <!-- Exported for https deep links to BOTH portal hosts; an

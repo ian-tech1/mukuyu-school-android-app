@@ -164,7 +164,48 @@ public final class SyncEngine {
                     outcome.errorCode = outcome.push.errorCode;
                     outcome.errorMessage = outcome.push.errorMessage;
                 }
-                if (pullFailure == null
+                if (outcome.push.needsRebootstrap) {
+                    outcome.needsRebootstrap = true;
+                    if (outcome.errorCode == null) {
+                        outcome.errorCode = outcome.push.errorCode;
+                        outcome.errorMessage = outcome.push.errorMessage;
+                    }
+                }
+                if (outcome.push.upgradeRequired) {
+                    outcome.upgradeRequired = true;
+                    if (outcome.errorCode == null) {
+                        outcome.errorCode = outcome.push.errorCode;
+                        outcome.errorMessage = outcome.push.errorMessage;
+                    }
+                }
+                if (outcome.push.moreDueWork) {
+                    // Drain bound hit with due work left: transient,
+                    // so WorkManager retries and no success stamp.
+                    outcome.transientFailure = true;
+                    if (outcome.errorCode == null) {
+                        outcome.errorCode = outcome.push.errorCode;
+                        outcome.errorMessage = outcome.push.errorMessage;
+                    }
+                }
+                if (outcome.push.transientFailures > 0
+                        || outcome.push.serverDeferred > 0) {
+                    // A 429/5xx/network push failure is transient even
+                    // though pull and checkpoint may succeed: it must
+                    // drive WorkManager retry and must not be papered
+                    // over by the success bookkeeping below.
+                    outcome.transientFailure = true;
+                    if (outcome.errorCode == null) {
+                        outcome.errorCode = outcome.push.errorCode != null
+                                ? outcome.push.errorCode : "PUSH_DEFERRED";
+                        outcome.errorMessage = outcome.push.errorMessage != null
+                                ? outcome.push.errorMessage
+                                : "Some changes are waiting for the school system"
+                                        + " to accept them; they will retry.";
+                    }
+                }
+                if (pullFailure == null && !outcome.push.authRequired
+                        && !outcome.push.needsRebootstrap
+                        && !outcome.push.upgradeRequired
                         && outcome.push.applied + outcome.push.duplicates > 0) {
                     // Reconcile server versions/hashes after push.
                     pullAll(deviceToken, state, outcome);
@@ -179,7 +220,58 @@ public final class SyncEngine {
             if (pullFailure instanceof RowApplier.IntegrityException) {
                 throw (RowApplier.IntegrityException) pullFailure;
             }
+            if (outcome.needsRebootstrap || outcome.upgradeRequired) {
+                // 409/426 push refusal: queued work is preserved;
+                // reset bootstrap for 409 so the next run re-downloads,
+                // persist the real error, and never checkpoint/stamp.
+                if (outcome.needsRebootstrap) {
+                    resetBootstrap(loadOrCreateState());
+                }
+                persistError(state, outcome.errorCode,
+                        outcome.errorMessage);
+                return outcome;
+            }
+            if (outcome.push != null && outcome.push.authRequired) {
+                // Do not checkpoint (or clear the error) with a token
+                // the push just proved invalid; queued work and the
+                // auth-required state are preserved for re-login.
+                persistError(state, outcome.errorCode, outcome.errorMessage);
+                return outcome;
+            }
             checkpoint(deviceToken, state, outcome);
+            int outstanding = outstandingWorkCount();
+            if (outcome.transientFailure
+                    || outstanding > 0
+                    || (outcome.push != null && outcome.push.pushUnavailable)) {
+                // Pull/checkpoint completed, but queued work did not
+                // reach the server (pending/in-flight/failed/unknown/
+                // conflicted/blocked still outstanding, push disabled
+                // or unavailable, drain bound, backoff): record the
+                // real reason and leave lastSuccessfulSyncAt at the
+                // last fully confirmed sync instead of claiming this
+                // run synced or clearing the recorded error.
+                String code = outcome.errorCode;
+                String message = outcome.errorMessage;
+                if (code == null && outcome.push != null) {
+                    code = outcome.push.errorCode;
+                    message = outcome.push.errorMessage;
+                }
+                if (code == null && outstanding > 0) {
+                    code = "WORK_OUTSTANDING";
+                    message = outstanding + " change(s) are still "
+                            + "waiting to sync on this phone.";
+                    // Timer-retry only work that can progress by
+                    // itself; conflicted/blocked need a decision.
+                    outcome.transientFailure =
+                            outstandingRetryableCount() > 0;
+                }
+                persistError(state, code, message);
+                if (outcome.errorCode == null) {
+                    outcome.errorCode = code;
+                    outcome.errorMessage = message;
+                }
+                return outcome;
+            }
             state = loadOrCreateState();
             state.lastSuccessfulSyncAt = SyncTime.nowIso();
             state.lastErrorCode = null;
@@ -505,8 +597,10 @@ public final class SyncEngine {
      * </ul>
      */
     private SyncStateEntity healInconsistentBootstrapState(SyncStateEntity state,
-                                                           int serverRegistryVersion) {
+                                                           int serverRegistryVersion)
+            throws RowApplier.IntegrityException {
         SyncManifestStore.Manifest manifest = manifestStore.load(accountId);
+        rejectInvalidManifest(manifest);
         // Registry upgrade: a v1-complete (or v1-cursor) device must
         // re-bootstrap once to baseline the 11 v2 entities, whose
         // pre-existing rows have no change-log entries. Stored rows,
@@ -637,7 +731,17 @@ public final class SyncEngine {
     }
 
     private void saveManifestOrThrow(SyncManifestStore.Manifest manifest)
-            throws IOException {
+            throws IOException, RowApplier.IntegrityException {
+        String invalid = manifest == null ? "manifest missing"
+                : manifest.validationError();
+        if (invalid != null) {
+            // A structurally invalid manifest is an integrity
+            // failure, never a network failure.
+            throw new RowApplier.IntegrityException(
+                    "Download record is invalid (" + invalid
+                    + "); it will be downloaded again. Offline work "
+                    + "is kept.");
+        }
         if (!manifestStore.save(accountId, manifest)) {
             throw new IOException("Could not save the download progress on"
                     + " this phone; it will resume from the last saved page.");
@@ -735,13 +839,21 @@ public final class SyncEngine {
                 || failure.httpStatus >= 500;
     }
 
-    /** Exponential backoff; a server Retry-After is respected (capped). */
+    /**
+     * Exponential backoff; a server Retry-After is respected. One
+     * longer than the in-run cap ends the run as transient instead of
+     * retrying earlier than the server asked: WorkManager/periodic
+     * scheduling owns the longer wait.
+     */
     void sleepBeforeRetry(int attempt, long retryAfterSeconds) throws IOException {
         long delay = Math.min(PAGE_RETRY_MAX_MS,
                 PAGE_RETRY_BASE_MS << Math.min(attempt, 5));
         if (retryAfterSeconds > 0) {
-            delay = Math.max(delay,
-                    Math.min(RETRY_AFTER_CAP_MS, retryAfterSeconds * 1000L));
+            if (retryAfterSeconds * 1000L > RETRY_AFTER_CAP_MS) {
+                throw new IOException("The school system asked this device"
+                        + " to wait before retrying; sync will resume later.");
+            }
+            delay = Math.max(delay, retryAfterSeconds * 1000L);
         }
         try {
             sleeper.sleep(delay);
@@ -842,7 +954,9 @@ public final class SyncEngine {
         outcome.authRequired = e.isAuthFailure();
         outcome.needsRebootstrap = e.needsRebootstrap();
         outcome.upgradeRequired = e.isUpgradeRequired();
-        outcome.transientFailure = e.retryable;
+        // 429/5xx are transient even when the error body omits the
+        // retryable flag (the client only forces it for 5xx).
+        outcome.transientFailure = isTransient(e);
         if (outcome.needsRebootstrap) {
             resetBootstrap(state);
         }
@@ -855,6 +969,59 @@ public final class SyncEngine {
         fresh.lastErrorMessage = message;
         fresh.lastAttemptAt = SyncTime.nowIso();
         saveState(fresh);
+    }
+
+    /**
+     * Every operation still owed: pending, in-flight, failed,
+     * conflicted, blocked and any state this build does not know.
+     * A run may stamp last-success / clear the error only at zero.
+     */
+    int outstandingWorkCount() {
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(
+                        "SELECT COUNT(*) FROM outbox_operations"
+                                + " WHERE account_id = ?",
+                        new Object[]{accountId});
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /** Pending/in-flight/failed/unknown work a retry can progress. */
+    int outstandingRetryableCount() {
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(
+                        "SELECT COUNT(*) FROM outbox_operations"
+                                + " WHERE account_id = ?"
+                                + " AND state NOT IN ('conflicted',"
+                                + " 'blocked')",
+                        new Object[]{accountId});
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
+     * Reject a structurally invalid stored manifest instead of
+     * trusting its flags: reset bootstrap (rows/outbox preserved)
+     * and fail the run with the reason.
+     */
+    private void rejectInvalidManifest(
+            SyncManifestStore.Manifest manifest)
+            throws RowApplier.IntegrityException {
+        if (manifest == null) return;
+        String error = manifest.validationError();
+        if (error != null) {
+            resetBootstrap(loadOrCreateState());
+            throw new RowApplier.IntegrityException(
+                    "Download record is invalid (" + error
+                    + "); it will be downloaded again. Offline work "
+                    + "is kept.");
+        }
     }
 
     private SyncStateEntity loadOrCreateState() {

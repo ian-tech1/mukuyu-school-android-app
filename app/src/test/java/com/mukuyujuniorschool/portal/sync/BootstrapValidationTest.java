@@ -37,6 +37,73 @@ public final class BootstrapValidationTest {
         assertFalse(SyncEngine.isTransient(api("SYNC_DISABLED", 403, false)));
     }
 
+    private SyncManifestStore.Manifest validManifest() {
+        SyncManifestStore.Manifest manifest = new SyncManifestStore.Manifest();
+        manifest.epoch = 1;
+        manifest.snapshotSeq = 10;
+        manifest.manifestHash =
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        manifest.registryVersion = SyncEntityRegistry.REGISTRY_VERSION;
+        for (String entity : new String[] {"grades", "academic_years",
+                "terms", "subjects", "learners"}) {
+            manifest.counts.put(entity, 2);
+            manifest.appliedCounts.put(entity, 2);
+        }
+        manifest.pagesComplete = true;
+        manifest.completedAt = "2026-12-22T00:00:00.000Z";
+        return manifest;
+    }
+
+    @Test
+    public void manifestValidationRejectsCorruptCompletionClaims() {
+        assertTrue(validManifest().isValid());
+        SyncManifestStore.Manifest m = validManifest();
+        m.completedAt = "2026-12-22T00:00:00.000Z";
+        m.pagesComplete = false;
+        assertFalse(m.isValid());
+        m = validManifest();
+        m.appliedCounts.put("learners", 1);
+        assertFalse("pagesComplete with short counts", m.isValid());
+        m = validManifest();
+        m.counts.remove("terms");
+        m.appliedCounts.remove("terms");
+        assertFalse("reference entity missing", m.isValid());
+        m = validManifest();
+        m.counts.put("learners", -1);
+        assertFalse(m.isValid());
+        m = validManifest();
+        m.appliedCounts.put("learners", 3);
+        assertFalse("applied exceeds expected", m.isValid());
+        m = validManifest();
+        m.manifestHash = "not-a-hash";
+        assertFalse(m.isValid());
+        m = validManifest();
+        m.registryVersion = 0;
+        assertFalse("complete without registry", m.isValid());
+        m = validManifest();
+        m.counts.clear();
+        m.appliedCounts.clear();
+        assertFalse(m.isValid());
+        // Intermediate (not complete) manifest may be short.
+        m = validManifest();
+        m.pagesComplete = false;
+        m.completedAt = null;
+        m.appliedCounts.put("learners", 1);
+        assertTrue(m.isValid());
+    }
+
+    @Test
+    public void apiStatusClassificationPreservesQueuedWorkKinds() {
+        assertTrue(api("INTERNAL", 401, false).isAuthFailure());
+        assertTrue(api("INTERNAL", 403, false).isPushUnavailable());
+        assertTrue(api("INTERNAL", 409, false).needsRebootstrap());
+        assertTrue(api("INTERNAL", 426, false).isUpgradeRequired());
+        assertTrue(api("DEVICE_TOKEN_INVALID", 400, false).isAuthFailure());
+        assertTrue(api("REBOOTSTRAP_REQUIRED", 400, false)
+                .needsRebootstrap());
+        assertFalse(api("INTERNAL", 503, true).isAuthFailure());
+    }
+
     private NativeSyncClient.ApiException api(String code, int status, boolean retryable) {
         return new NativeSyncClient.ApiException(
                 code, "message", status, retryable, 0, null, null, null);

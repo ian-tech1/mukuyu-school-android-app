@@ -84,9 +84,11 @@ public final class ParityChromeLearnersMarksTest {
             throws Exception {
         String marks = source("app/src/main/java/com/mukuyujuniorschool"
                 + "/portal/marks/MarksEntryView.java");
-        assertTrue(marks.contains("headCell(\"Learner\", 168)"));
-        assertTrue(marks.contains("headCell(\"Score\", 96)"));
-        assertTrue(marks.contains("LayoutParams(dp(412),"));
+        assertTrue(marks.contains("DesktopTableGeometry.MARKS_LEARNER_DP"));
+        assertTrue(marks.contains("DesktopTableGeometry.MARKS_SCORE_COLUMN_DP"));
+        assertTrue(marks.contains("DesktopTableGeometry.marksTableWidthDp()"));
+        assertFalse("old 412dp container misaligned Level",
+                marks.contains("LayoutParams(dp(412),"));
         assertFalse("old 512dp table pushed Score off-screen",
                 marks.contains("LayoutParams(dp(512),"));
         assertTrue(marks.contains("No marks sheet loaded yet."));

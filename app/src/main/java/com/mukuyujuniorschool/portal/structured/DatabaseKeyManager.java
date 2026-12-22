@@ -7,6 +7,7 @@ import com.mukuyujuniorschool.portal.offlineauth.KeystoreOuterWrap;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
@@ -61,6 +62,8 @@ public final class DatabaseKeyManager {
     /** SharedPreferences file holding the Keystore-wrapped DEK (outside the DB). */
     public static final String PREFS_NAME = "mukuyu_native_db_key";
     private static final String WRAPPED_DEK_KEY = "wrapped_dek_v1";
+    /** Set once the encrypted database has been created/opened. */
+    private static final String DB_CREATED_KEY = "db_created_v1";
     /** Dedicated Keystore alias; never shared with offline-auth or token wraps. */
     static final String KEYSTORE_ALIAS = "mukuyu.native.db.key.v1";
     static final int DEK_BYTES = 32;
@@ -78,11 +81,29 @@ public final class DatabaseKeyManager {
 
     private DatabaseKeyManager() { }
 
-    /** The database key is missing, corrupt, or does not open the file. Fail closed. */
+    /**
+     * The database key is missing, corrupt, or does not open the
+     * file. Fail closed. {@code retryable} marks transient I/O
+     * failures (inspect/store/flush/rename/delete/checkpoint) that a
+     * capped WorkManager retry may clear; key/corruption/missing-file
+     * failures are permanent until re-enrolment/admin help.
+     */
     public static final class KeyUnavailableException extends Exception {
-        public KeyUnavailableException(String message) { super(message); }
+        public final boolean retryable;
+
+        public KeyUnavailableException(String message) {
+            this(message, null, false);
+        }
         public KeyUnavailableException(String message, Throwable cause) {
+            this(message, cause, false);
+        }
+        public KeyUnavailableException(String message, boolean retryable) {
+            this(message, null, retryable);
+        }
+        public KeyUnavailableException(String message, Throwable cause,
+                                       boolean retryable) {
             super(message, cause);
+            this.retryable = retryable;
         }
     }
 
@@ -140,9 +161,20 @@ public final class DatabaseKeyManager {
             byte[] dek = loadDekOrNull(context);
             if (dek == null) {
                 File dbFile = databaseFile(context);
-                if (dbFile.isFile() && dbFile.length() > 0 && !isPlaintextDatabaseFile(dbFile)) {
-                    // Ciphertext without a key record: a fresh key would
-                    // orphan every record in it. Refuse, preserve the file.
+                File backupFile = backupFile(dbFile);
+                File tempFile = tempFile(dbFile);
+                boolean recoverablePlaintext = isPlaintextDatabaseFile(dbFile)
+                        || isPlaintextDatabaseFile(backupFile);
+                boolean ciphertextPresent =
+                        (dbFile.isFile() && dbFile.length() > 0)
+                        || (backupFile.isFile() && backupFile.length() > 0)
+                        || (tempFile.isFile() && tempFile.length() > 0);
+                if (!recoverablePlaintext && ciphertextPresent) {
+                    // Ciphertext (including an interrupted conversion's
+                    // tmp/backup) without a key record: a fresh key would
+                    // orphan every record in it. Refuse, preserve the
+                    // files. A plaintext db/backup is the exception: it
+                    // converts safely under the fresh key.
                     throw new KeyUnavailableException(
                             "Encrypted offline database exists but its key record "
                             + "is missing; refusing to generate a replacement key.");
@@ -205,6 +237,17 @@ public final class DatabaseKeyManager {
         ensureLibraryLoaded();
         convertPlaintextIfPresent(context, dek);
         File dbFile = databaseFile(context);
+        boolean createdBefore = prefs(context)
+                .getBoolean(DB_CREATED_KEY, false);
+        if (createdBefore && (!dbFile.isFile() || dbFile.length() == 0)) {
+            // Post-enrolment the database must exist: a missing or
+            // zero-length file means records were lost externally.
+            // Fail closed; never silently create an empty replacement
+            // over the enrolment/outbox state.
+            throw new KeyUnavailableException(
+                    "Offline database file is missing; records were "
+                    + "not replaced with an empty database.");
+        }
         byte[] passphrase = rawKeyPassphrase(dek);
         if (dbFile.isFile() && dbFile.length() > 0) {
             // Preflight probe: Room opens lazily, and a wrong key only
@@ -216,6 +259,20 @@ public final class DatabaseKeyManager {
         }
         MukuyuNativeDatabase db = NativeDatabaseFactory.create(
                 context, new SupportOpenHelperFactory(passphrase));
+        if (!createdBefore) {
+            // Force creation now (Room is lazy) so the created
+            // marker only ever means a real file exists.
+            try {
+                db.getOpenHelper().getWritableDatabase();
+            } catch (RuntimeException failure) {
+                db.close();
+                throw new KeyUnavailableException(
+                        "Offline database could not be created; "
+                        + "nothing was erased.", failure, true);
+            }
+            prefs(context).edit().putBoolean(DB_CREATED_KEY, true)
+                    .commit();
+        }
         return new OpenedDatabase(db, passphrase);
     }
 
@@ -266,7 +323,7 @@ public final class DatabaseKeyManager {
                     .commit();
             if (!stored) {
                 throw new KeyUnavailableException(
-                        "Offline database key could not be stored.");
+                        "Offline database key could not be stored.", true);
             }
         } catch (GeneralSecurityException failure) {
             throw new KeyUnavailableException(
@@ -318,7 +375,7 @@ public final class DatabaseKeyManager {
         } catch (IOException failure) {
             throw new KeyUnavailableException(
                     "Offline database file could not be inspected; records preserved.",
-                    failure);
+                    failure, true);
         }
         return isPlaintextHeader(header);
     }
@@ -336,26 +393,319 @@ public final class DatabaseKeyManager {
      * The plaintext copy is deleted only after the encrypted copy
      * verifies; on any failure the plaintext original is restored and
      * left exactly as found.
+     *
+     * <p>Crash determinism: the swap is two renames
+     * (db -&gt; .plaintext.bak, .encrypted.tmp -&gt; db), so a crash can
+     * leave (a) plaintext db + partial tmp, (b) no db + plaintext bak
+     * + verified tmp, (c) encrypted db + plaintext bak, or (d) no db +
+     * plaintext bak only. {@link #recoverInterruptedConversion} resolves
+     * every one of those states from the files themselves before
+     * anything is created, so recovery never produces an empty
+     * database, never leaves a plaintext copy behind once the
+     * encrypted file verifies, and never deletes the only copy of the
+     * records. Callers hold {@link #LOCK}.
      */
     static void convertPlaintextIfPresent(Context context, byte[] dek)
             throws KeyUnavailableException {
         File dbFile = databaseFile(context);
-        if (!isPlaintextDatabaseFile(dbFile)) return;
-        ensureLibraryLoaded();
+        File backupFile = backupFile(dbFile);
+        File tempFile = tempFile(dbFile);
+        byte[] passphrase = rawKeyPassphrase(dek);
+        try {
+            if (recoverInterruptedConversion(dbFile, backupFile, tempFile, passphrase)) {
+                return;
+            }
+            // Recovery returned false only with a plaintext db in place
+            // (possibly just restored from the backup): convert it now.
+            ensureLibraryLoaded();
+            PlainSnapshot snapshot = readPlainSnapshot(dbFile);
+            File walFile = new File(dbFile.getParentFile(), dbFile.getName() + "-wal");
+            if (walFile.isFile() && walFile.length() > 0) {
+                // Checkpoint reported success but WAL bytes remain: the
+                // export below attaches only the main file, and a stale
+                // plaintext -wal beside the swapped-in encrypted file
+                // could be replayed against it. Refuse, preserve all.
+                throw new KeyUnavailableException(
+                        "Plaintext offline database still has uncheckpointed "
+                        + "records; records preserved.");
+            }
 
-        Map<String, Long> expectedCounts;
-        int userVersion;
+            deleteOrThrow(tempFile,
+                    "Stale encrypted conversion file could not be removed; "
+                    + "original records preserved.");
+            SQLiteDatabase target = null;
+            try {
+                // Open the new encrypted database as main, attach the
+                // plaintext original with an empty key (the documented
+                // sqlcipher_export migration form), and export into main.
+                // Opening a plaintext file through the encrypted API with
+                // an empty passphrase is not reliable, so it is avoided.
+                target = SQLiteDatabase.openOrCreateDatabase(tempFile, passphrase,
+                        null, null);
+                target.execSQL("ATTACH DATABASE '" + escapeSqlLiteral(dbFile.getAbsolutePath())
+                        + "' AS plaintext KEY ''");
+                try {
+                    Cursor cursor = target.rawQuery(
+                            "SELECT sqlcipher_export('main', 'plaintext')", new String[0]);
+                    try {
+                        cursor.moveToFirst();
+                    } finally {
+                        cursor.close();
+                    }
+                    target.execSQL("PRAGMA user_version = " + snapshot.userVersion);
+                } finally {
+                    target.execSQL("DETACH DATABASE plaintext");
+                }
+            } catch (RuntimeException failure) {
+                deleteWithSidecars(tempFile);
+                throw new KeyUnavailableException(
+                        "Offline database encryption conversion failed; "
+                        + "original records preserved.", failure);
+            } finally {
+                if (target != null) target.close();
+            }
+
+            // Verify the encrypted copy before touching the original.
+            try {
+                verifyEncryptedCopy(tempFile, passphrase, snapshot.counts,
+                        snapshot.userVersion);
+            } catch (KeyUnavailableException failure) {
+                deleteWithSidecars(tempFile);
+                throw failure;
+            }
+            deleteSidecarsOnly(tempFile);
+            syncFile(tempFile);
+
+            // A backup here can only be stale (the plaintext db is the
+            // authoritative copy being converted); if it cannot be
+            // removed, stop before the swap rather than overwrite it.
+            deleteOrThrow(backupFile,
+                    "Stale plaintext backup could not be removed; "
+                    + "original records preserved.");
+            if (!dbFile.renameTo(backupFile)) {
+                deleteWithSidecars(tempFile);
+                throw new KeyUnavailableException(
+                        "Offline database encryption conversion could not finish; "
+                        + "original records preserved.");
+            }
+            syncDirectory(dbFile.getParentFile());
+            if (!tempFile.renameTo(dbFile)) {
+                // Restore the plaintext original; if even that fails the
+                // next open recovers from the backup (state (d) above).
+                backupFile.renameTo(dbFile);
+                deleteWithSidecars(tempFile);
+                throw new KeyUnavailableException(
+                        "Offline database encryption conversion could not finish; "
+                        + "original records preserved.");
+            }
+            syncDirectory(dbFile.getParentFile());
+            try {
+                // Full verification in place (integrity, tables/row
+                // counts, user_version vs the plaintext snapshot)
+                // before the plaintext backup may be deleted.
+                verifyEncryptedCopy(dbFile, passphrase, snapshot.counts,
+                        snapshot.userVersion);
+            } catch (KeyUnavailableException failure) {
+                // Encrypted copy does not verify in place: restore.
+                deleteWithSidecars(dbFile);
+                backupFile.renameTo(dbFile);
+                throw failure;
+            }
+            // Verified in place: only now delete the plaintext copy. If
+            // the delete fails, fail closed: the encrypted database is
+            // good, but a plaintext copy must not be left silently; the
+            // next open retries the cleanup (state (c) above).
+            deleteOrThrow(backupFile,
+                    "Encrypted database verified but its plaintext copy "
+                    + "could not be deleted; it will be removed on next open.");
+            deleteSidecarsOnly(tempFile);
+            syncDirectory(dbFile.getParentFile());
+        } finally {
+            Arrays.fill(passphrase, (byte) 0);
+        }
+    }
+
+    private static File backupFile(File dbFile) {
+        return new File(dbFile.getParentFile(), dbFile.getName() + ".plaintext.bak");
+    }
+
+    private static File tempFile(File dbFile) {
+        return new File(dbFile.getParentFile(), dbFile.getName() + ".encrypted.tmp");
+    }
+
+    /**
+     * Resolves every state an interrupted conversion can leave behind.
+     * Returns true when no conversion remains to do (fresh device,
+     * already encrypted, or an interrupted swap completed here);
+     * returns false only when a plaintext database is in place at the
+     * canonical path and the caller must convert it. Throws, preserving
+     * every file, when the only copies cannot be proven complete.
+     */
+    private static boolean recoverInterruptedConversion(File dbFile, File backupFile,
+                                                        File tempFile, byte[] passphrase)
+            throws KeyUnavailableException {
+        if (isPlaintextDatabaseFile(dbFile)) {
+            // Conversion had not swapped yet (or was rolled back): the
+            // plaintext db is authoritative; a partial tmp is discarded
+            // and the export redone by the caller.
+            return false;
+        }
+        boolean dbPresent = dbFile.isFile() && dbFile.length() > 0;
+        if (dbPresent) {
+            // Already encrypted (or corrupt). Leftover bak/tmp mean a
+            // crash after the swap: delete the plaintext copy only
+            // after the encrypted file proves it opens with this key;
+            // if it does not, preserve everything for recovery instead
+            // of deleting the only readable copy.
+            if (!backupFile.exists() && !tempFile.exists()) return true;
+            ensureLibraryLoaded();
+            if (isPlaintextDatabaseFile(backupFile)) {
+                // Delete the plaintext backup only after the
+                // encrypted database verifies against it: integrity,
+                // every table's row count and user_version.
+                PlainSnapshot snapshot = readPlainSnapshot(backupFile);
+                verifyEncryptedCopy(dbFile, passphrase, snapshot.counts,
+                        snapshot.userVersion);
+            } else if (backupFile.isFile() && backupFile.length() > 0) {
+                throw new KeyUnavailableException(
+                        "Offline database backup exists but cannot be "
+                        + "read; records preserved, nothing was erased.");
+            } else {
+                probeEncryptedFile(dbFile, passphrase);
+            }
+            deleteOrThrow(backupFile,
+                    "Plaintext copy of the offline database could not be deleted.");
+            deleteOrThrow(tempFile,
+                    "Stale encrypted conversion file could not be deleted.");
+            syncDirectory(dbFile.getParentFile());
+            return true;
+        }
+        // No database at the canonical path (missing or zero-length).
+        if (isPlaintextDatabaseFile(backupFile)) {
+            ensureLibraryLoaded();
+            if (tempFile.isFile() && tempFile.length() > 0
+                    && !isPlaintextDatabaseFile(tempFile)) {
+                // Crash between the two renames: promote the tmp only
+                // if it verifies against the plaintext backup (row
+                // counts, integrity, user_version).
+                PlainSnapshot snapshot = readPlainSnapshot(backupFile);
+                boolean verified = true;
+                try {
+                    verifyEncryptedCopy(tempFile, passphrase, snapshot.counts,
+                            snapshot.userVersion);
+                } catch (KeyUnavailableException unverified) {
+                    // Partial export, or encrypted under another key: the
+                    // plaintext backup is authoritative; restore and
+                    // convert it below instead of trusting the tmp.
+                    verified = false;
+                }
+                if (verified) {
+                    deleteSidecarsOnly(tempFile);
+                    syncFile(tempFile);
+                    if (dbFile.exists()) {
+                        deleteOrThrow(dbFile,
+                                "Empty database placeholder could not be removed; "
+                                + "records preserved in the backup.");
+                    }
+                    if (!tempFile.renameTo(dbFile)) {
+                        throw new KeyUnavailableException(
+                                "Encrypted offline database could not be put in "
+                                + "place; records preserved in the backup.");
+                    }
+                    syncDirectory(dbFile.getParentFile());
+                    probeEncryptedFile(dbFile, passphrase);
+                    deleteOrThrow(backupFile,
+                            "Encrypted database verified but its plaintext copy "
+                            + "could not be deleted; it will be removed on next open.");
+                    syncDirectory(dbFile.getParentFile());
+                    return true;
+                }
+            }
+            // No trustworthy tmp: restore the plaintext backup to the
+            // canonical path and let the caller convert it. Sidecars
+            // at the canonical path are left alone: a -wal there
+            // belongs to this same file content and SQLite replays it
+            // on the snapshot read.
+            deleteWithSidecars(tempFile);
+            if (dbFile.exists()) {
+                deleteOrThrow(dbFile,
+                        "Empty database placeholder could not be removed; "
+                        + "records preserved in the backup.");
+            }
+            if (!backupFile.renameTo(dbFile)) {
+                throw new KeyUnavailableException(
+                        "Plaintext offline database backup could not be "
+                        + "restored; records preserved in the backup.");
+            }
+            syncDirectory(dbFile.getParentFile());
+            return false;
+        }
+        if (backupFile.isFile() && backupFile.length() > 0) {
+            throw new KeyUnavailableException(
+                    "Offline database backup exists but cannot be read; "
+                    + "records preserved, nothing was erased.");
+        }
+        if (tempFile.isFile() && tempFile.length() > 0) {
+            // The tmp is the only copy and its completeness cannot be
+            // proven without the plaintext original: fail closed
+            // rather than create an empty database over it.
+            throw new KeyUnavailableException(
+                    "An interrupted encryption conversion left only a "
+                    + "partial copy; records preserved, nothing was erased.");
+        }
+        // Fresh device (or zero-length leftovers only): nothing to do,
+        // and nothing is created here.
+        deleteOrThrow(backupFile,
+                "Stale offline database backup could not be removed.");
+        deleteOrThrow(tempFile,
+                "Stale encrypted conversion file could not be removed.");
+        return true;
+    }
+
+    /** Row counts + user_version read from a plaintext database file. */
+    private static final class PlainSnapshot {
+        final Map<String, Long> counts;
+        final int userVersion;
+
+        PlainSnapshot(Map<String, Long> counts, int userVersion) {
+            this.counts = counts;
+            this.userVersion = userVersion;
+        }
+    }
+
+    private static PlainSnapshot readPlainSnapshot(File file)
+            throws KeyUnavailableException {
         android.database.sqlite.SQLiteDatabase plain = null;
         try {
             plain = android.database.sqlite.SQLiteDatabase.openDatabase(
-                    dbFile.getAbsolutePath(), null,
+                    file.getAbsolutePath(), null,
                     android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
             // Fold any WAL content into the main file before export so
-            // no pending row lives only in a sidecar.
-            execPlain(plain, "PRAGMA wal_checkpoint(TRUNCATE)");
-            execPlain(plain, "PRAGMA journal_mode=DELETE");
-            userVersion = queryPlainInt(plain, "PRAGMA user_version");
-            expectedCounts = tableCountsPlain(plain);
+            // no pending row lives only in a sidecar, and prove it: a
+            // busy checkpoint or a journal that stays in WAL mode means
+            // another connection holds the database, and exporting the
+            // main file alone could silently drop committed rows.
+            Cursor checkpoint = plain.rawQuery(
+                    "PRAGMA wal_checkpoint(TRUNCATE)", null);
+            try {
+                if (!checkpoint.moveToFirst() || checkpoint.getInt(0) != 0) {
+                    throw new KeyUnavailableException(
+                            "Plaintext offline database is in use and could "
+                            + "not be checkpointed; records preserved.");
+                }
+            } finally {
+                checkpoint.close();
+            }
+            String journalMode = queryPlainString(plain, "PRAGMA journal_mode=DELETE");
+            if (!"delete".equalsIgnoreCase(journalMode)) {
+                throw new KeyUnavailableException(
+                        "Plaintext offline database could not leave WAL mode; "
+                        + "records preserved.");
+            }
+            int userVersion = queryPlainInt(plain, "PRAGMA user_version");
+            return new PlainSnapshot(tableCountsPlain(plain), userVersion);
+        } catch (KeyUnavailableException failure) {
+            throw failure;
         } catch (RuntimeException failure) {
             throw new KeyUnavailableException(
                     "Plaintext offline database could not be read for encryption; "
@@ -363,79 +713,6 @@ public final class DatabaseKeyManager {
         } finally {
             if (plain != null) plain.close();
         }
-
-        File tempFile = new File(dbFile.getParentFile(),
-                dbFile.getName() + ".encrypted.tmp");
-        deleteWithSidecars(tempFile);
-        byte[] passphrase = rawKeyPassphrase(dek);
-        SQLiteDatabase target = null;
-        try {
-            // Open the new encrypted database as main, attach the
-            // plaintext original with an empty key (the documented
-            // sqlcipher_export migration form), and export into main.
-            // Opening a plaintext file through the encrypted API with
-            // an empty passphrase is not reliable, so it is avoided.
-            target = SQLiteDatabase.openOrCreateDatabase(tempFile, passphrase,
-                    null, null);
-            target.execSQL("ATTACH DATABASE '" + escapeSqlLiteral(dbFile.getAbsolutePath())
-                    + "' AS plaintext KEY ''");
-            try {
-                Cursor cursor = target.rawQuery(
-                        "SELECT sqlcipher_export('main', 'plaintext')", new String[0]);
-                try {
-                    cursor.moveToFirst();
-                } finally {
-                    cursor.close();
-                }
-                target.execSQL("PRAGMA user_version = " + userVersion);
-            } finally {
-                target.execSQL("DETACH DATABASE plaintext");
-            }
-        } catch (RuntimeException failure) {
-            deleteWithSidecars(tempFile);
-            throw new KeyUnavailableException(
-                    "Offline database encryption conversion failed; "
-                    + "original records preserved.", failure);
-        } finally {
-            if (target != null) target.close();
-        }
-
-        // Verify the encrypted copy before touching the original.
-        try {
-            verifyEncryptedCopy(tempFile, passphrase, expectedCounts, userVersion);
-        } catch (KeyUnavailableException failure) {
-            deleteWithSidecars(tempFile);
-            throw failure;
-        }
-
-        File backupFile = new File(dbFile.getParentFile(),
-                dbFile.getName() + ".plaintext.bak");
-        deleteWithSidecars(backupFile);
-        if (!dbFile.renameTo(backupFile)) {
-            deleteWithSidecars(tempFile);
-            throw new KeyUnavailableException(
-                    "Offline database encryption conversion could not finish; "
-                    + "original records preserved.");
-        }
-        if (!tempFile.renameTo(dbFile)) {
-            // Restore the plaintext original; nothing is lost.
-            backupFile.renameTo(dbFile);
-            deleteWithSidecars(tempFile);
-            throw new KeyUnavailableException(
-                    "Offline database encryption conversion could not finish; "
-                    + "original records preserved.");
-        }
-        try {
-            probeEncryptedFile(dbFile, passphrase);
-        } catch (KeyUnavailableException failure) {
-            // Encrypted copy does not open in place: restore plaintext.
-            deleteWithSidecars(dbFile);
-            backupFile.renameTo(dbFile);
-            throw failure;
-        }
-        // Verified in place: only now delete the plaintext copy.
-        deleteWithSidecars(backupFile);
-        deleteSidecarsOnly(tempFile);
     }
 
     private static void verifyEncryptedCopy(File file, byte[] passphrase,
@@ -520,6 +797,66 @@ public final class DatabaseKeyManager {
         if (file.exists()) file.delete();
     }
 
+    /**
+     * Delete that must not fail silently: a leftover plaintext backup
+     * is a plaintext copy of every record, and a leftover tmp would be
+     * reused by openOrCreateDatabase as if it were a fresh export.
+     */
+    private static void deleteOrThrow(File file, String message)
+            throws KeyUnavailableException {
+        deleteSidecarsOrThrow(file, message);
+        if (file.exists() && !file.delete()) {
+            throw new KeyUnavailableException(message, true);
+        }
+        if (file.exists()) throw new KeyUnavailableException(message, true);
+    }
+
+    /** Sidecar (-wal/-shm/-journal) deletion that must not fail silently. */
+    private static void deleteSidecarsOrThrow(File file, String message)
+            throws KeyUnavailableException {
+        for (String suffix : new String[] {"-wal", "-shm", "-journal"}) {
+            File sidecar = new File(file.getParentFile(),
+                    file.getName() + suffix);
+            if (sidecar.exists() && !sidecar.delete()) {
+                throw new KeyUnavailableException(message, true);
+            }
+        }
+    }
+
+    /** Flush file contents to storage before a rename publishes them. */
+    private static void syncFile(File file) throws KeyUnavailableException {
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(file, "rw");
+            raf.getFD().sync();
+        } catch (IOException failure) {
+            throw new KeyUnavailableException(
+                    "Encrypted offline database could not be flushed to "
+                    + "storage; original records preserved.", failure);
+        } finally {
+            if (raf != null) {
+                try { raf.close(); } catch (IOException ignored) { }
+            }
+        }
+    }
+
+    /** Best-effort directory flush so renames survive power loss. */
+    private static void syncDirectory(File directory) {
+        if (directory == null) return;
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(directory);
+            in.getFD().sync();
+        } catch (IOException | RuntimeException ignored) {
+            // Some filesystems refuse directory sync; the file-level
+            // state machine still recovers deterministically.
+        } finally {
+            if (in != null) {
+                try { in.close(); } catch (IOException ignored) { }
+            }
+        }
+    }
+
     private static void deleteSidecarsOnly(File file) {
         for (String suffix : new String[] {"-wal", "-shm", "-journal"}) {
             File sidecar = new File(file.getParentFile(), file.getName() + suffix);
@@ -527,10 +864,11 @@ public final class DatabaseKeyManager {
         }
     }
 
-    private static void execPlain(android.database.sqlite.SQLiteDatabase db, String sql) {
+    private static String queryPlainString(
+            android.database.sqlite.SQLiteDatabase db, String sql) {
         Cursor cursor = db.rawQuery(sql, null);
         try {
-            cursor.moveToFirst();
+            return cursor.moveToFirst() ? cursor.getString(0) : null;
         } finally {
             cursor.close();
         }

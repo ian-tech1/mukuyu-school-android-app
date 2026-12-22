@@ -54,16 +54,38 @@ public final class NativeSyncClient {
             this.details = details;
         }
 
+        /**
+         * Status-or-code classification: a bare HTTP status from a
+         * proxy/older server (no typed code) must classify the same
+         * as the typed error, or queued work gets blocked instead of
+         * preserved.
+         */
         public boolean isAuthFailure() {
-            return "DEVICE_TOKEN_INVALID".equals(code) || "INVALID_CREDENTIALS".equals(code);
+            return httpStatus == 401
+                    || "DEVICE_TOKEN_INVALID".equals(code)
+                    || "INVALID_CREDENTIALS".equals(code);
         }
 
         public boolean needsRebootstrap() {
-            return "REBOOTSTRAP_REQUIRED".equals(code) || "EPOCH_CHANGED".equals(code)
+            return httpStatus == 409
+                    || "REBOOTSTRAP_REQUIRED".equals(code)
+                    || "EPOCH_CHANGED".equals(code)
                     || "RESCOPE_REQUIRED".equals(code);
         }
 
-        public boolean isUpgradeRequired() { return "UPGRADE_REQUIRED".equals(code); }
+        public boolean isUpgradeRequired() {
+            return httpStatus == 426 || "UPGRADE_REQUIRED".equals(code);
+        }
+
+        /** Push endpoint refused/unavailable: keep queued, back off. */
+        public boolean isPushUnavailable() {
+            return httpStatus == 403 || httpStatus == 404
+                    || httpStatus == 501
+                    || "NOT_FOUND".equals(code)
+                    || "SYNC_DISABLED".equals(code)
+                    || "PUSH_DISABLED".equals(code)
+                    || "FORBIDDEN".equals(code);
+        }
     }
 
     public static final class Capabilities {

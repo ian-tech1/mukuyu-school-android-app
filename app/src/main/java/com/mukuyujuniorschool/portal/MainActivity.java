@@ -39,7 +39,10 @@ import android.webkit.WebSettings;
 import android.provider.Settings;
 import android.provider.MediaStore;
 import android.webkit.WebView;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebViewClient;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import androidx.core.content.FileProvider;
@@ -77,6 +80,10 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = PortalOriginPolicy.PRIMARY_PORTAL_URL;
@@ -95,7 +102,11 @@ public class MainActivity extends Activity {
     private static final int MAX_BLOB_CHUNK_BYTES = 256 * 1024;
     private static final long SNAPSHOT_AUTO_REFRESH_MS = 30L * 60L * 1000L;
     private static final long AUTO_REFRESH_CHECK_COOLDOWN_MS = 60L * 1000L;
-    private static final String DESKTOP_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MukuyuAndroidNative/1";
+    private static final String DESKTOP_USER_AGENT =
+            PortalDesktopPolicy.DESKTOP_USER_AGENT;
+    private static final String STATE_REQUESTED_ROUTE = "requested_portal_route";
+    private static final String STATE_LAST_TRUSTED_URL = "last_trusted_portal_url";
+    private static final String STATE_PENDING_DEEP_LINK = "pending_deep_link_url";
     private static final String INSTALLATION_PREFS = "mukuyu_android_installation";
     private static final String INSTALLATION_ID_KEY = "installation_id";
 
@@ -144,7 +155,25 @@ public class MainActivity extends Activity {
     private com.mukuyujuniorschool.portal.sync.ConnectivityWatcher connectivityWatcher;
     /** Last successfully loaded trusted portal URL: the route to restore on reconnect. */
     private volatile String lastTrustedPortalUrl;
+    private static final String PORTAL_HOST_PREFS = "mukuyu_portal_host";
+    private static final String KEY_LAST_TRUSTED_HOST = "last_trusted_host";
+    /** Route key from "Open in school portal" (untrusted extra, allowlisted). */
+    private String requestedPortalRoute;
+
+    private String persistedPortalHost() {
+        return getSharedPreferences(PORTAL_HOST_PREFS, MODE_PRIVATE)
+                .getString(KEY_LAST_TRUSTED_HOST, null);
+    }
     private boolean offlineFallbackOpened;
+    /** Sanitized deep link queued while offline; loaded on reconnect. */
+    private String pendingDeepLinkUrl;
+    /** Reconnect restore in flight / already failed once (no loop). */
+    private boolean reconnectRestorePending;
+    private boolean reconnectRestoreFailed;
+    /** Main-frame URL currently loading (SSL main vs subresource). */
+    private volatile String mainFrameLoadingUrl;
+    /** Last main-frame SSL panel shown (host+cause de-dupe). */
+    private String lastSslPanelKey;
     /** One automatic retry per portal load failure (PortalFallbackPolicy). */
     private boolean portalMainFrameRetried;
     private boolean nativeOfflineRouteOpened;
@@ -164,6 +193,8 @@ public class MainActivity extends Activity {
     private String pendingDownloadDisposition;
     private String pendingDownloadMimeType;
     private long lastAutoSnapshotCheckAt;
+    private long lastConnectionStatusCheckAt;
+    private boolean periodicSyncScheduledThisProcess;
     private volatile String workspaceCacheNonce;
     private volatile long workspaceCacheNonceGeneration;
     private volatile long workspaceCacheNonceDocumentGeneration = -1L;
@@ -195,13 +226,33 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         // MainActivity is exported for https deep links to both portal
         // hosts. An external ACTION_VIEW intent may only carry its data
-        // URL: strip every extra so another app cannot inject the
-        // internal force_desktop_portal / workspace-JSON extras.
+        // URL: strip every extra so another app cannot inject internal
+        // extras. There is no use_native_portal / workspace-JSON extra
+        // surface at all: the legacy workspace is cache-only and opens
+        // only from an explicit panel tap + device credential.
         if (isExternalViewIntent(getIntent())) {
             Intent sanitized = new Intent(Intent.ACTION_VIEW, getIntent().getData());
             setIntent(sanitized);
         }
         String deepLinkUrl = portalDeepLinkUrl(getIntent());
+        requestedPortalRoute = isExternalViewIntent(getIntent())
+                || getIntent() == null ? null
+                : getIntent().getStringExtra(
+                        PortalRoutePolicy.EXTRA_PORTAL_ROUTE);
+        if (savedInstanceState != null) {
+            // Rotation/process-death restore: the requested route, the
+            // canonical last-trusted URL and any queued deep link
+            // survive instead of resetting to the primary host root.
+            if (requestedPortalRoute == null) {
+                requestedPortalRoute = savedInstanceState
+                        .getString(STATE_REQUESTED_ROUTE);
+            }
+            lastTrustedPortalUrl = savedInstanceState
+                    .getString(STATE_LAST_TRUSTED_URL);
+            pendingDeepLinkUrl = savedInstanceState
+                    .getString(STATE_PENDING_DEEP_LINK);
+            if (deepLinkUrl == null) deepLinkUrl = pendingDeepLinkUrl;
+        }
         // READY enrolment + no validated network: open the native
         // offline app (PIN unlock in OfflineSetupActivity), never a
         // WebView that can only fail without data bundles. This is
@@ -212,18 +263,6 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this,
                     com.mukuyujuniorschool.portal.provisioning
                             .OfflineSetupActivity.class));
-            finish();
-            return;
-        }
-        if (shouldOpenNativePortal()) {
-            if (isOfflineDeviceUnlockRequired()) {
-                requestOfflineDeviceUnlock();
-                return;
-            }
-            Intent nativePortal = new Intent(this, NativePortalActivity.class);
-            String workspaceJson = getIntent() == null ? null : getIntent().getStringExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON);
-            if (workspaceJson != null) nativePortal.putExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON, workspaceJson);
-            startActivity(nativePortal);
             finish();
             return;
         }
@@ -307,16 +346,24 @@ public class MainActivity extends Activity {
                     .schedulePeriodic(getApplicationContext()));
         }
 
-        String urlToLoad = deepLinkUrl != null && isNetworkAvailable()
-                ? deepLinkUrl
-                : OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        // Honour "Open in school portal" route (/portal?view=<key>)
+        // on the last trusted host; cookies are per-host.
+        String requestedPortalUrl = PortalRoutePolicy.portalUrlForRoute(
+                requestedPortalRoute, null, lastTrustedPortalUrl,
+                persistedPortalHost());
+        String initialUrl = deepLinkUrl != null ? deepLinkUrl
+                : requestedPortalUrl;
+        String urlToLoad = initialUrl != null && isNetworkAvailable()
+                ? initialUrl
+                : OfflineSupport.decidePortalUrl(this, offlineCacheStore,
+                        initialUrl != null ? initialUrl : PORTAL_URL);
         if (urlToLoad == null) {
-            checkUsableOfflineAsync(usable -> {
-                if (usable) openOfflineFallback();
-                else showOfflineError(PortalFallbackPolicy.unreachableMessage(
-                        isNetworkAvailable(), isEnrolledReady()));
-            });
-        } else if (deepLinkUrl != null && isNetworkAvailable()) {
+            // Legacy records never auto-open: the panel offers the
+            // explicit tap (device credential) instead.
+            if (deepLinkUrl != null) pendingDeepLinkUrl = deepLinkUrl;
+            showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    isNetworkAvailable(), isEnrolledReady()));
+        } else if (initialUrl != null && isNetworkAvailable()) {
             portalWebView.loadUrl(urlToLoad);
         } else if (savedInstanceState != null) {
             if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(urlToLoad);
@@ -360,9 +407,12 @@ public class MainActivity extends Activity {
         return store;
     }
 
+    /**
+     * Legacy cached records always need the device credential,
+     * whatever the network state: being online is not proof the
+     * person holding the phone may open another account's records.
+     */
     private boolean isOfflineDeviceUnlockRequired() {
-        if (OfflineReadiness.isNetworkAvailable(this)) return false;
-        KeyguardManager keyguard = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
         return true;
     }
 
@@ -390,36 +440,85 @@ public class MainActivity extends Activity {
             .show();
     }
 
-    /** Native parity is selected explicitly online and automatically for a cached offline workspace. */
-    private boolean shouldOpenNativePortal() {
-        Intent intent = getIntent();
-        // A tapped portal link opens that page online, not the native shell.
-        if (portalDeepLinkUrl(intent) != null && isNetworkAvailable()) return false;
-        if (intent != null && intent.getBooleanExtra("force_desktop_portal", false)) return false;
-        if (intent != null && intent.getBooleanExtra("use_native_portal", false)) return true;
-        // A fully validated, account-bound workspace is the offline application
-        // surface. Do not send an offline user into a WebView that can only show
-        // a stale network cache, and do not route malformed partial data into a
-        // native screen that cannot render it.
-        // ANR round 2: this used to decrypt+validate the whole workspace
-        // on the main thread for offline cold starts. The async offline
-        // branch in onCreate (decidePortalUrl -> checkUsableOfflineAsync
-        // -> openOfflineFallback) now owns that decision off-thread.
-        return false;
-    }
-
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (isExternalViewIntent(intent)) {
+        if (intent == null) return;
+        boolean external = isExternalViewIntent(intent);
+        if (external) {
             intent = new Intent(Intent.ACTION_VIEW, intent.getData());
         }
         setIntent(intent);
+        // A fresh explicit request resets the failure bookkeeping so
+        // it gets its own retry/panel decision.
+        portalMainFrameRetried = false;
+        nativeOfflineRouteOpened = false;
+        offlineFallbackOpened = false;
+        reconnectRestoreFailed = false;
+        lastSslPanelKey = null;
         String deepLinkUrl = portalDeepLinkUrl(intent);
-        if (deepLinkUrl == null) return;
+        if (deepLinkUrl == null && !external) {
+            // "Open in school portal" while MainActivity already runs
+            // (singleTop): honour the requested route on the current /
+            // last trusted / persisted host.
+            String route = intent.getStringExtra(
+                    PortalRoutePolicy.EXTRA_PORTAL_ROUTE);
+            if (route != null) requestedPortalRoute = route;
+            String routeUrl = PortalRoutePolicy.portalUrlForRoute(
+                    requestedPortalRoute,
+                    portalWebView == null ? null : portalWebView.getUrl(),
+                    lastTrustedPortalUrl,
+                    persistedPortalHost());
+            if (routeUrl == null) {
+                showIntentFeedback(
+                        "That portal section is not available in the app.");
+                return;
+            }
+            if (!isNetworkAvailable()) {
+                // Queue the route for reconnect and say so; never
+                // silently drop it or auto-open offline records.
+                showIntentFeedback("You are offline. That portal section "
+                        + "will open when the connection returns; tap "
+                        + "Open offline app for the records on this phone.");
+                if (offlinePanel != null) {
+                    showOfflineError(PortalFallbackPolicy
+                            .unreachableMessage(false, isEnrolledReady()));
+                }
+                return;
+            }
+            if (portalWebView == null) {
+                Intent relaunch = new Intent(this, MainActivity.class);
+                relaunch.putExtra(PortalRoutePolicy.EXTRA_PORTAL_ROUTE,
+                        requestedPortalRoute);
+                startActivity(relaunch);
+                finish();
+                return;
+            }
+            closeLoginPopup();
+            if (offlinePanel != null) offlinePanel.setVisibility(View.GONE);
+            portalWebView.setVisibility(View.VISIBLE);
+            portalWebView.loadUrl(routeUrl);
+            return;
+        }
+        if (deepLinkUrl == null) {
+            // External link that is not a sanitized portal page.
+            showIntentFeedback(
+                    "That link is not a school portal page and was not opened.");
+            return;
+        }
+        if (!isNetworkAvailable()) {
+            pendingDeepLinkUrl = deepLinkUrl;
+            showIntentFeedback("You are offline. That portal link will "
+                    + "open when the connection returns.");
+            if (offlinePanel != null) {
+                showOfflineError(PortalFallbackPolicy
+                        .unreachableMessage(false, isEnrolledReady()));
+            }
+            return;
+        }
         if (portalWebView == null) {
-            // This instance routed to a native/offline surface; relaunch
-            // so the tapped portal page still opens.
+            // This instance has no WebView yet; relaunch so the
+            // tapped portal page still opens.
             Intent relaunch = new Intent(this, MainActivity.class);
             relaunch.setAction(Intent.ACTION_VIEW);
             relaunch.setData(Uri.parse(deepLinkUrl));
@@ -427,10 +526,16 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
+        pendingDeepLinkUrl = null;
         closeLoginPopup();
-        offlinePanel.setVisibility(View.GONE);
+        if (offlinePanel != null) offlinePanel.setVisibility(View.GONE);
         portalWebView.setVisibility(View.VISIBLE);
         portalWebView.loadUrl(deepLinkUrl);
+    }
+
+    /** Visible feedback for an intent decision (never silent). */
+    private void showIntentFeedback(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show();
     }
 
     private static boolean isExternalViewIntent(Intent intent) {
@@ -438,12 +543,20 @@ public class MainActivity extends Activity {
                 && intent.getData() != null;
     }
 
-    /** Trusted https deep link to either portal host, else null. */
+    /**
+     * Sanitized https deep link to either portal host, else null.
+     * Only "/" and "/portal?view=<allowlisted>" survive; other paths,
+     * query parameters and fragments are dropped
+     * (PortalRoutePolicy.sanitizeDeepLink).
+     */
     private static String portalDeepLinkUrl(Intent intent) {
         if (!isExternalViewIntent(intent)) return null;
         String url = intent.getData().toString();
-        if (PortalOriginPolicy.isTrustedPortalUrl(url)) return url;
-        return PortalOriginPolicy.upgradePortalHttpUrl(url);
+        String sanitized = PortalRoutePolicy.sanitizeDeepLink(url);
+        if (sanitized != null) return sanitized;
+        String upgraded = PortalOriginPolicy.upgradePortalHttpUrl(url);
+        return upgraded == null ? null
+                : PortalRoutePolicy.sanitizeDeepLink(upgraded);
     }
 
     private int getColorCompat(int colorId) {
@@ -533,8 +646,12 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        view.setInitialScale(0);
+        // Fit the whole 1280 desktop canvas to this screen from the
+        // first load; 0/default left a phone-width visual viewport.
+        view.setInitialScale(PortalDesktopPolicy
+                .initialScalePercentForWidthDp(currentWidthDp(view)));
         applyUserAgent(settings);
+        installDesktopDocumentStartScript(view);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
@@ -760,12 +877,21 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public WebResourceResponse shouldInterceptRequest(
+                WebView view, WebResourceRequest request) {
+            WebResourceResponse desktop = interceptDesktopHtml(view, request);
+            return desktop != null ? desktop
+                    : super.shouldInterceptRequest(view, request);
+        }
+
+        @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
             // Desktop canvas from first paint: waiting for
             // onPageFinished laid login out at phone width first,
             // then reflowed (mobile-looking login, clipped form).
             if (isTrustedUrl(url)) applyResponsiveViewport(view);
             if (view == portalWebView) {
+                mainFrameLoadingUrl = url;
                 portalBridgePageUrl = url;
                 downloadBridgeCapability = null;
                 workspaceCacheNonce = null;
@@ -790,7 +916,11 @@ public class MainActivity extends Activity {
         @Override
         public void onPageCommitVisible(WebView view, String url) {
             // First paint reached: drop the loading overlay now, not
-            // after every subresource (onPageFinished).
+            // after every subresource (onPageFinished), and re-pin
+            // the desktop viewport: SPA head replacement between
+            // started and commit-visible must not leave a phone-width
+            // first paint.
+            if (isTrustedUrl(url)) applyResponsiveViewport(view);
             if (view == portalWebView) loadingOverlay.setVisibility(View.GONE);
         }
 
@@ -801,7 +931,38 @@ public class MainActivity extends Activity {
                 applyResponsiveViewport(view);
             }
             if (view == portalWebView && isTrustedUrl(url) && isTrustedUrl(view.getUrl())) {
-                lastTrustedPortalUrl = url;
+                // Remember only the canonical form ("/" or
+                // "/portal?view=<allowlisted>"): sign-in bounces and
+                // smuggled query/fragment state never become the
+                // reconnect/retry target.
+                String canonical =
+                        PortalRoutePolicy.canonicalLastTrustedUrl(url);
+                if (canonical != null) lastTrustedPortalUrl = canonical;
+                mainFrameLoadingUrl = null;
+                reconnectRestorePending = false;
+                reconnectRestoreFailed = false;
+                lastSslPanelKey = null;
+                if (url.equals(pendingDeepLinkUrl)) {
+                    pendingDeepLinkUrl = null;
+                }
+                // The requested route has loaded: forget it so a
+                // later Retry restores the page the user is actually
+                // on instead of jumping back to this stale route. A
+                // sign-in bounce or different view does not clear it
+                // (PortalRoutePolicy.routeFulfilledByUrl), so Retry
+                // can still restore the route after sign-in.
+                if (PortalRoutePolicy.routeFulfilledByUrl(
+                        requestedPortalRoute, url)) {
+                    requestedPortalRoute = null;
+                }
+                String trustedHost = PortalRoutePolicy.hostOfTrustedUrl(
+                        lastTrustedPortalUrl == null ? url
+                                : lastTrustedPortalUrl);
+                if (trustedHost != null) {
+                    getSharedPreferences(PORTAL_HOST_PREFS, MODE_PRIVATE)
+                            .edit().putString(KEY_LAST_TRUSTED_HOST,
+                                    trustedHost).apply();
+                }
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
                 portalWebView.setVisibility(View.VISIBLE);
@@ -824,7 +985,7 @@ public class MainActivity extends Activity {
                                 : error.getErrorCode(), 0),
                         request.getUrl() == null ? null
                                 : request.getUrl().toString(),
-                        true);
+                        PortalFallbackPolicy.FailureKind.NETWORK);
             }
         }
 
@@ -843,18 +1004,49 @@ public class MainActivity extends Activity {
                                         isEnrolledReady()),
                         request.getUrl() == null ? null
                                 : request.getUrl().toString(),
-                        true);
+                        PortalFallbackPolicy.kindForHttpStatus(
+                                response.getStatusCode()));
             }
         }
 
         @Override
         public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+            // Cancel ALWAYS: never proceed on an unverified
+            // connection, main frame, popup or subresource.
             handler.cancel();
-            if (view == portalWebView) {
-                // Never auto-retry an unverified connection.
-                handlePortalLoadFailure(
-                        PortalFallbackPolicy.sslErrorMessage(isEnrolledReady()),
-                        null, false);
+            String errorUrl = error == null ? null : error.getUrl();
+            boolean popup = view != null && view == popupWebView;
+            boolean mainFrame = view == portalWebView
+                    && errorUrl != null
+                    && errorUrl.equals(mainFrameLoadingUrl);
+            String key = PortalFallbackPolicy.sslFailureKey(errorUrl,
+                    error == null ? 0 : error.getPrimaryError());
+            PortalFallbackPolicy.SslAction action =
+                    PortalFallbackPolicy.sslAction(popup, mainFrame, key,
+                            lastSslPanelKey);
+            switch (action) {
+                case CLOSE_POPUP_WITH_MESSAGE:
+                    closeLoginPopup();
+                    Toast.makeText(MainActivity.this,
+                            PortalFallbackPolicy.sslErrorMessage(
+                                    isEnrolledReady()),
+                            Toast.LENGTH_LONG).show();
+                    break;
+                case SHOW_MAIN_PANEL:
+                    lastSslPanelKey = key;
+                    // Never auto-retry or auto-open offline on SSL.
+                    handlePortalLoadFailure(
+                            PortalFallbackPolicy.sslErrorMessage(
+                                    isEnrolledReady()),
+                            errorUrl,
+                            PortalFallbackPolicy.FailureKind.SSL);
+                    break;
+                case STAY_ON_PAGE:
+                case SUPPRESS_DUPLICATE:
+                default:
+                    // Subresource cancelled; the page stays. A repeat
+                    // of the same host+cause stays silent.
+                    break;
             }
         }
 
@@ -1479,30 +1671,133 @@ public class MainActivity extends Activity {
             + ";window.dispatchEvent(new Event('mukuyu-workspace-cache-ready'));", null);
     }
 
+    private int currentWidthDp(View view) {
+        float density = getResources().getDisplayMetrics().density;
+        int widthPx = view != null && view.getWidth() > 0
+                ? view.getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        return density > 0 ? Math.round(widthPx / density) : widthPx;
+    }
+
+    /**
+     * Document-start script (before page scripts/layout) pinning the
+     * desktop viewport on trusted portal origins only. Fallback is
+     * the HTML intercept + late injection below.
+     */
+    private void installDesktopDocumentStartScript(WebView view) {
+        try {
+            if (!WebViewFeature.isFeatureSupported(
+                    WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+            java.util.Set<String> origins = new HashSet<>();
+            origins.add("https://" + PortalOriginPolicy.PRIMARY_HOST);
+            origins.add("https://" + PortalOriginPolicy.ALTERNATE_HOST);
+            WebViewCompat.addDocumentStartJavaScript(view,
+                    PortalDesktopPolicy.viewportScript(currentWidthDp(view)),
+                    origins);
+        } catch (Exception ignored) {
+            // Intercept + injection still apply.
+        }
+    }
+
+    /**
+     * Main-frame trusted-portal HTML: fetch and rewrite the viewport
+     * meta before Chromium parses it. JS mutation after load was too
+     * late (layout viewport fixed at device-width = mobile portal).
+     * Any doubt (non-GET, redirect, non-200, non-HTML, error) returns
+     * null and WebView loads normally.
+     */
+    private WebResourceResponse interceptDesktopHtml(
+            WebView view, WebResourceRequest request) {
+        try {
+            if (request == null || !request.isForMainFrame()) return null;
+            if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+            String url = request.getUrl() == null
+                    ? null : request.getUrl().toString();
+            if (!isTrustedUrl(url)) return null;
+            Map<String, String> reqHeaders = request.getRequestHeaders();
+            String accept = reqHeaders == null ? null
+                    : reqHeaders.get("Accept");
+            if (accept != null && !accept.contains("text/html")) return null;
+            HttpURLConnection connection =
+                    (HttpURLConnection) new URL(url).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(15000);
+            connection.setRequestProperty("User-Agent", DESKTOP_USER_AGENT);
+            connection.setRequestProperty("Accept-Encoding", "gzip");
+            if (accept != null) connection.setRequestProperty("Accept", accept);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) {
+                connection.setRequestProperty("Cookie", cookie);
+            }
+            int status = connection.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                connection.disconnect();
+                return null;
+            }
+            String type = connection.getContentType();
+            if (type == null || !type.toLowerCase(Locale.ROOT)
+                    .contains("text/html")) {
+                connection.disconnect();
+                return null;
+            }
+            // Preserve session cookies set by this response.
+            for (Map.Entry<String, List<String>> e
+                    : connection.getHeaderFields().entrySet()) {
+                if (e.getKey() != null
+                        && "set-cookie".equalsIgnoreCase(e.getKey())) {
+                    for (String value : e.getValue()) {
+                        CookieManager.getInstance().setCookie(url, value);
+                    }
+                }
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            InputStream rawIn = connection.getInputStream();
+            String encoding = connection.getContentEncoding();
+            try (InputStream in = encoding != null && encoding.toLowerCase(Locale.ROOT).contains("gzip")
+                    ? new java.util.zip.GZIPInputStream(rawIn) : rawIn) {
+                byte[] chunk = new byte[16384];
+                int read;
+                while ((read = in.read(chunk)) != -1) {
+                    buffer.write(chunk, 0, read);
+                    if (buffer.size() > 4 * 1024 * 1024) {
+                        connection.disconnect();
+                        return null;
+                    }
+                }
+            }
+            Map<String, String> headers = new HashMap<>();
+            for (Map.Entry<String, List<String>> e
+                    : connection.getHeaderFields().entrySet()) {
+                if (e.getKey() == null || e.getValue().isEmpty()) continue;
+                String key = e.getKey().toLowerCase(Locale.ROOT);
+                if (key.equals("content-length")
+                        || key.equals("content-encoding")
+                        || key.equals("transfer-encoding")
+                        || key.equals("set-cookie")) continue;
+                headers.put(e.getKey(), e.getValue().get(0));
+            }
+            connection.disconnect();
+            String html = new String(buffer.toByteArray(),
+                    StandardCharsets.UTF_8);
+            String rewritten = PortalDesktopPolicy.rewriteHtmlViewport(
+                    html, currentWidthDp(view));
+            return new WebResourceResponse("text/html", "UTF-8", status,
+                    "OK", headers, new java.io.ByteArrayInputStream(
+                            rewritten.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception exception) {
+            return null;
+        }
+    }
+
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
-        // Desktop mode pins the full 1280px desktop canvas (xl
-        // breakpoint, like a computer browser) fitted to the screen
-        // by overview mode - no initial-scale fighting the fit, and
-        // minimum-scale low enough to fit 1280 on a 320dp phone.
-        // Pinch zoom reads it. Phone mode leaves the site's own
-        // responsive viewport apart from allowing zoom.
-        String content = isDesktopMode()
-            ? "width=1280, minimum-scale=0.1, maximum-scale=5, user-scalable=yes"
-            : "width=device-width, initial-scale=1, minimum-scale=0.25, maximum-scale=5, user-scalable=yes";
-        String script = "(function(){var c='" + content + "';"
-            + "function apply(){var m=document.querySelector('meta[name=\"viewport\"]');"
-            + "if(!m){m=document.createElement('meta');m.name='viewport';"
-            + "(document.head||document.documentElement).appendChild(m);}"
-            + "if(m.content!==c){m.content=c;window.dispatchEvent(new Event('resize'));}}"
-            + "apply();"
-            // SPA navigations can reset the meta without a page load;
-            // keep the desktop canvas pinned.
-            + "if(window.MutationObserver&&document.head&&!window.__mukuyuViewportGuard){"
-            + "window.__mukuyuViewportGuard=true;"
-            + "new MutationObserver(apply).observe(document.head,"
-            + "{childList:true,attributes:true,attributeFilter:['content']});}})();";
-        view.evaluateJavascript(script, null);
+        // Desktop canvas pinned (1280px, PortalDesktopPolicy); the
+        // script's observer watches the document subtree so a
+        // replaced head / mutated meta is re-pinned, and re-running
+        // it (commit-visible, rotation) refits without stacking
+        // observers. No narrow redesign.
+        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(currentWidthDp(view)), null);
     }
 
     /** Applies only inside the native app; normal browser/PWA behavior is unchanged. */
@@ -1524,9 +1819,8 @@ public class MainActivity extends Activity {
             + "(root||document).querySelectorAll('[id*=install i],[class*=install i],[id*=pwa i],[class*=pwa i],[aria-label*=install i]'):[];"
             + "for(var i=0;i<nodes.length;i++){var n=nodes[i],t=(n.innerText||n.textContent||'').toLowerCase();"
             + "if(/add chrome shortcut|add to home screen|install (this )?(app|pwa)|progressive web app|install mukuyu/.test(t)&&!/install(ed)? (school|report|data)/.test(t))n.style.setProperty('display','none','important');}}"
-            + "hideInstallPrompt();if(window.MutationObserver)new MutationObserver(function(m){"
-            + "for(var i=0;i<m.length;i++)for(var j=0;j<m[i].addedNodes.length;j++)"
-            + "if(m[i].addedNodes[j].nodeType===1)hideInstallPrompt(m[i].addedNodes[j]);"
+            + "hideInstallPrompt();var pending=false;if(window.MutationObserver)new MutationObserver(function(){"
+            + "if(pending)return;pending=true;setTimeout(function(){pending=false;hideInstallPrompt();},1000);"
             + "}).observe(document.documentElement,{childList:true,subtree:true});})();";
         view.evaluateJavascript(script, null);
     }
@@ -1925,10 +2219,8 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_OFFLINE_DEVICE_UNLOCK) {
             if (resultCode == RESULT_OK) {
-                Intent nativePortal = new Intent(this, NativePortalActivity.class);
-                String workspaceJson = getIntent() == null ? null : getIntent().getStringExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON);
-                if (workspaceJson != null) nativePortal.putExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON, workspaceJson);
-                startActivity(nativePortal);
+                // Cache-only: no workspace JSON travels in an intent.
+                startActivity(new Intent(this, NativePortalActivity.class));
             }
             finish();
             return;
@@ -2069,16 +2361,19 @@ public class MainActivity extends Activity {
         closeLoginPopup();
         portalMainFrameRetried = false;
         nativeOfflineRouteOpened = false;
-        String homeUrl = PortalOriginPolicy.portalHomeUrlFor(
-            portalWebView == null ? null : portalWebView.getUrl());
+        reconnectRestoreFailed = false;
+        lastSslPanelKey = null;
+        // Home preserves the current/last/persisted host (per-host
+        // session) and any still-requested route.
+        String homeUrl = pendingDeepLinkUrl != null ? pendingDeepLinkUrl
+                : PortalRoutePolicy.homeUrl(
+                        portalWebView == null ? null : portalWebView.getUrl(),
+                        lastTrustedPortalUrl, requestedPortalRoute,
+                        persistedPortalHost());
         String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, homeUrl);
         if (urlToLoad == null) {
-            if (isEnrolledReady()) openNativeOfflineOrSetup();
-            else checkUsableOfflineAsync(usable -> {
-                if (usable) openNativeOfflineOrSetup();
-                else showOfflineError(PortalFallbackPolicy.unreachableMessage(
-                        isNetworkAvailable(), false));
-            });
+            showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    isNetworkAvailable(), isEnrolledReady()));
             return;
         }
         offlinePanel.setVisibility(View.GONE);
@@ -2102,14 +2397,23 @@ public class MainActivity extends Activity {
     private void retryPortal() {
         portalMainFrameRetried = false;
         nativeOfflineRouteOpened = false;
-        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        offlineFallbackOpened = false;
+        reconnectRestoreFailed = false;
+        lastSslPanelKey = null;
+        // Retry preserves current page / requested route / host;
+        // switching host would drop the per-host session.
+        String retryUrl = pendingDeepLinkUrl != null ? pendingDeepLinkUrl
+                : PortalRoutePolicy.retryUrl(
+                        portalWebView == null ? null : portalWebView.getUrl(),
+                        lastTrustedPortalUrl, requestedPortalRoute,
+                        persistedPortalHost());
+        String urlToLoad = OfflineSupport.decidePortalUrl(
+                this, offlineCacheStore, retryUrl);
         if (urlToLoad == null) {
-            if (isEnrolledReady()) openNativeOfflineOrSetup();
-            else checkUsableOfflineAsync(usable -> {
-                if (usable) openNativeOfflineOrSetup();
-                else showOfflineError(PortalFallbackPolicy.unreachableMessage(
-                        isNetworkAvailable(), false));
-            });
+            // Explicit Retry is a portal action, not consent to open
+            // legacy records: panel offers the offline tap.
+            showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    isNetworkAvailable(), isEnrolledReady()));
             return;
         }
         portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
@@ -2208,6 +2512,13 @@ public class MainActivity extends Activity {
 
     private void openOfflineFallback() {
         if (isFinishing() || isDestroyed() || offlineFallbackOpened) return;
+        // Legacy cached workspace: same device-credential gate as the
+        // cold-start native-portal path; a portal failure alone never
+        // opens cached school records.
+        if (isOfflineDeviceUnlockRequired()) {
+            requestOfflineDeviceUnlock();
+            return;
+        }
         offlineFallbackOpened = true;
         if (syncExecutor.isShutdown()) {
             showOfflineError(PortalFallbackPolicy.unreachableMessage(
@@ -2434,24 +2745,33 @@ public class MainActivity extends Activity {
      * for devices without a READY native enrolment.
      */
     private void handlePortalLoadFailure(String message, String failedUrl,
-                                         boolean retryAllowed) {
+            PortalFallbackPolicy.FailureKind kind) {
         if (isFinishing() || isDestroyed()) return;
+        if (reconnectRestorePending) {
+            // The reconnect restore itself failed: panel once, no
+            // auto-open loop. Manual Retry/Home clears the flag.
+            reconnectRestorePending = false;
+            reconnectRestoreFailed = true;
+            showOfflineError(message);
+            return;
+        }
         boolean enrolledReady = isEnrolledReady();
         if (!enrolledReady) {
             // Usable check is heavy; do it off-thread then re-enter.
             checkUsableOfflineAsync(usable -> handlePortalLoadFailureChecked(
-                    message, failedUrl, retryAllowed, enrolledReady, usable));
+                    message, failedUrl, kind, enrolledReady, usable));
             return;
         }
-        handlePortalLoadFailureChecked(message, failedUrl, retryAllowed,
+        handlePortalLoadFailureChecked(message, failedUrl, kind,
                 enrolledReady, enrolledReady);
     }
     private void handlePortalLoadFailureChecked(String message, String failedUrl,
-            boolean retryAllowed, boolean enrolledReady, boolean usable) {
+            PortalFallbackPolicy.FailureKind kind, boolean enrolledReady,
+            boolean usable) {
         if (isFinishing() || isDestroyed()) return;
         PortalFallbackPolicy.Action action = PortalFallbackPolicy.decide(
-                portalMainFrameRetried, isNetworkAvailable(), enrolledReady,
-                usable, retryAllowed);
+                kind, portalMainFrameRetried, isNetworkAvailable(),
+                enrolledReady, usable);
         switch (action) {
             case RETRY_ONCE:
                 portalMainFrameRetried = true;
@@ -2459,7 +2779,10 @@ public class MainActivity extends Activity {
                 portalWebView.setVisibility(View.VISIBLE);
                 loadingOverlay.setVisibility(View.VISIBLE);
                 portalWebView.loadUrl(isTrustedUrl(failedUrl)
-                        ? failedUrl : PORTAL_URL);
+                        ? failedUrl
+                        : PortalRoutePolicy.retryUrl(null,
+                                lastTrustedPortalUrl, requestedPortalRoute,
+                                persistedPortalHost()));
                 break;
             case OPEN_NATIVE_OFFLINE:
                 showOfflineError(message);
@@ -2488,25 +2811,11 @@ public class MainActivity extends Activity {
                         .ProvisioningState.Stage.READY
                 && state.accountId != null) {
             nativeOfflineRouteOpened = true;
-            if (com.mukuyujuniorschool.portal.shell.ShellFlags
-                    .fromContext(this).shellEnabled()) {
-                Intent shell = new Intent(this,
-                        com.mukuyujuniorschool.portal.shell
-                                .NativeShellActivity.class);
-                shell.putExtra(com.mukuyujuniorschool.portal.shell
-                        .NativeShellActivity.EXTRA_ACCOUNT_ID, state.accountId);
-                if (state.role != null) {
-                    shell.putExtra(com.mukuyujuniorschool.portal.shell
-                            .NativeShellActivity.EXTRA_ROLE, state.role);
-                }
-                shell.putExtra(com.mukuyujuniorschool.portal.shell
-                        .NativeShellActivity.EXTRA_ROUTE,
-                        com.mukuyujuniorschool.portal.shell.ShellRoutes
-                                .FIRST_SYNC);
-                startActivity(shell);
-            } else {
-                openOfflineSetup();
-            }
+            // READY + portal failure must not bypass the offline-auth
+            // gate: OfflineSetupActivity validates the live session
+            // or asks for the PIN before opening the shell, which
+            // re-validates before creating its data gateway.
+            openOfflineSetup();
             return;
         }
         checkUsableOfflineAsync(usable -> {
@@ -2594,12 +2903,21 @@ public class MainActivity extends Activity {
                 maybeAutoRefreshSnapshot();
             }
             if (offlinePanel != null
-                    && offlinePanel.getVisibility() == View.VISIBLE) {
-                // Restore the preserved route, not the portal home.
-                String restore = isTrustedUrl(lastTrustedPortalUrl)
-                        ? lastTrustedPortalUrl : PORTAL_URL;
+                    && offlinePanel.getVisibility() == View.VISIBLE
+                    && portalWebView != null
+                    && !reconnectRestoreFailed) {
+                // Restore the queued deep link / requested route /
+                // current-or-last page on its own host, not home on
+                // the primary host.
+                String restore = pendingDeepLinkUrl != null
+                        ? pendingDeepLinkUrl
+                        : PortalRoutePolicy.retryUrl(
+                                portalWebView.getUrl(),
+                                lastTrustedPortalUrl, requestedPortalRoute,
+                                persistedPortalHost());
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
+                reconnectRestorePending = true;
                 offlinePanel.setVisibility(View.GONE);
                 portalWebView.setVisibility(View.VISIBLE);
                 portalWebView.loadUrl(restore);
@@ -2619,12 +2937,18 @@ public class MainActivity extends Activity {
     private volatile int connectionStatusGeneration;
     private void refreshConnectionStatus() {
         if (connectionStatus == null) return;
+        // ANR: onStart/onLinkTransition/panel paths each queued a
+        // statusLine (envelope validate) on the single startup
+        // executor. Coalesce bursts; visible text still updates.
+        long nowMs = SystemClock.uptimeMillis();
+        boolean statusDue = nowMs - lastConnectionStatusCheckAt >= 5000L;
+        if (statusDue) lastConnectionStatusCheckAt = nowMs;
         boolean online = OfflineReadiness.isNetworkAvailable(this);
         // ANR fix: statusLine decrypts/validates the workspace; never
         // on the main thread. Show online/offline immediately, fill
         // the readiness description when the background check returns.
         final int generation = ++connectionStatusGeneration;
-        if (!startupExecutor.isShutdown()) {
+        if (statusDue && !startupExecutor.isShutdown()) {
             startupExecutor.execute(() -> {
                 String readiness;
                 try {
@@ -2769,15 +3093,21 @@ public class MainActivity extends Activity {
         registerNetworkCallback();
         refreshConnectionStatus();
         schedulePeriodicSyncIfEnrolled();
-        if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
-            startupExecutor.execute(() ->
-                OfflineSyncWorker.schedule(getApplicationContext()));
-        }
-        maybeAutoRefreshSnapshot();
+        // ANR: do not fire worker + snapshot sync + status + update
+        // check concurrently with first WebView paint. Stagger
+        // non-essential work; queued edits still sync via worker.
+        updateHandler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
+                startupExecutor.execute(() ->
+                    OfflineSyncWorker.schedule(getApplicationContext()));
+            }
+            maybeAutoRefreshSnapshot();
+        }, 20000L);
         updateHandler.removeCallbacks(periodicUpdateCheck);
         // Let Android 6 complete the first WebView frame before starting network work.
         // The delayed check still runs on every foreground launch and repeats periodically.
-        updateHandler.postDelayed(periodicUpdateCheck, 10_000L);
+        updateHandler.postDelayed(periodicUpdateCheck, 30_000L);
     }
 
     @Override
@@ -2788,6 +3118,8 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePeriodicSyncIfEnrolled() {
+        if (periodicSyncScheduledThisProcess) return;
+        periodicSyncScheduledThisProcess = true;
         if (startupExecutor.isShutdown()) return;
         // ANR fix: workspace decrypt off the main thread (onStart).
         startupExecutor.execute(this::schedulePeriodicSyncIfEnrolledBlocking);
@@ -2796,9 +3128,9 @@ public class MainActivity extends Activity {
         try { storeOrCreate(); } catch (Exception exception) { return; }
         try {
             String actorId = offlineCacheStore.getAuthorizedActorId();
-            if (actorId == null || actorId.isEmpty()) return;
+            if (actorId == null || actorId.isEmpty()) { periodicSyncScheduledThisProcess = false; return; }
             String token = offlineCacheStore.getTokenForActor(actorId);
-            if (token == null || token.isEmpty()) return;
+            if (token == null || token.isEmpty()) { periodicSyncScheduledThisProcess = false; return; }
             OfflineSyncWorker.schedulePeriodic(this);
         } catch (Exception exception) {
             android.util.Log.w("MukuyuOffline", "Periodic refresh could not be scheduled for the cached account ("
@@ -2817,7 +3149,26 @@ public class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         if (portalWebView != null) portalWebView.saveState(outState);
+        outState.putString(STATE_REQUESTED_ROUTE, requestedPortalRoute);
+        outState.putString(STATE_LAST_TRUSTED_URL, lastTrustedPortalUrl);
+        outState.putString(STATE_PENDING_DEEP_LINK, pendingDeepLinkUrl);
         super.onSaveInstanceState(outState);
+    }
+
+    @Override
+    public void onConfigurationChanged(
+            android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // Rotation is handled in place (manifest configChanges): the
+        // WebView/page survive, the desktop canvas refits to the new
+        // width and system-bar insets are re-applied.
+        if (appRoot != null) appRoot.requestApplyInsets();
+        if (portalWebView != null && isTrustedUrl(portalWebView.getUrl())) {
+            applyResponsiveViewport(portalWebView);
+        }
+        if (popupWebView != null && isTrustedUrl(popupWebView.getUrl())) {
+            applyResponsiveViewport(popupWebView);
+        }
     }
 
     @Override
