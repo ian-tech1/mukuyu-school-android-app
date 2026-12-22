@@ -370,7 +370,7 @@ public final class PortalUi {
     /**
      * Lucide-style stroke icon (portal header/drawer icons are
      * 16dp, 2dp stroke, round caps, navy/paper — never emoji).
-     * Names: menu, x, bell, newspaper, palette, sliders.
+     * Names: menu, x, bell, newspaper, palette, sliders, hard-drive.
      */
     public static android.widget.ImageView icon(Context context,
             final String name, final int colour, int sizeDp) {
@@ -438,6 +438,20 @@ public final class PortalUi {
                         canvas.drawCircle(ox + dot[0] * u, oy + dot[1] * u,
                                 1.1f * u, paint);
                     }
+                } else if ("hard-drive".equals(name)) {
+                    // Lucide hard-drive: tray outline + indicator dot.
+                    path.moveTo(ox + 4 * u, oy + 5 * u);
+                    path.lineTo(ox + 20 * u, oy + 5 * u);
+                    path.lineTo(ox + 21.5f * u, oy + 14 * u);
+                    path.lineTo(ox + 2.5f * u, oy + 14 * u);
+                    path.close();
+                    canvas.drawPath(path, paint);
+                    canvas.drawRoundRect(new android.graphics.RectF(
+                            ox + 2.5f * u, oy + 14 * u, ox + 21.5f * u,
+                            oy + 19 * u), 1.5f * u, 1.5f * u, paint);
+                    paint.setStyle(android.graphics.Paint.Style.FILL);
+                    canvas.drawCircle(ox + 17.5f * u, oy + 16.5f * u,
+                            1.1f * u, paint);
                 } else if ("sliders".equals(name)) {
                     line(canvas, ox, oy, u, 4, 7, 20, 7);
                     line(canvas, ox, oy, u, 4, 12, 20, 12);

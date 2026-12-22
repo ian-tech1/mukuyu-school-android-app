@@ -605,20 +605,29 @@ public final class NativeShellActivity extends Activity {
             column.addView(workspaceCard);
         }
 
-        // Communications cards (portal min-h-24, rounded-2xl, p-4).
+        // Communications cards (portal min-h-24, rounded-2xl, p-4):
+        // side by side with unread pills, as online (2026-12-21
+        // live tour), not stacked full-width.
         final TextView unreadChip = commsPill(BrandTokens.INFO,
                 BrandTokens.INFO);
-        column.addView(commsCard("Notifications",
-                "In-app notices, parent messages and read receipts",
-                unreadChip, BrandTokens.INFO, 24,
-                () -> selectRoute("notifications", true)));
         final TextView newsChip = commsPill(BrandTokens.BRASS,
                 BrandTokens.NAVY);
-        column.addView(commsCard("Newsletters",
+        LinearLayout commsRow = PortalUi.row(this);
+        PortalUi.topMargin(commsRow, 24);
+        LinearLayout notifCard = commsCard("Notifications",
+                "In-app notices, parent messages and read receipts",
+                unreadChip, BrandTokens.INFO, 0,
+                () -> selectRoute("notifications", true));
+        commsRow.addView(notifCard, PortalUi.weighted());
+        LinearLayout newsCard = commsCard("Newsletters",
                 "Publish class or school updates for parents and "
                         + "students",
-                newsChip, BrandTokens.BRASS, 12,
-                () -> selectRoute("newsletters", true)));
+                newsChip, BrandTokens.BRASS, 0,
+                () -> selectRoute("newsletters", true));
+        LinearLayout.LayoutParams newsParams = PortalUi.weighted();
+        newsParams.leftMargin = dp(12);
+        commsRow.addView(newsCard, newsParams);
+        column.addView(commsRow);
 
         if ("teacher".equals(role) || "admin".equals(role)) {
             TextView note = PortalUi.muted(this,
@@ -1187,21 +1196,16 @@ public final class NativeShellActivity extends Activity {
         card.setMinimumHeight(dp(96));
         card.setPadding(dp(16), dp(16), dp(16), dp(16));
         PortalUi.topMargin(card, topMarginDp);
-        LinearLayout row = PortalUi.row(this);
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        texts.addView(PortalUi.cardTitle(this, title));
+        card.addView(PortalUi.cardTitle(this, title));
         TextView body = PortalUi.muted(this, subtitle);
         PortalUi.topMargin(body, 4);
-        texts.addView(body);
-        row.addView(texts, PortalUi.weighted());
+        card.addView(body);
         LinearLayout.LayoutParams pillParams =
                 new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT);
-        pillParams.leftMargin = dp(12);
-        row.addView(pill, pillParams);
-        card.addView(row);
+        pillParams.topMargin = dp(12);
+        card.addView(pill, pillParams);
         card.setOnClickListener(view -> action.run());
         return card;
     }
@@ -1484,7 +1488,8 @@ public final class NativeShellActivity extends Activity {
                     + "but not changed until this section is enabled for "
                     + "offline entry."));
         }
-        final TextView status = bodyText("");
+        final TextView status = bodyText("Choose year, term, exam, "
+                + "grade, stream and subject to load the marks sheet.");
         final MarksEntryView sheet = new MarksEntryView(this);
         final DenseTableView meritTable = new DenseTableView(this);
         meritTable.setCompact(flags.compactDensity());
@@ -1499,11 +1504,12 @@ public final class NativeShellActivity extends Activity {
                         loadMarksSheet(token, status, sheet);
                     }
                 },
-                // Portal order: PeriodBar (year/term), then
-                // Grade / Stream / Subject / Exam selects.
+                // Live portal filter row order (2026-12-21 tour):
+                // year / term / exam / grade / stream / subject.
                 ShellSelectionView.Field.YEAR, ShellSelectionView.Field.TERM,
-                ShellSelectionView.Field.GRADE, ShellSelectionView.Field.STREAM,
-                ShellSelectionView.Field.SUBJECT, ShellSelectionView.Field.EXAM);
+                ShellSelectionView.Field.EXAM, ShellSelectionView.Field.GRADE,
+                ShellSelectionView.Field.STREAM,
+                ShellSelectionView.Field.SUBJECT);
         column.addView(picker);
         column.addView(status);
         sheet.setListener(new MarksEntryView.Listener() {
@@ -1764,9 +1770,10 @@ public final class NativeShellActivity extends Activity {
         PortalUi.topMargin(sectionTitle, 6);
         sectionCard.addView(sectionTitle);
         TextView sectionSub = PortalUi.muted(this,
-                "Daily register from records on this device. "
-                        + "Other School Services remain in the "
-                        + "school portal.");
+                "Separate from end-of-term attendance notes. "
+                        + "Individual daily records stay staff-only. "
+                        + "Daily register from records on this device; "
+                        + "it works without internet and syncs later.");
         PortalUi.topMargin(sectionSub, 6);
         sectionCard.addView(sectionSub);
         if (readOnly) {
@@ -2131,20 +2138,23 @@ public final class NativeShellActivity extends Activity {
     private View brandHeader() {
         float widthDp = getResources().getDisplayMetrics().widthPixels
                 / getResources().getDisplayMetrics().density;
-        // Native/offline pages use the same desktop presentation as the
-        // online portal. On a narrow phone the header remains horizontally
-        // scrollable rather than silently switching to a different layout.
-        boolean wide = true;
-        boolean compactNetwork = false;
+        // Portal top bar: full labels at/above the sm breakpoint,
+        // icon-only pills below it (headerPill). Forcing the 1024dp
+        // desktop bar into a horizontal scroller on a phone hid
+        // Notifications/Newsletters/Colour/Display off-screen and
+        // read as clipping (Ian, 2026-12-21); the portal itself
+        // collapses the labels, so the native bar does the same and
+        // every control stays visible at 360dp.
+        boolean wide = widthDp >= 640f;
+        boolean compactNetwork = widthDp < 412f;
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setBackgroundColor(BrandTokens.CARD);
-        int padX = 32;
+        int padX = wide ? 32 : 12;
         header.setPadding(dp(padX), dp(12), dp(padX), dp(12));
-        header.setMinimumWidth(dp(Math.max(1024, (int) widthDp)));
         LinearLayout menu = PortalUi.row(this);
         menu.setGravity(Gravity.CENTER);
         menu.setBackground(PortalUi.rounded(BrandTokens.CARD,
@@ -2159,7 +2169,7 @@ public final class NativeShellActivity extends Activity {
         headerTerm = new TextView(this);
         headerTerm.setText(headerTermLabel());
         headerTerm.setTextColor(BrandTokens.MUTED);
-        headerTerm.setTextSize(16);
+        headerTerm.setTextSize(wide ? 16 : 14);
         headerTerm.setTypeface(PortalUi.sans(this, 400));
         headerTerm.setSingleLine(true);
         headerTerm.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -2205,6 +2215,14 @@ public final class NativeShellActivity extends Activity {
                         LinearLayout.LayoutParams.WRAP_CONTENT, dp(32));
         networkParams.leftMargin = dp(8);
         header.addView(network, networkParams);
+        if (wide) {
+            // Portal centre cluster: TERM, Network, "Offline copy",
+            // Notifications, Newsletters. The offline copy is this
+            // device's replica; tapping it opens the Sync centre.
+            headerPill(header, "hard-drive", "Offline copy",
+                    "Offline copy on this device", false,
+                    () -> selectRoute(ShellRoutes.SYNC_CENTRE, true));
+        }
         headerNotifBadge = headerPill(header, "bell",
                 wide ? "Notifications" : null, "Notifications", true,
                 () -> selectRoute("notifications", true));
@@ -2231,15 +2249,14 @@ public final class NativeShellActivity extends Activity {
         }
         headerPill(header, "palette", wide ? "Colour" : null,
                 "Colour settings", false, () -> showQuickDisplay());
-        headerPill(header, "sliders", wide ? "Display" : null,
-                "Display settings", false, () -> showQuickDisplay());
-        HorizontalScrollView headerScroll = new HorizontalScrollView(this);
-        headerScroll.setHorizontalScrollBarEnabled(false);
-        headerScroll.setFillViewport(true);
-        headerScroll.addView(header, new HorizontalScrollView.LayoutParams(
-                HorizontalScrollView.LayoutParams.WRAP_CONTENT,
-                HorizontalScrollView.LayoutParams.WRAP_CONTENT));
-        wrap.addView(headerScroll, new LinearLayout.LayoutParams(
+        if (wide) {
+            headerPill(header, "sliders", "Display",
+                    "Display settings", false, () -> showQuickDisplay());
+        }
+        // Below sm the Colour pill alone opens the same quick-display
+        // dialog (Display is also in Settings), which is what lets
+        // the term label keep readable width at 360dp.
+        wrap.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
         wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
@@ -2352,7 +2369,8 @@ public final class NativeShellActivity extends Activity {
         pill.setGravity(Gravity.CENTER);
         pill.setBackground(PortalUi.rounded(BrandTokens.CARD,
                 BrandTokens.LINE, 999, this));
-        pill.setPadding(dp(12), 0, dp(12), 0);
+        pill.setPadding(dp(label == null ? 8 : 12), 0,
+                dp(label == null ? 8 : 12), 0);
         pill.setElevation(dp(1));
         pill.setClickable(true);
         pill.setFocusable(true);
@@ -2393,7 +2411,7 @@ public final class NativeShellActivity extends Activity {
         pill.setOnClickListener(view -> action.run());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
-        params.leftMargin = dp(8);
+        params.leftMargin = dp(label == null ? 6 : 8);
         header.addView(pill, params);
         return badge;
     }

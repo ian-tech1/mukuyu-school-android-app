@@ -49,6 +49,7 @@ public final class MarksEntryView extends ScrollView {
     private final TextView message;
     private final TextView progressCount;
     private final LinearLayout missingColumn;
+    private final Button saveButton;
     private final List<TextView> levelViews =
             new ArrayList<TextView>();
     private final List<Boolean> dirtyFields = new ArrayList<Boolean>();
@@ -118,7 +119,8 @@ public final class MarksEntryView extends ScrollView {
         TextView progressLabel = PortalUi.muted(context, "This sheet");
         progressLabel.setTextSize(12);
         progressRow.addView(progressLabel, PortalUi.weighted());
-        progressCount = PortalUi.muted(context, "");
+        progressCount = PortalUi.muted(context,
+                "No sheet loaded yet");
         progressCount.setTextSize(12);
         progressCount.setGravity(android.view.Gravity.END);
         progressRow.addView(progressCount);
@@ -128,15 +130,24 @@ public final class MarksEntryView extends ScrollView {
         column.addView(progressHolder);
         rowsColumn = new LinearLayout(context);
         rowsColumn.setOrientation(LinearLayout.VERTICAL);
+        // Never a blank gap before a sheet is chosen/loaded.
+        TextView sheetPlaceholder = PortalUi.muted(context,
+                "No marks sheet loaded yet. Choose the year, term, "
+                        + "exam, grade, stream and subject above and "
+                        + "the learners will appear here.");
+        PortalUi.topMargin(sheetPlaceholder, 12);
+        rowsColumn.addView(sheetPlaceholder);
         column.addView(rowsColumn);
-        Button save = PortalUi.primaryButton(context,
+        saveButton = PortalUi.primaryButton(context,
                 "Save this subject");
-        save.setOnClickListener(new OnClickListener() {
+        // Saving an unloaded/empty sheet must not look possible.
+        saveButton.setEnabled(false);
+        saveButton.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 if (listener != null) listener.onSave(entries());
             }
         });
-        column.addView(save);
+        column.addView(saveButton);
 
         // Portal Subject remarks card (host-wired; see RemarksListener).
         remarksColumn = PortalUi.card(context);
@@ -351,7 +362,10 @@ public final class MarksEntryView extends ScrollView {
             roster.add(new MarksImportParser.RosterEntry(
                     row.learnerId, row.fullName, row.admissionNumber));
         }
-        // Portal table: min-w 512, horizontal scroll on phone.
+        // Portal table scrolls sideways on phone, but the Score
+        // input must be fully visible without scrolling at 360dp:
+        // 16 page pad + 12 row pad + 36 No. + 168 Learner + 12 gap
+        // + 96 Score = 340. Level follows on scroll (412dp total).
         LinearLayout tableColumn = new LinearLayout(getContext());
         tableColumn.setOrientation(LinearLayout.VERTICAL);
         tableColumn.setBackgroundColor(BrandTokens.CARD);
@@ -359,10 +373,10 @@ public final class MarksEntryView extends ScrollView {
         LinearLayout header = PortalUi.row(getContext());
         header.setBackgroundColor(BrandTokens.PAPER);
         header.setPadding(dp(12), dp(8), dp(12), dp(8));
-        header.addView(headCell("No.", 40));
-        header.addView(headCell("Learner", 228));
-        header.addView(headCell("Score", 108));
-        header.addView(headCell("Level", 112));
+        header.addView(headCell("No.", 36));
+        header.addView(headCell("Learner", 168));
+        header.addView(headCell("Score", 96));
+        header.addView(headCell("Level", 88));
         tableColumn.addView(header);
         int roll = 0;
         for (ClassSheetRow row : rows) {
@@ -378,7 +392,7 @@ public final class MarksEntryView extends ScrollView {
             TextView rollView = PortalUi.body(getContext(),
                     Integer.toString(roll));
             rollView.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(40), LinearLayout.LayoutParams.WRAP_CONTENT));
+                    dp(36), LinearLayout.LayoutParams.WRAP_CONTENT));
             line.addView(rollView);
             LinearLayout names = new LinearLayout(getContext());
             names.setOrientation(LinearLayout.VERTICAL);
@@ -394,7 +408,7 @@ public final class MarksEntryView extends ScrollView {
                 names.addView(metaView);
             }
             names.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(228), LinearLayout.LayoutParams.WRAP_CONTENT));
+                    dp(168), LinearLayout.LayoutParams.WRAP_CONTENT));
             line.addView(names);
             EditText field = new EditText(getContext());
             // Text input so the portal obtained/maximum form (30/70)
@@ -423,7 +437,7 @@ public final class MarksEntryView extends ScrollView {
             level.setTextColor(levelColour(grade));
             level.setGravity(android.view.Gravity.CENTER);
             LinearLayout.LayoutParams levelParams =
-                    new LinearLayout.LayoutParams(dp(104),
+                    new LinearLayout.LayoutParams(dp(80),
                             LinearLayout.LayoutParams.WRAP_CONTENT);
             levelParams.leftMargin = dp(8);
             level.setLayoutParams(levelParams);
@@ -458,10 +472,11 @@ public final class MarksEntryView extends ScrollView {
         tableScroll.setHorizontalScrollBarEnabled(false);
         PortalUi.topMargin(tableScroll, 12);
         tableScroll.addView(tableColumn,
-                new android.view.ViewGroup.LayoutParams(dp(512),
+                new android.view.ViewGroup.LayoutParams(dp(412),
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         rowsColumn.addView(tableScroll);
         refreshProgressAndMissing();
+        saveButton.setEnabled(!rows.isEmpty());
         if (rows.isEmpty()) {
             message.setText("No learners in this class on this device yet.");
         }

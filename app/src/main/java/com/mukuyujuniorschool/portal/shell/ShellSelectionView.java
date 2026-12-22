@@ -21,7 +21,8 @@ import java.util.Locale;
  * asynchronously; streams reload when the grade changes and learners
  * when the stream changes, so a stale cross-class pick can never be
  * saved. 48dp targets, labelled spinners for TalkBack, works in
- * portrait on the Redmi 14C (one picker per row, no clipped columns).
+ * portrait on the Redmi 14C (portal filter grid: two pickers per
+ * row, captions above, no clipped columns at 360dp).
  */
 public final class ShellSelectionView extends LinearLayout {
     public enum Field { GRADE, STREAM, SUBJECT, EXAM, YEAR, TERM, DATE, LEARNER }
@@ -84,18 +85,41 @@ public final class ShellSelectionView extends LinearLayout {
         status.setTextSize(12);
         status.setTypeface(PortalUi.sans(context, 400));
         addView(status);
+        // Portal filter arrangement is a grid row (e.g. Enter marks
+        // year/term/exam/grade/stream/subject, Overview scope
+        // year/term/grade/stream), not six stacked full-width
+        // selects pushing the sheet/roster below the fold. Pair
+        // selects two per row in field order; date/learner keep a
+        // full-width row of their own.
+        LinearLayout pairRow = null;
         for (Field field : fields) {
+            if (field == Field.DATE || field == Field.LEARNER) {
+                pairRow = null;
+                if (field == Field.DATE) addDatePicker();
+                else addLearnerPicker();
+                continue;
+            }
+            if (pairRow == null) {
+                pairRow = PortalUi.row(getContext());
+                PortalUi.topMargin(pairRow, 12);
+                addView(pairRow);
+            }
+            LinearLayout cell = new LinearLayout(getContext());
+            cell.setOrientation(VERTICAL);
+            LayoutParams cellParams = PortalUi.weighted();
+            if (pairRow.getChildCount() > 0) cellParams.leftMargin = dp(12);
+            pairRow.addView(cell, cellParams);
             switch (field) {
-                case GRADE: gradeSpinner = addSpinner(allScope ? "Grade" : "Class"); break;
-                case STREAM: streamSpinner = addSpinner("Stream"); break;
-                case SUBJECT: subjectSpinner = addSpinner("Subject"); break;
-                case EXAM: examSpinner = addSpinner("Exam"); break;
-                case YEAR: yearSpinner = addSpinner("Year"); break;
-                case TERM: termSpinner = addSpinner("Term"); break;
-                case DATE: addDatePicker(); break;
-                case LEARNER: addLearnerPicker(); break;
+                case GRADE: gradeSpinner = addSpinner(cell,
+                        allScope ? "Grade" : "Class"); break;
+                case STREAM: streamSpinner = addSpinner(cell, "Stream"); break;
+                case SUBJECT: subjectSpinner = addSpinner(cell, "Subject"); break;
+                case EXAM: examSpinner = addSpinner(cell, "Exam"); break;
+                case YEAR: yearSpinner = addSpinner(cell, "Year"); break;
+                case TERM: termSpinner = addSpinner(cell, "Term"); break;
                 default: break;
             }
+            if (pairRow.getChildCount() >= 2) pairRow = null;
         }
         wire();
         loadStructure();
@@ -103,15 +127,14 @@ public final class ShellSelectionView extends LinearLayout {
 
     public ShellSelection selection() { return selection; }
 
-    private Spinner addSpinner(String label) {
+    private Spinner addSpinner(LinearLayout cell, String label) {
         TextView caption = PortalUi.filterLabel(getContext(), label);
-        PortalUi.topMargin(caption, 12);
-        addView(caption);
+        cell.addView(caption);
         Spinner spinner = new Spinner(getContext());
         PortalUi.styleSpinner(spinner);
         PortalUi.topMargin(spinner, 4);
         spinner.setContentDescription(label);
-        addView(spinner);
+        cell.addView(spinner);
         return spinner;
     }
 
@@ -199,7 +222,11 @@ public final class ShellSelectionView extends LinearLayout {
                 LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         rowParams.topMargin = dp(12);
         addView(searchRow, rowParams);
-        learnerSpinner = addSpinner("Learner");
+        LinearLayout learnerCell = new LinearLayout(getContext());
+        learnerCell.setOrientation(VERTICAL);
+        PortalUi.topMargin(learnerCell, 12);
+        addView(learnerCell);
+        learnerSpinner = addSpinner(learnerCell, "Learner");
     }
 
     private void wire() {

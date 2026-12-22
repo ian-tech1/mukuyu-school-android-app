@@ -46,7 +46,7 @@ public final class TabRouter {
                     "settings", "timetable", "analysis", "results",
                     "marklists", "students-progress", "staff",
                     "notifications", "newsletters", "parent-feedback",
-                    "textbooks", "documents"));
+                    "textbooks", "documents", "mail"));
 
     /** Default before any server flags arrive. */
     public static TabRouter defaults() {

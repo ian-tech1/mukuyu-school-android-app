@@ -16,16 +16,18 @@ public final class ShellRoutingTest {
                 "reports", "services", "settings", "timetable",
                 "analysis", "results", "marklists", "students-progress",
                 "staff", "notifications", "newsletters", "textbooks",
-                "documents"}) {
+                "documents", "mail"}) {
             assertEquals(route, TabRouter.Resolution.NATIVE,
                     router.resolve(route, false));
             assertEquals(route, TabRouter.Resolution.NATIVE,
                     router.resolve(route, true));
         }
-        // Tabs with no native surface stay honest.
-        assertEquals(TabRouter.Resolution.WEBVIEW_ONLINE,
+        // Mail log has a native honest online-only screen
+        // (ParityScreens.mailLog); routing it WebView showed a
+        // generic blank "needs internet" page offline instead.
+        assertEquals(TabRouter.Resolution.NATIVE,
                 router.resolve("mail", true));
-        assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
+        assertEquals(TabRouter.Resolution.NATIVE,
                 router.resolve("mail", false));
         // Registry v2: parent feedback is native offline now.
         assertEquals(TabRouter.Resolution.NATIVE,
@@ -44,7 +46,7 @@ public final class ShellRoutingTest {
         TabRouter corrupt = TabRouter.fromJson("not json");
         assertEquals(TabRouter.Resolution.NATIVE,
                 corrupt.resolve("learners", false));
-        assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
+        assertEquals(TabRouter.Resolution.NATIVE,
                 corrupt.resolve("mail", false));
         assertEquals(TabRouter.Resolution.NATIVE,
                 corrupt.resolve("analysis", false));

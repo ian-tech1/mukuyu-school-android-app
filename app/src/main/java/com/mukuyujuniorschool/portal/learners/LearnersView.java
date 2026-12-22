@@ -159,9 +159,22 @@ public final class LearnersView extends ScrollView {
         // Portal header filters: Grade / Stream selects with no
         // visible labels (content descriptions keep them accessible).
         // The portal Year select has no offline year-placement data.
-        filterGradeSpinner = spinnerNoLabel(column, "Grade",
+        // Portal header selects sit in one row at the top, not
+        // stacked full-width.
+        LinearLayout filterRow = PortalUi.row(context);
+        PortalUi.topMargin(filterRow, 8);
+        column.addView(filterRow);
+        LinearLayout gradeCell = new LinearLayout(context);
+        gradeCell.setOrientation(LinearLayout.VERTICAL);
+        filterRow.addView(gradeCell, PortalUi.weighted());
+        filterGradeSpinner = spinnerNoLabel(gradeCell, "Grade",
                 new String[]{"All grades"});
-        filterStreamSpinner = spinnerNoLabel(column, "Stream",
+        LinearLayout streamCell = new LinearLayout(context);
+        streamCell.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams streamParams = PortalUi.weighted();
+        streamParams.leftMargin = dp(12);
+        filterRow.addView(streamCell, streamParams);
+        filterStreamSpinner = spinnerNoLabel(streamCell, "Stream",
                 new String[]{"All streams"});
         android.widget.AdapterView.OnItemSelectedListener filterListener =
                 new android.widget.AdapterView.OnItemSelectedListener() {
@@ -248,9 +261,22 @@ public final class LearnersView extends ScrollView {
         archivedColumn = archivedRows;
         column.addView(archivedCard);
         applyAdminCardVisibility();
-        searchField = field(column, "Search name",
+        LinearLayout searchRow = PortalUi.row(context);
+        PortalUi.topMargin(searchRow, 16);
+        column.addView(searchRow);
+        LinearLayout searchCell = new LinearLayout(context);
+        searchCell.setOrientation(LinearLayout.VERTICAL);
+        searchRow.addView(searchCell, PortalUi.weighted());
+        searchField = field(searchCell, "Search name",
                 InputType.TYPE_CLASS_TEXT);
-        Button search = primaryButton(column, "Search");
+        Button search = PortalUi.primaryButton(context, "Search");
+        LinearLayout.LayoutParams searchParams =
+                new LinearLayout.LayoutParams(dp(96),
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        searchParams.leftMargin = dp(12);
+        searchParams.topMargin = dp(10); // aligns with styled input
+        search.setLayoutParams(searchParams);
+        searchRow.addView(search);
         search.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 if (listener != null) {
@@ -260,13 +286,15 @@ public final class LearnersView extends ScrollView {
         });
         resultsColumn = new LinearLayout(context);
         resultsColumn.setOrientation(LinearLayout.VERTICAL);
+        TextView rosterPlaceholder = PortalUi.muted(context,
+                "Loading learner records saved on this device\u2026");
+        PortalUi.topMargin(rosterPlaceholder, 12);
+        resultsColumn.addView(rosterPlaceholder);
 
         detailText = PortalUi.body(context, "");
         PortalUi.topMargin(detailText, 12);
 
         // Portal order: search, add form, import card, roster table.
-        // The native register/edit form (with guardian section) sits
-        // after the table it edits; import goes before the table.
         PortalUi.topMargin(resultsColumn, 20);
         formColumn = PortalUi.card(context);
         PortalUi.topMargin(formColumn, 20);
@@ -418,10 +446,13 @@ public final class LearnersView extends ScrollView {
         PortalUi.topMargin(loginsNote, 12);
         importColumn.addView(loginsNote);
 
-        column.addView(importColumn);
-        column.addView(resultsColumn);
-        column.addView(detailText);
+        // Portal arrangement (2026-12-21 tour): add row first,
+        // then paste/upload import, then the roster table. Edit
+        // scrolls back up to this form (see showDetail).
         column.addView(formColumn);
+        column.addView(importColumn);
+        column.addView(detailText);
+        column.addView(resultsColumn);
         readOnlyNote = PortalUi.muted(context,
                 "You can view this stream. Adding learners is for the "
                         + "admin or its class teacher.");
@@ -808,7 +839,7 @@ public final class LearnersView extends ScrollView {
 
     /**
      * Portal per-row actions, offline-honest: Edit opens the form
-     * below (Save), Move up/back and Archive queue through the
+     * above (Save), Move up/back and Archive queue through the
      * outbox, and Logins / Reset password explain the online-only
      * rule instead of pretending to work offline.
      */
@@ -972,6 +1003,14 @@ public final class LearnersView extends ScrollView {
             }
             showMessage("Editing " + s.fullName
                     + ". Enter the roll number, then save.");
+            // The form sits above the roster (portal order); bring
+            // it into view so Edit never looks like it did nothing.
+            post(new Runnable() {
+                @Override public void run() {
+                    smoothScrollTo(0, Math.max(0, formColumn.getTop()
+                            - dp(16)));
+                }
+            });
         } else {
             editingLearnerId = null;
             archiveButton.setVisibility(View.GONE);
@@ -1084,7 +1123,6 @@ public final class LearnersView extends ScrollView {
                                    String[] values) {
         Spinner spinner = new Spinner(getContext());
         PortalUi.styleSpinner(spinner);
-        PortalUi.topMargin(spinner, 8);
         spinner.setContentDescription(label);
         spinner.setAdapter(PortalUi.spinnerAdapter(getContext(),
                 java.util.Arrays.asList(values)));
