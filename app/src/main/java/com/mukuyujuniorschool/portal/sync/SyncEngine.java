@@ -731,7 +731,17 @@ public final class SyncEngine {
     }
 
     private void saveManifestOrThrow(SyncManifestStore.Manifest manifest)
-            throws IOException {
+            throws IOException, RowApplier.IntegrityException {
+        String invalid = manifest == null ? "manifest missing"
+                : manifest.validationError();
+        if (invalid != null) {
+            // A structurally invalid manifest is an integrity
+            // failure, never a network failure.
+            throw new RowApplier.IntegrityException(
+                    "Download record is invalid (" + invalid
+                    + "); it will be downloaded again. Offline work "
+                    + "is kept.");
+        }
         if (!manifestStore.save(accountId, manifest)) {
             throw new IOException("Could not save the download progress on"
                     + " this phone; it will resume from the last saved page.");
