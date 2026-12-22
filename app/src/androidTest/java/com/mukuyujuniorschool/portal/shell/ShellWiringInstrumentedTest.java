@@ -394,7 +394,7 @@ public final class ShellWiringInstrumentedTest {
     }
 
     @Test
-    public void webViewTabOfflineIsHonestNotNative() {
+    public void mailLogTabIsNativeHonestOnlineOnly() {
         // Mail log has a native honest online-only screen
         // (ParityScreens.mailLog); routing it WebView showed a
         // generic blank "needs internet" page offline instead.
