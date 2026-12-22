@@ -39,6 +39,18 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void desktopVerifiedByInnerWidthWithOneReloadGuard() {
+        assertTrue(PortalDesktopPolicy.isDesktopInnerWidth(1280));
+        assertFalse(PortalDesktopPolicy.isDesktopInnerWidth(390));
+        assertTrue(PortalDesktopPolicy.shouldReloadForDesktop(390,false,false));
+        assertFalse(PortalDesktopPolicy.shouldReloadForDesktop(390,true,false));
+        assertFalse(PortalDesktopPolicy.shouldReloadForDesktop(390,false,true));
+        assertFalse(PortalDesktopPolicy.shouldReloadForDesktop(0,false,false));
+        assertTrue(PortalDesktopPolicy.loginFormVisibilityScript()
+                .contains("input[type=password]"));
+    }
+
+    @Test
     public void desktopClientHintsMetadataMatchesUserAgent() {
         // UA string alone is not enough: Chromium Client Hints keep
         // handset defaults (mobile=true, Android, phone model) unless

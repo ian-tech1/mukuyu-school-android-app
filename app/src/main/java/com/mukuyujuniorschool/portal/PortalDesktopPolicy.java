@@ -493,6 +493,28 @@ public final class PortalDesktopPolicy {
      * stops. A replaced {@code <head>} is re-observed on the next
      * script run instead of leaving the observer on a detached node.
      */
+    /** Desktop is proven by layout width, not by settings alone. */
+    public static boolean isDesktopInnerWidth(int innerWidth) {
+        return innerWidth >= 1024;
+    }
+    public static boolean shouldReloadForDesktop(int innerWidth,
+            boolean alreadyReloaded, boolean mainFrameLoading) {
+        return !alreadyReloaded && !mainFrameLoading
+                && innerWidth > 0 && !isDesktopInnerWidth(innerWidth);
+    }
+    public static String innerWidthScript() {
+        return "(function(){return window.innerWidth||0;})()";
+    }
+    /** Website login card can sit below fold; centre password form once. */
+    public static String loginFormVisibilityScript() {
+        return "(function(){if(window.__mukuyuLoginCentered)return;"
+            + "var p=document.querySelector('input[type=password]');"
+            + "if(!p)return;window.__mukuyuLoginCentered=1;"
+            + "var f=p.closest('form')||p;"
+            + "setTimeout(function(){try{f.scrollIntoView({block:'center'});}"
+            + "catch(e){f.scrollIntoView();}},350);})()";
+    }
+
     public static String viewportScript() {
         return viewportScript(0);
     }

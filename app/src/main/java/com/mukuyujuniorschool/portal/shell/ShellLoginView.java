@@ -30,7 +30,7 @@ public final class ShellLoginView extends FrameLayout {
 
     public ShellLoginView(Context context, final Listener listener) {
         super(context);
-        setBackgroundColor(BrandTokens.NAVY);
+        setBackgroundColor(0xFF5B1220); // website burgundy panel
 
         ScrollView scroll = new ScrollView(context);
         scroll.setFillViewport(true);
@@ -46,7 +46,7 @@ public final class ShellLoginView extends FrameLayout {
                 new android.widget.ImageView(context);
         logo.setImageResource(
                 com.mukuyujuniorschool.portal.R.drawable.mukuyu_school_brand);
-        logo.setContentDescription("Mukuyu Junior School");
+        logo.setContentDescription("MUKUYU JUNIOR SECONDARY SCHOOL");
         logo.setBackground(PortalUi.rounded(BrandTokens.WHITE, 0, 999, context));
         logo.setPadding(dp(2), dp(2), dp(2), dp(2));
         LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(
@@ -55,9 +55,9 @@ public final class ShellLoginView extends FrameLayout {
         column.addView(logo, logoParams);
 
         TextView title = new TextView(context);
-        title.setText("Mukuyu Junior School");
+        title.setText("MUKUYU JUNIOR SECONDARY SCHOOL");
         title.setTextColor(BrandTokens.ON_NAVY);
-        title.setTextSize(30);
+        title.setTextSize(26);
         title.setTypeface(PortalUi.serif(context, 600));
         title.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
@@ -67,7 +67,7 @@ public final class ShellLoginView extends FrameLayout {
         column.addView(title, titleParams);
 
         TextView tagline = new TextView(context);
-        tagline.setText("Learn with purpose. Grow with confidence.");
+        tagline.setText("Education For Excellence");
         tagline.setTextColor(BrandTokens.BRASS_SOFT);
         tagline.setTextSize(16);
         tagline.setTypeface(PortalUi.sans(context, 600));
@@ -96,7 +96,7 @@ public final class ShellLoginView extends FrameLayout {
         card.setLayoutParams(cardParams);
 
         card.addView(PortalUi.eyebrow(context,
-                "MUKUYU JUNIOR SCHOOL · OFFLINE ACCESS",
+                "SCHOOL PORTAL · SECURE ACCESS",
                 BrandTokens.INFO));
         TextView heading = PortalUi.serifHeading(context, "Sign in", 30);
         PortalUi.topMargin(heading, 8);
@@ -126,6 +126,8 @@ public final class ShellLoginView extends FrameLayout {
         emailField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         PortalUi.styleInput(emailField);
+        if (android.os.Build.VERSION.SDK_INT >= 26) emailField.setAutofillHints(android.view.View.AUTOFILL_HINT_USERNAME);
+        emailField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
         card.addView(emailField);
 
         card.addView(fieldLabel(context, "Password"));
@@ -135,7 +137,20 @@ public final class ShellLoginView extends FrameLayout {
         passwordField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         PortalUi.styleInput(passwordField);
+        if (android.os.Build.VERSION.SDK_INT >= 26) passwordField.setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD);
+        passwordField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         card.addView(passwordField);
+        final Button show = PortalUi.secondaryButton(context, "Show password");
+        show.setOnClickListener(v -> {
+            boolean hidden = (passwordField.getInputType()
+                    & InputType.TYPE_TEXT_VARIATION_PASSWORD) != 0;
+            passwordField.setInputType(InputType.TYPE_CLASS_TEXT
+                    | (hidden ? InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                              : InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            passwordField.setSelection(passwordField.getText().length());
+            show.setText(hidden ? "Hide password" : "Show password");
+        });
+        card.addView(show);
 
         errorLine = new TextView(context);
         errorLine.setTextColor(BrandTokens.BAD);
@@ -148,12 +163,39 @@ public final class ShellLoginView extends FrameLayout {
         Button signIn = PortalUi.primaryButton(context, "Sign in");
         signIn.setContentDescription("Sign in to Mukuyu Junior School");
         signIn.setOnClickListener(view -> {
-            if (listener != null) {
-                listener.onSignIn(emailField.getText().toString().trim(),
-                        passwordField.getText().toString());
+            String email = emailField.getText().toString().trim();
+            String password = passwordField.getText().toString();
+            if (!email.contains("@") || !email.contains(".")) {
+                showError("Enter a valid school email address.");
+                emailField.requestFocus(); return;
             }
+            if (password.isEmpty()) {
+                showError("Enter your password.");
+                passwordField.requestFocus(); return;
+            }
+            showError("");
+            signIn.setEnabled(false);
+            signIn.setText("Signing in…");
+            signIn.postDelayed(() -> {
+                signIn.setEnabled(true); signIn.setText("Sign in");
+            }, 15000);
+            if (listener != null) listener.onSignIn(email, password);
+        });
+        passwordField.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { signIn.performClick(); return true; } return false;
         });
         card.addView(signIn);
+        TextView forgot = PortalUi.muted(context,
+                "Forgot password? Use “Forgot password” on the online "
+                + "school portal, or ask the school office. Parents: "
+                + "use “Sign in as PARENTS” on the online portal.");
+        PortalUi.topMargin(forgot, 12);
+        card.addView(forgot);
+        TextView secure = PortalUi.muted(context,
+                "Secure access · Offline data stays encrypted on this device "
+                + "and syncs automatically when you are back online.");
+        PortalUi.topMargin(secure, 8);
+        card.addView(secure);
         column.addView(card);
         scroll.addView(column);
         addView(scroll, new LayoutParams(
