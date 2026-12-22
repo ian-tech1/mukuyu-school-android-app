@@ -284,7 +284,8 @@ public final class FirstSyncCoordinator {
             for (int attempt = 0; attempt < 2; attempt++) {
                 SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
                 if (outcome.ran && !outcome.authRequired
-                        && outcome.errorCode == null) {
+                        && (outcome.errorCode == null
+                        || "WORK_OUTSTANDING".equals(outcome.errorCode))) {
                     // Authenticated sync renews the PIN authorisation
                     // window (account-scoped, integrity-checked).
                     authManager.recordServerContact(accountId,
@@ -292,7 +293,12 @@ public final class FirstSyncCoordinator {
                             com.mukuyujuniorschool.portal.offlineauth
                                     .RoleCategory.fromRoleName(role));
                 }
-                if (outcome.errorCode != null) {
+                // WORK_OUTSTANDING means pull/checkpoint completed, but
+                // the outbox remains deliberately unconfirmed. Verify
+                // the local snapshot anyway: READY_WITH_PENDING and
+                // READY_WITH_CONFLICTS are valid offline-ready states.
+                if (outcome.errorCode != null
+                        && !"WORK_OUTSTANDING".equals(outcome.errorCode)) {
                     String message = OfflineSetupPolicy.hasDistinctFailureMessage(
                             outcome.errorCode)
                             ? OfflineSetupPolicy.failureMessageForCode(

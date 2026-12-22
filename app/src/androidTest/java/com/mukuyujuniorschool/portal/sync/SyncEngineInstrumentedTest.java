@@ -692,6 +692,11 @@ public final class SyncEngineInstrumentedTest {
         assertEquals("pending", db.syncDao()
                 .outboxOperation(ACCOUNT, enqueued.operationId).state);
 
+        // The production 403 path correctly applies a five-minute
+        // push-unavailable backoff. Clear it in this test so each later
+        // synthetic status is actually sent through the transport.
+        execSql("UPDATE outbox_operations SET next_attempt_at = NULL"
+                + " WHERE operation_id = ?", enqueued.operationId);
         server.pushHttpStatus = 426;
         SyncEngine.SyncOutcome upgrade = engine(true).syncNow("token");
         assertTrue(upgrade.upgradeRequired);

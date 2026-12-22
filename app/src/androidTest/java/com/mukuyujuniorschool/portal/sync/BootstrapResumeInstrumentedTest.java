@@ -296,6 +296,12 @@ public final class BootstrapResumeInstrumentedTest {
                 Integer soFar = counts.get(entity);
                 counts.put(entity, (soFar == null ? 0 : soFar) + 1);
             }
+            // Completed manifests require all reference entities, even
+            // when a small fixture intentionally has zero rows for them.
+            for (String entity : new String[] {
+                    "grades", "academic_years", "terms", "subjects"}) {
+                if (!counts.containsKey(entity)) counts.put(entity, 0);
+            }
         }
 
         private void add(String entity, String key, JSONObject data) throws Exception {
@@ -709,7 +715,7 @@ public final class BootstrapResumeInstrumentedTest {
     }
 
     @Test
-    public void unknownAndUnmappedRowsCountTowardProgress() throws Exception {
+    public void unknownAndMappedRowsCountTowardProgress() throws Exception {
         List<JSONObject> rows = new ArrayList<JSONObject>();
         rows.add(FakeServer.row("grades", "grd_1", new JSONObject()
                 .put("id", "grd_1").put("name", "Grade 1").put("level", 1)
@@ -735,6 +741,7 @@ public final class BootstrapResumeInstrumentedTest {
         assertEquals(3, lastProgress[0]);
         assertEquals(3, lastProgress[1]);
         assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertNotNull(db.structureDao().admissionNumberSettings(ACCOUNT));
     }
 
     @Test
@@ -911,6 +918,8 @@ public final class BootstrapResumeInstrumentedTest {
         assertTrue("expected READY after repair, got "
                 + repaired.failureCode + ": " + repaired.failureMessage,
                 repaired.ready);
+        assertEquals(ReadinessVerifier.ReadyState.READY_WITH_PENDING,
+                repaired.report.state);
         assertTrue("repair must re-download",
                 server.bootstrapCalls > callsBefore);
         assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
