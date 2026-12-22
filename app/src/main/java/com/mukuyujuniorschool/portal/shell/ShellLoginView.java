@@ -126,7 +126,7 @@ public final class ShellLoginView extends FrameLayout {
         emailField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         PortalUi.styleInput(emailField);
-        emailField.setAutofillHints(android.view.View.AUTOFILL_HINT_USERNAME);
+        if (android.os.Build.VERSION.SDK_INT >= 26) emailField.setAutofillHints(android.view.View.AUTOFILL_HINT_USERNAME);
         emailField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
         card.addView(emailField);
 
@@ -137,7 +137,7 @@ public final class ShellLoginView extends FrameLayout {
         passwordField.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         PortalUi.styleInput(passwordField);
-        passwordField.setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD);
+        if (android.os.Build.VERSION.SDK_INT >= 26) passwordField.setAutofillHints(android.view.View.AUTOFILL_HINT_PASSWORD);
         passwordField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         card.addView(passwordField);
         final Button show = PortalUi.secondaryButton(context, "Show password");
@@ -182,7 +182,7 @@ public final class ShellLoginView extends FrameLayout {
             if (listener != null) listener.onSignIn(email, password);
         });
         passwordField.setOnEditorActionListener((v, actionId, event) -> {
-            signIn.performClick(); return true;
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) { signIn.performClick(); return true; } return false;
         });
         card.addView(signIn);
         TextView forgot = PortalUi.muted(context,
