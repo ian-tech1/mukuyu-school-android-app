@@ -337,9 +337,10 @@ public class MainActivity extends Activity {
             } catch (Exception exception) {
                 usable = false;
             }
+            final boolean usableResult = usable;
             runOnUiThread(() -> {
                 if (loadingOverlay != null) loadingOverlay.setVisibility(View.GONE);
-                if (!isFinishing() && !isDestroyed()) callback.accept(usable);
+                if (!isFinishing() && !isDestroyed()) callback.accept(usableResult);
             });
         });
     }
@@ -2631,13 +2632,14 @@ public class MainActivity extends Activity {
                 } catch (Exception exception) {
                     readiness = online ? "Online" : "Offline";
                 }
+                final String readinessResult = readiness;
                 runOnUiThread(() -> {
                     if (generation != connectionStatusGeneration || isFinishing() || isDestroyed()) return;
-                    connectionStatus.setContentDescription(readiness);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readiness);
+                    connectionStatus.setContentDescription(readinessResult);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readinessResult);
                     if (!online && offlineMessage != null
                             && offlinePanel != null && offlinePanel.getVisibility() == View.VISIBLE) {
-                        offlineMessage.setText(readiness);
+                        offlineMessage.setText(readinessResult);
                     }
                 });
             });
@@ -2663,7 +2665,8 @@ public class MainActivity extends Activity {
                 } catch (Exception exception) {
                     readiness = online ? "Online" : "Offline";
                 }
-                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showConnectionDetailsDialog(online, readiness); });
+                final String readinessResult = readiness;
+                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showConnectionDetailsDialog(online, readinessResult); });
             });
             return;
         }
