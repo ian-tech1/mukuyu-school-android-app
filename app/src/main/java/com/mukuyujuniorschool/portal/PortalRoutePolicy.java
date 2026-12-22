@@ -109,7 +109,12 @@ public final class PortalRoutePolicy {
     /**
      * Portal URL for a route key, preserving the host of the first
      * trusted hint URL (pass current page first, then last trusted
-     * page). Unknown route yields {@code null}.
+     * page). Unknown route yields {@code null}. With no trusted hint
+     * this falls back to the canonical primary host, so callers that
+     * have a persisted host must use
+     * {@link #portalUrlForRoute(String, String, String, String)} --
+     * checking this overload's result for {@code null} can never
+     * reach a persisted-host fallback for a valid route.
      */
     public static String portalUrlForRoute(String routeKey,
                                            String... hostHintUrls) {
@@ -121,6 +126,60 @@ public final class PortalRoutePolicy {
             }
         }
         return portalUrlForRouteOnHost(routeKey, host);
+    }
+
+    /**
+     * Portal URL for a route key with full host preservation:
+     * current page, then last trusted page, then the persisted
+     * last-trusted host (the load may be the first since process
+     * death, when neither in-memory hint exists), then the canonical
+     * primary host. Unknown route yields {@code null}; untrusted
+     * hints/hosts never choose the host.
+     */
+    public static String portalUrlForRoute(String routeKey,
+                                           String currentUrl,
+                                           String lastTrustedUrl,
+                                           String persistedHost) {
+        String host = hostOfTrustedUrl(currentUrl);
+        if (host == null) host = hostOfTrustedUrl(lastTrustedUrl);
+        if (host == null && persistedHost != null
+                && PortalOriginPolicy.isPortalHost(persistedHost.trim())) {
+            host = persistedHost.trim().toLowerCase(Locale.ROOT);
+        }
+        return portalUrlForRouteOnHost(routeKey, host);
+    }
+
+    /**
+     * True when {@code url} is the trusted portal page a requested
+     * route asked for ({@code /portal?view=<mapped view>}), i.e. the
+     * request has been fulfilled and may be forgotten. A sign-in
+     * bounce or a different view does not fulfil it, so a later
+     * Retry can still restore the requested route; an untrusted or
+     * unknown-route URL never does.
+     */
+    public static boolean routeFulfilledByUrl(String routeKey,
+                                              String url) {
+        String view = webViewForRoute(routeKey);
+        if (view == null
+                || !PortalOriginPolicy.isTrustedPortalUrl(url)) {
+            return false;
+        }
+        try {
+            URI uri = new URI(url);
+            if (!"/portal".equals(uri.getPath())) return false;
+            String query = uri.getRawQuery();
+            if (query == null) return false;
+            for (String pair : query.split("&")) {
+                int equals = pair.indexOf('=');
+                if (equals > 0 && "view".equals(pair.substring(0, equals))
+                        && view.equals(pair.substring(equals + 1))) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     /**
@@ -155,5 +214,76 @@ public final class PortalRoutePolicy {
         }
         if (host != null) return "https://" + host + "/";
         return PortalOriginPolicy.PRIMARY_PORTAL_URL;
+    }
+
+    /**
+     * Canonical deep-link form, or {@code null} when the link must not
+     * be navigated to. Only {@code /} and
+     * {@code /portal?view=<allowlisted web view>} survive; every other
+     * path, query parameter and fragment is dropped, so a tapped link
+     * cannot smuggle parameters into the portal session. The host is
+     * preserved (per-host cookies).
+     */
+    public static String sanitizeDeepLink(String value) {
+        String host = hostOfTrustedUrl(value);
+        if (host == null) return null;
+        try {
+            URI uri = new URI(value);
+            String path = uri.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                return "https://" + host + "/";
+            }
+            if (!"/portal".equals(path)) return null;
+            String query = uri.getRawQuery();
+            if (query != null) {
+                for (String pair : query.split("&")) {
+                    int equals = pair.indexOf('=');
+                    if (equals > 0 && "view".equals(pair.substring(0, equals))) {
+                        String view = pair.substring(equals + 1)
+                                .trim().toLowerCase(Locale.ROOT);
+                        if (WEB_VIEWS.contains(view)) {
+                            return "https://" + host + "/portal?view=" + view;
+                        }
+                        return null;
+                    }
+                }
+            }
+            return "https://" + host + "/portal?view=home";
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Canonical last-trusted URL to remember for a page that finished
+     * loading: the sanitized deep-link form when the page is one, so
+     * reconnect/retry never restore smuggled query/fragment state.
+     * Sign-in and other portal paths return {@code null} (keep the
+     * previous canonical URL rather than remembering them).
+     */
+    public static String canonicalLastTrustedUrl(String value) {
+        return sanitizeDeepLink(value);
+    }
+
+    /**
+     * URL the Home button should load: a still-pending requested
+     * route wins, otherwise the portal root -- always on the current,
+     * then last-trusted, then persisted host, never silently switching
+     * host and dropping the per-host session.
+     */
+    public static String homeUrl(String currentUrl, String lastTrustedUrl,
+                                 String requestedRouteKey,
+                                 String persistedHost) {
+        String requested = portalUrlForRoute(requestedRouteKey, currentUrl,
+                lastTrustedUrl, persistedHost);
+        if (requested != null) return requested;
+        String host = hostOfTrustedUrl(currentUrl);
+        if (host == null) host = hostOfTrustedUrl(lastTrustedUrl);
+        if (host == null && persistedHost != null
+                && PortalOriginPolicy.isPortalHost(persistedHost.trim())) {
+            host = persistedHost.trim().toLowerCase(Locale.ROOT);
+        }
+        return "https://" + (host == null
+                ? PortalOriginPolicy.PRIMARY_HOST : host) + "/";
     }
 }

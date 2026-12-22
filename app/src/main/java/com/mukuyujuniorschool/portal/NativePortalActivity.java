@@ -60,30 +60,18 @@ public final class NativePortalActivity extends Activity {
         new Thread(() -> {
         try {
             OfflineCacheStore store=new OfflineCacheStore(getApplicationContext());
-            String launchHandoff=getIntent().getStringExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON);
+            // Cache-only: no intent extra can supply a workspace.
             String handoff=store.getAuthorizedWorkspace();
-            if (launchHandoff!=null && !launchHandoff.trim().isEmpty()) {
-                JSONObject incoming=new JSONObject(launchHandoff);
-                String incomingActor=incoming.optString("actorId", "");
-                if (incomingActor.isEmpty()) throw new JSONException("The signed-in account identifier is missing.");
-                AuthorizedWorkspaceValidator.validate(incomingActor, launchHandoff);
-                if (handoff==null || handoff.trim().isEmpty()) {
-                    store.saveAuthorizedWorkspace(incomingActor, launchHandoff);
-                    handoff=store.getAuthorizedWorkspace();
-                } else {
-                    JSONObject persisted=new JSONObject(handoff);
-                    String persistedActor=persisted.optString("actorId", "");
-                    if (!incomingActor.equals(persistedActor)) {
-                        throw new JSONException("The signed-in account does not match this phone's saved offline workspace. Return to the portal to confirm the account before opening offline records.");
-                    }
-                }
-            }
             if (handoff!=null && !handoff.trim().isEmpty()) {
                 JSONObject envelope=new JSONObject(handoff);
                 String actorId=envelope.optString("actorId", "");
                 if (actorId.isEmpty()) throw new JSONException("The cached account identifier is missing.");
-                AuthorizedWorkspaceValidator.validate(actorId, handoff);
-                if (store.getAuthorizedWorkspace()==null) store.saveAuthorizedWorkspace(actorId, handoff);
+                // Role + savedAt age window (30d staff / 14d
+                // parent-student) enforced on every legacy open.
+                AuthorizedWorkspaceValidator.validateForOfflineOpen(
+                        actorId, handoff,
+                        store.getAuthorizedWorkspaceSavedAt(),
+                        System.currentTimeMillis());
                 loadCachedWorkspace(handoff);
                 String paired=store.getSnapshotForActor(workspace.actorId);
                 String pairedSavedAt=store.getSavedAtForActor(workspace.actorId);

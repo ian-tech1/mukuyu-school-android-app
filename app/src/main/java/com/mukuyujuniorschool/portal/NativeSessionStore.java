@@ -1,28 +1,20 @@
 package com.mukuyujuniorschool.portal;
 
 import android.content.Context;
-import android.content.Intent;
 
 import org.json.JSONException;
 
 
-/** Validates transient native handoffs; sensitive authorization remains in encrypted Room storage. */
+/**
+ * Legacy-workspace housekeeping. The workspace itself is cache-only:
+ * it lives solely in the encrypted Room cache and no intent extra
+ * (the removed native_workspace_json) can supply or replace it.
+ */
 public final class NativeSessionStore {
-    public static final String EXTRA_WORKSPACE_JSON = "native_workspace_json";
     private static final String LEGACY_PREFS = "native_session";
     private static final String LEGACY_KEY_WORKSPACE = "workspace_json";
 
     private NativeSessionStore() { }
-
-    /**
-     * Compatibility validation only. Sensitive workspace data belongs in the encrypted Room cache;
-     * this helper deliberately does not copy it into SharedPreferences.
-     */
-    public static void acceptHandoff(Context context, Intent intent) throws JSONException {
-        if (intent == null) throw new JSONException("Native session handoff is missing");
-        String json = intent.getStringExtra(EXTRA_WORKSPACE_JSON);
-        NativeWorkspaceDto.parse(json);
-    }
 
     /**
      * Remove the obsolete plaintext workspace cache that older builds could

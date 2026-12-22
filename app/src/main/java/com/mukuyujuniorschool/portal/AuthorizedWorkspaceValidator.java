@@ -11,7 +11,19 @@ import java.util.Iterator;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-/** Validates the authenticated website Workspace envelope before it enters the encrypted Room cache. */
+/**
+ * Validates the authenticated website Workspace envelope before it
+ * enters the encrypted Room cache, and (validateForOfflineOpen)
+ * before a cached legacy workspace is opened offline.
+ *
+ * <p>School binding: the server workspace DTO carries no school
+ * identifier field (workspace.me has id/role/active; workspace.profile
+ * is the school setup object with no id in the contract fixtures), so
+ * none is invented here. If a schoolId/id field ever appears on me or
+ * profile it must be a non-empty string. What IS enforced on open is
+ * the supported role plus the savedAt age window: 30 days staff,
+ * 14 days parent/student -- the same windows as PIN authorisation.
+ */
 public final class AuthorizedWorkspaceValidator {
     public static final int MAX_BYTES = 20 * 1024 * 1024;
     private static final int MAX_TOTAL_ROWS = 250_000;
@@ -54,7 +66,14 @@ public final class AuthorizedWorkspaceValidator {
         if (me.optBoolean("mustChangePassword", false)) {
             throw new JSONException("The account must complete its password change before offline data can be saved.");
         }
-        if (me.optString("role", "").trim().isEmpty()) throw new JSONException("The authenticated account role is missing.");
+        String role = me.optString("role", "").trim();
+        if (role.isEmpty()) throw new JSONException("The authenticated account role is missing.");
+        if (!NativeWorkspaceDto.SUPPORTED_ROLES.contains(role)) {
+            throw new JSONException("The authenticated account role is not supported offline.");
+        }
+        rejectMalformedSchoolField(me);
+        JSONObject profile = workspace.optJSONObject("profile");
+        if (profile != null) rejectMalformedSchoolField(profile);
         if (workspace.optJSONObject("roleAccess") == null || workspace.optJSONObject("profile") == null) {
             throw new JSONException("The portal workspace authorization envelope is incomplete.");
         }
@@ -71,6 +90,76 @@ public final class AuthorizedWorkspaceValidator {
         OfflineSnapshotValidator.validate(offlineSnapshot);
         rejectCredentialFields(payload, 0);
         return payload;
+    }
+
+    /**
+     * Validate a cached legacy workspace for offline opening: full
+     * envelope validation plus the savedAt age window for its role
+     * (30d staff / 14d parent-student). Missing/unparseable savedAt
+     * fails closed; the encrypted bytes are preserved either way.
+     */
+    public static JSONObject validateForOfflineOpen(String actorId,
+            String rawWorkspace, String savedAtIso, long nowMillis)
+            throws JSONException {
+        JSONObject payload = validate(actorId, rawWorkspace);
+        String role = payload.optJSONObject("workspace")
+                .optJSONObject("me").optString("role", "");
+        long windowMillis = maxAgeMillisForRole(role);
+        long savedAt = parseSavedAtMillis(savedAtIso);
+        if (savedAt <= 0 || nowMillis - savedAt > windowMillis
+                || savedAt - nowMillis > windowMillis) {
+            throw new JSONException(
+                    "The saved offline records are older than the "
+                    + (windowMillis / (24L * 60L * 60L * 1000L))
+                    + "-day offline window for this account. Connect "
+                    + "to the internet and sign in to refresh them; "
+                    + "nothing on this device was erased.");
+        }
+        return payload;
+    }
+
+    /** Offline age window for a portal role (fail-closed short). */
+    public static long maxAgeMillisForRole(String role) {
+        long day = 24L * 60L * 60L * 1000L;
+        return "parent".equals(role) || "student".equals(role)
+                ? 14L * day : 30L * day;
+    }
+
+    /** Parse the store's ISO savedAt; -1 when absent/unparseable. */
+    public static long parseSavedAtMillis(String savedAtIso) {
+        if (savedAtIso == null || savedAtIso.trim().isEmpty()) return -1L;
+        String value = savedAtIso.trim();
+        String[] patterns = {
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX", "yyyy-MM-dd'T'HH:mm:ssXXX"};
+        for (String pattern : patterns) {
+            try {
+                java.text.SimpleDateFormat format =
+                        new java.text.SimpleDateFormat(pattern,
+                                java.util.Locale.US);
+                format.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                format.setLenient(false);
+                java.util.Date parsed = format.parse(value);
+                if (parsed != null) return parsed.getTime();
+            } catch (Exception ignored) {
+                // Try the next accepted shape.
+            }
+        }
+        return -1L;
+    }
+
+    private static void rejectMalformedSchoolField(JSONObject object)
+            throws JSONException {
+        for (String key : new String[] {"schoolId", "school_id"}) {
+            if (object.has(key) && !object.isNull(key)) {
+                Object value = object.opt(key);
+                if (!(value instanceof String)
+                        || ((String) value).trim().isEmpty()) {
+                    throw new JSONException(
+                            "The workspace school binding is invalid.");
+                }
+            }
+        }
     }
 
     /** Credential-field check for one module-cache payload (ANR round 2:
