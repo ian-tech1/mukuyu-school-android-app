@@ -15,15 +15,21 @@ public interface OfflineCacheDao {
     // read -- including the read before overwriting the row, so the
     // authorization could never be re-saved ("could not save the
     // authorization" toast) and pending edits were stranded behind it.
-    // Read ciphertext in 256 KB substr() chunks instead; schema unchanged,
+    // Read ciphertext in substr() chunks instead; schema unchanged,
     // existing oversized rows become readable and replaceable again.
-    int BLOB_CHUNK_BYTES = 256 * 1024;
+    // Chunks MUST be hex-encoded: on Android/SQLCipher a substr() result
+    // over a BLOB reaches Room's Cursor as TEXT, so getBlob() re-encodes
+    // it as UTF-8 and corrupts NUL/high bytes -- the reassembled
+    // ciphertext then fails AEAD tag verification on decrypt.
+    // hex(substr(...)) is plain ASCII text and round-trips byte-exactly.
+    // 128 KB of ciphertext -> 256 KB of hex, well under CursorWindow.
+    int BLOB_CHUNK_BYTES = 128 * 1024;
 
     class WorkspaceMeta {
         public int id;
         public String actorHash;
         public String savedAt;
-        public int payloadLength;
+        public Integer payloadLength;
     }
 
     class StateMeta {
@@ -31,40 +37,58 @@ public interface OfflineCacheDao {
         public String tokenActorHash;
         public String snapshotActorHash;
         public String savedAt;
-        public int tokenLength;
-        public int snapshotLength;
+        public Integer tokenLength;
+        public Integer snapshotLength;
     }
 
     @Query("SELECT id, actor_hash AS actorHash, saved_at AS savedAt, "
         + "length(payload_cipher) AS payloadLength FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
     WorkspaceMeta getAuthorizedWorkspaceMeta();
 
-    @Query("SELECT substr(payload_cipher, :offset, :length) FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
-    byte[] getAuthorizedWorkspaceChunk(int offset, int length);
+    @Query("SELECT hex(substr(payload_cipher, :offset, :length)) FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
+    String getAuthorizedWorkspaceChunk(int offset, int length);
 
     @Query("SELECT id, token_actor_hash AS tokenActorHash, snapshot_actor_hash AS snapshotActorHash, "
         + "saved_at AS savedAt, length(token_cipher) AS tokenLength, "
         + "length(snapshot_cipher) AS snapshotLength FROM offline_state WHERE id = 1 LIMIT 1")
     StateMeta getStateMeta();
 
-    @Query("SELECT substr(token_cipher, :offset, :length) FROM offline_state WHERE id = 1 LIMIT 1")
-    byte[] getTokenChunk(int offset, int length);
+    @Query("SELECT hex(substr(token_cipher, :offset, :length)) FROM offline_state WHERE id = 1 LIMIT 1")
+    String getTokenChunk(int offset, int length);
 
-    @Query("SELECT substr(snapshot_cipher, :offset, :length) FROM offline_state WHERE id = 1 LIMIT 1")
-    byte[] getSnapshotChunk(int offset, int length);
+    @Query("SELECT hex(substr(snapshot_cipher, :offset, :length)) FROM offline_state WHERE id = 1 LIMIT 1")
+    String getSnapshotChunk(int offset, int length);
 
-    interface ChunkReader { byte[] chunkAt(int offset); }
+    interface ChunkReader { String chunkAt(int offset); }
 
-    default byte[] readChunked(int totalLength, ChunkReader chunkAt) {
-        if (totalLength <= 0) return totalLength == 0 ? new byte[0] : null;
+    /** Strict hex decode; null on odd length or any non-hex character. */
+    static byte[] decodeHex(String hex) {
+        if (hex == null || (hex.length() & 1) != 0) return null;
+        byte[] out = new byte[hex.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            int hi = Character.digit(hex.charAt(i * 2), 16);
+            int lo = Character.digit(hex.charAt(i * 2 + 1), 16);
+            if (hi < 0 || lo < 0) return null;
+            out[i] = (byte) ((hi << 4) | lo);
+        }
+        return out;
+    }
+
+    static byte[] readChunkedHex(Integer totalLength, ChunkReader chunkAt) {
+        if (totalLength == null) return null;
+        if (totalLength < 0) return null;
+        if (totalLength == 0) return new byte[0];
         byte[] assembled = new byte[totalLength];
         int done = 0;
         while (done < totalLength) {
-            byte[] chunk = chunkAt.chunkAt(done + 1); // substr() is 1-indexed
-            if (chunk == null || chunk.length == 0) return null;
-            int copy = Math.min(chunk.length, totalLength - done);
-            System.arraycopy(chunk, 0, assembled, done, copy);
-            done += copy;
+            // substr() is 1-indexed; each chunk must be exactly the
+            // expected size so a truncated/corrupt chunk fails closed
+            // here instead of surfacing later as an AEAD tag failure.
+            int expected = Math.min(BLOB_CHUNK_BYTES, totalLength - done);
+            byte[] chunk = decodeHex(chunkAt.chunkAt(done + 1));
+            if (chunk == null || chunk.length != expected) return null;
+            System.arraycopy(chunk, 0, assembled, done, expected);
+            done += expected;
         }
         return assembled;
     }
@@ -72,10 +96,10 @@ public interface OfflineCacheDao {
     default OfflineStateEntity getState() {
         StateMeta meta = getStateMeta();
         if (meta == null) return null;
-        byte[] token = meta.tokenLength > 0
-            ? readChunked(meta.tokenLength, offset -> getTokenChunk(offset, BLOB_CHUNK_BYTES)) : null;
-        byte[] snapshot = meta.snapshotLength > 0
-            ? readChunked(meta.snapshotLength, offset -> getSnapshotChunk(offset, BLOB_CHUNK_BYTES)) : null;
+        byte[] token = readChunkedHex(meta.tokenLength,
+            offset -> getTokenChunk(offset, BLOB_CHUNK_BYTES));
+        byte[] snapshot = readChunkedHex(meta.snapshotLength,
+            offset -> getSnapshotChunk(offset, BLOB_CHUNK_BYTES));
         return new OfflineStateEntity(meta.id, token, meta.tokenActorHash,
             snapshot, meta.snapshotActorHash, meta.savedAt);
     }
@@ -83,7 +107,7 @@ public interface OfflineCacheDao {
     default AuthorizedWorkspaceEntity getAuthorizedWorkspace() {
         WorkspaceMeta meta = getAuthorizedWorkspaceMeta();
         if (meta == null) return null;
-        byte[] payload = readChunked(meta.payloadLength,
+        byte[] payload = readChunkedHex(meta.payloadLength,
             offset -> getAuthorizedWorkspaceChunk(offset, BLOB_CHUNK_BYTES));
         if (payload == null) return null;
         return new AuthorizedWorkspaceEntity(meta.id, meta.actorHash, payload, meta.savedAt);
