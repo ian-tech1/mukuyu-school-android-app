@@ -474,4 +474,26 @@ public final class EncryptedDatabaseInstrumentedTest {
             opened.close();
         }
     }
+
+    @Test
+    public void missingDatabaseAfterEnrolmentFailsWithoutCreating()
+            throws Exception {
+        byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
+        DatabaseKeyManager.OpenedDatabase opened =
+                DatabaseKeyManager.openEncryptedDatabase(context, dek);
+        Arrays.fill(dek, (byte) 0);
+        insertOutbox(opened.db, "op-gone", 1L);
+        opened.close();
+        File dbFile = context.getDatabasePath(
+                MukuyuNativeDatabase.DATABASE_NAME);
+        assertTrue(dbFile.delete());
+        try {
+            DatabaseKeyManager.openEncryptedDatabase(context);
+            fail("missing post-enrolment database must fail closed");
+        } catch (DatabaseKeyManager.KeyUnavailableException expected) {
+            assertFalse(expected.retryable);
+        }
+        assertFalse("no empty replacement may be created",
+                dbFile.exists() && dbFile.length() > 0);
+    }
 }
