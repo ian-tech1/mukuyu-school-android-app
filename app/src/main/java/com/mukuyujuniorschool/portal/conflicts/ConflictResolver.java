@@ -20,9 +20,10 @@ import org.json.JSONObject;
  * Keep mine: the local value is re-queued as a push operation based on
  * the server version/hash from the conflict, so the next push (S7
  * contract, flag + server capability gated in SyncEngine) applies it
- * on top of the current server row instead of conflicting again. The
- * operation UUID is retained when the conflict came from a push, so a
- * replay stays idempotent.
+ * on top of the current server row instead of conflicting again. A
+ * fresh operation UUID is minted: the conflicted attempt may already
+ * be in the server idempotency ledger and rebasing changes the
+ * payload, so reusing its ID would be rejected as key reuse.
  *
  * Use school system: the server row is applied locally through the A5
  * RowApplier allow-list, the queued local operation is discarded, and
@@ -138,15 +139,29 @@ public final class ConflictResolver {
                         || conflict.operationId.isEmpty() ? null
                         : db.syncDao().outboxOperation(accountId, conflict.operationId);
                 if (op != null) {
+                    // Fresh operation ID: the conflicted attempt may
+                    // already be in the server idempotency ledger, and
+                    // rebasing changes the payload (base version/hash),
+                    // so reusing the ID would be rejected as
+                    // IDEMPOTENCY_KEY_REUSE and strand the edit.
+                    // Dependents chained behind it follow the new ID.
+                    String newOperationId = java.util.UUID.randomUUID().toString();
                     writable().execSQL(
-                            "UPDATE outbox_operations SET state = 'pending',"
+                            "UPDATE outbox_operations SET operation_id = ?,"
+                                    + " state = 'pending', attempts = 0,"
                                     + " base_version = ?, base_hash = ?,"
                                     + " next_attempt_at = NULL, claimed_at = NULL,"
                                     + " last_error_code = NULL, last_error_message = NULL,"
                                     + " updated_at = ?"
                                     + " WHERE account_id = ? AND operation_id = ?",
-                            new Object[]{conflict.serverVersion, conflict.serverHash,
+                            new Object[]{newOperationId,
+                                    conflict.serverVersion, conflict.serverHash,
                                     SyncTime.nowIso(), accountId, op.operationId});
+                    writable().execSQL(
+                            "UPDATE outbox_operations SET depends_on = ?"
+                                    + " WHERE account_id = ? AND depends_on = ?",
+                            new Object[]{newOperationId, accountId,
+                                    op.operationId});
                 } else {
                     // Pull-side conflict: no queued operation exists yet.
                     JSONObject data = localRowData(conflict);
@@ -169,6 +184,30 @@ public final class ConflictResolver {
     public void useServer(final ConflictEntity conflict) {
         db.runInTransaction(new Runnable() {
             @Override public void run() {
+                // Never silently discard a newer queued edit for the
+                // same row: only the conflicted operation itself is
+                // the user's to discard here.
+                Cursor newer = writable().query(
+                        "SELECT COUNT(*) FROM outbox_operations"
+                                + " WHERE account_id = ? AND entity = ?"
+                                + " AND entity_key = ? AND operation_id != ?"
+                                + " AND state IN ('pending','in_flight',"
+                                + "'failed','conflicted','blocked')",
+                        new Object[]{accountId, conflict.entity,
+                                conflict.entityKey,
+                                conflict.operationId == null
+                                        ? "" : conflict.operationId});
+                try {
+                    if (newer.moveToFirst() && newer.getInt(0) > 0) {
+                        throw new IllegalStateException(
+                                "A newer change to this record is still"
+                                        + " waiting to sync. Sync or review"
+                                        + " it before using the school"
+                                        + " system version.");
+                    }
+                } finally {
+                    newer.close();
+                }
                 try {
                     if (conflict.serverJson == null) {
                         tombstone(conflict);
@@ -180,12 +219,15 @@ public final class ConflictResolver {
                         change.key = conflict.entityKey;
                         change.op = "upsert";
                         change.version = conflict.serverVersion;
-                        // Server data in a conflict may be partial; do not
-                        // hash-verify a merged row. Full rows are verified
-                        // on the next pull.
-                        change.hash = null;
                         change.data = data;
-                        new RowApplier(db, accountId, schoolId).applyPullChange(change);
+                        // Explicit user choice: overwrite the dirty
+                        // local row (a pull must not, this must).
+                        // Server data may be partial, so the server
+                        // hash is stored as base identity without
+                        // hash-verifying the merged row.
+                        new RowApplier(db, accountId, schoolId)
+                                .applyServerResolution(change,
+                                        conflict.serverHash);
                     }
                 } catch (Exception e) {
                     throw new IllegalStateException(
