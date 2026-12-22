@@ -245,4 +245,60 @@ public final class MarksRepositoryInstrumentedTest {
         assertEquals("Baraka Test", after.get(0).fullName);
         assertEquals(0, after.get(1).position);
     }
+
+    @Test
+    public void duplicateLearnerRowSavesNothing() {
+        try {
+            repository.saveSheet(selection, Arrays.asList(
+                    new MarksRepository.Entry("l1", "74"),
+                    new MarksRepository.Entry("l1", "75")),
+                    System.currentTimeMillis());
+            fail("duplicate learner row must be rejected");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+        assertNull(db.marksDao().mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1"));
+        assertEquals(0, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+    }
+
+    @Test
+    public void clearThenReenterSameScoreCancelsPendingDelete() {
+        // Server-known mark, cleared offline (pending delete), then
+        // the same score re-entered: exactly one pending operation
+        // must remain and it must be the upsert, never the delete.
+        MarkEntity server = new MarkEntity();
+        server.learnerId = "l1"; server.subjectId = "s1";
+        server.examId = "e1"; server.yearId = "y1"; server.termId = "t1";
+        server.score = 80.0; server.status = "recorded";
+        server.gradeId = "g1"; server.streamId = "st1";
+        server.serverVersion = 3;
+        meta(server);
+        db.marksDao().upsertMark(server);
+
+        MarksRepository.SaveResult cleared = repository.saveSheet(selection,
+                Collections.singletonList(new MarksRepository.Entry("l1", "")),
+                System.currentTimeMillis());
+        assertEquals(1, cleared.cleared);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+
+        MarksRepository.SaveResult reentered = repository.saveSheet(selection,
+                Collections.singletonList(new MarksRepository.Entry("l1", "80")),
+                System.currentTimeMillis());
+        assertEquals(1, reentered.saved);
+        assertEquals(0, reentered.unchanged);
+        MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1");
+        assertEquals(80.0, mark.score, 0.001);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(
+                        "SELECT kind FROM outbox_operations WHERE account_id = ?",
+                        new Object[]{ACCOUNT});
+        try {
+            assertEquals(true, cursor.moveToFirst());
+            assertEquals("upsert", cursor.getString(0));
+            assertEquals(false, cursor.moveToNext());
+        } finally {
+            cursor.close();
+        }
+    }
 }
