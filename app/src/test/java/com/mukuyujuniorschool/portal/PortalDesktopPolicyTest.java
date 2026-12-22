@@ -43,6 +43,52 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void viewportIncludesFitInitialScaleAtPhoneWidths() {
+        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(360)
+                .contains("width=1280, initial-scale=0.2813"));
+        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(412)
+                .contains("initial-scale=0.3219"));
+        assertEquals(28, PortalDesktopPolicy
+                .initialScalePercentForWidthDp(360));
+        assertEquals(32, PortalDesktopPolicy
+                .initialScalePercentForWidthDp(412));
+        assertTrue(PortalDesktopPolicy.viewportScript(360)
+                .contains("initial-scale=0.2813"));
+    }
+
+    @Test
+    public void servedHtmlViewportRewrittenBeforeParse() {
+        String html = "<html><head><meta name=\"viewport\" "
+                + "content=\"width=device-width, initial-scale=1\">"
+                + "<title>x</title></head><body/></html>";
+        String out = PortalDesktopPolicy.rewriteHtmlViewport(html, 360);
+        assertTrue(out.contains("width=1280, initial-scale=0.2813"));
+        assertTrue(!out.contains("width=device-width"));
+        // No meta: inserted in head. No head: prepended.
+        assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
+                "<head><title>x</title></head>", 390)
+                .contains("initial-scale=0.3047"));
+        assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
+                "<body>x</body>", 390).startsWith("<meta"));
+        // Single-quoted / reversed attributes still rewritten.
+        assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
+                "<meta content='width=device-width' name='viewport'>", 360)
+                .contains("width=1280"));
+    }
+
+    @Test
+    public void viewportGuardDoesNotObserveWholeDocument() {
+        String script = PortalDesktopPolicy.viewportScript(360);
+        // ANR regression: subtree+attributes observer fired apply()
+        // on every portal DOM mutation.
+        assertTrue(script.contains("document.head,{childList:true}"));
+        assertTrue(!script.contains("subtree:true"));
+        assertTrue(!script.contains("attributes:true"));
+        assertTrue(!script.contains("dispatchEvent"));
+        assertTrue(script.contains("setTimeout(apply,250)"));
+    }
+
+    @Test
     public void marksTableHeaderAndBodyGeometryAlignAt424() {
         assertEquals(424, DesktopTableGeometry.marksTableWidthDp());
         int header = 2 * DesktopTableGeometry.MARKS_ROW_PADDING_DP
