@@ -41,7 +41,11 @@ import android.provider.MediaStore;
 import android.webkit.WebView;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebViewClient;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
 import androidx.webkit.ScriptHandler;
+import androidx.webkit.UserAgentMetadata;
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import android.webkit.JsPromptResult;
@@ -653,6 +657,9 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         settings.setTextZoom(100);
+        // No text autosizing: it reflows the desktop canvas like a
+        // phone page. NORMAL keeps the 1280 layout as served.
+        settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         // Fit the whole 1280 desktop canvas to this screen from the
         // first load; 0/default left a phone-width visual viewport.
@@ -673,6 +680,7 @@ public class MainActivity extends Activity {
                 });
         applyUserAgent(settings);
         installDesktopDocumentStartScript(view);
+        installServiceWorkerDesktopIntercept();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
@@ -1182,9 +1190,55 @@ public class MainActivity extends Activity {
     private void applyUserAgent(WebSettings settings) {
         if (isDesktopMode()) {
             settings.setUserAgentString(DESKTOP_USER_AGENT);
+            applyDesktopUserAgentMetadata(settings);
         } else {
             String fallback = WebSettings.getDefaultUserAgent(this);
             settings.setUserAgentString(fallback + " MukuyuAndroidNative/1");
+        }
+    }
+
+    /**
+     * Align UA Client Hints with the desktop UA string. Without this,
+     * Chromium still reports Sec-CH-UA-Mobile: ?1 / platform Android /
+     * the phone model from its handset metadata even though the UA
+     * string says Linux desktop, and anything keying responsive
+     * behaviour off Client Hints (server, CDN, or
+     * navigator.userAgentData in the portal) sees a mobile client.
+     * Feature-gated: older WebViews without USER_AGENT_METADATA keep
+     * the UA-string-only behaviour instead of crashing.
+     */
+    private void applyDesktopUserAgentMetadata(WebSettings settings) {
+        if (!WebViewFeature.isFeatureSupported(
+                WebViewFeature.USER_AGENT_METADATA)) {
+            return;
+        }
+        try {
+            UserAgentMetadata metadata = new UserAgentMetadata.Builder()
+                    .setMobile(PortalDesktopPolicy.DESKTOP_UA_MOBILE)
+                    .setPlatform(PortalDesktopPolicy.DESKTOP_UA_PLATFORM)
+                    .setPlatformVersion(
+                            PortalDesktopPolicy.DESKTOP_UA_PLATFORM_VERSION)
+                    .setArchitecture(
+                            PortalDesktopPolicy.DESKTOP_UA_ARCHITECTURE)
+                    .setBitness(PortalDesktopPolicy.DESKTOP_UA_BITNESS)
+                    .setModel(PortalDesktopPolicy.DESKTOP_UA_MODEL)
+                    .setFullVersion(
+                            PortalDesktopPolicy.DESKTOP_UA_FULL_VERSION)
+                    .setBrandVersionList(java.util.Collections.singletonList(
+                            new UserAgentMetadata.BrandVersion.Builder()
+                                    .setBrand(
+                                            PortalDesktopPolicy.DESKTOP_UA_BRAND)
+                                    .setMajorVersion(PortalDesktopPolicy
+                                            .DESKTOP_UA_MAJOR_VERSION)
+                                    .setFullVersion(PortalDesktopPolicy
+                                            .DESKTOP_UA_FULL_VERSION)
+                                    .build()))
+                    .build();
+            WebSettingsCompat.setUserAgentMetadata(settings, metadata);
+        } catch (RuntimeException ignored) {
+            // Metadata is a hint alignment, never a startup blocker:
+            // a WebView that rejects it still gets the desktop UA
+            // string and viewport pinning.
         }
     }
 
@@ -1707,6 +1761,29 @@ public class MainActivity extends Activity {
      * desktop viewport on trusted portal origins only. Fallback is
      * the HTML intercept + late injection below.
      */
+    /**
+     * The portal service worker can serve cached navigation HTML
+     * (device-width viewport) without WebViewClient intercept ever
+     * firing, leaving the mobile layout. Route SW requests through
+     * the same desktop rewrite; non-navigation requests return null
+     * and the service worker proceeds normally.
+     */
+    private void installServiceWorkerDesktopIntercept() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        try {
+            ServiceWorkerController.getInstance()
+                    .setServiceWorkerClient(new ServiceWorkerClient() {
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(
+                                WebResourceRequest request) {
+                            return interceptDesktopHtml(portalWebView, request);
+                        }
+                    });
+        } catch (Exception ignored) {
+            // Document-start + WebViewClient intercept still apply.
+        }
+    }
+
     private void installDesktopDocumentStartScript(WebView view) {
         try {
             if (!WebViewFeature.isFeatureSupported(
@@ -1802,6 +1879,34 @@ public class MainActivity extends Activity {
                 connection.setRequestProperty("Cookie", cookie);
             }
             int status = connection.getResponseCode();
+            // Preserve session cookies on every response, redirects
+            // included (sign-in bounce sets them there).
+            for (Map.Entry<String, List<String>> e
+                    : connection.getHeaderFields().entrySet()) {
+                if (e.getKey() != null
+                        && "set-cookie".equalsIgnoreCase(e.getKey())) {
+                    for (String value : e.getValue()) {
+                        CookieManager.getInstance().setCookie(url, value);
+                    }
+                }
+            }
+            if (status == 301 || status == 302 || status == 303
+                    || status == 307 || status == 308) {
+                // Returning null let Chromium follow the redirect
+                // to un-rewritten (mobile) HTML. Answer with the
+                // redirect itself so the next hop is intercepted
+                // and rewritten too.
+                String location = connection.getHeaderField("Location");
+                connection.disconnect();
+                if (location == null) return null;
+                String target = new URL(new URL(url), location).toString();
+                if (!isTrustedUrl(target)) return null;
+                Map<String, String> redirectHeaders = new HashMap<>();
+                redirectHeaders.put("Location", target);
+                return new WebResourceResponse("text/html", "UTF-8",
+                        status, "Redirect", redirectHeaders,
+                        new java.io.ByteArrayInputStream(new byte[0]));
+            }
             if (status != HttpURLConnection.HTTP_OK) {
                 connection.disconnect();
                 return null;
@@ -1821,16 +1926,6 @@ public class MainActivity extends Activity {
                     connection.getContentEncoding(), type)) {
                 connection.disconnect();
                 return null;
-            }
-            // Preserve session cookies set by this response.
-            for (Map.Entry<String, List<String>> e
-                    : connection.getHeaderFields().entrySet()) {
-                if (e.getKey() != null
-                        && "set-cookie".equalsIgnoreCase(e.getKey())) {
-                    for (String value : e.getValue()) {
-                        CookieManager.getInstance().setCookie(url, value);
-                    }
-                }
             }
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             InputStream rawIn = connection.getInputStream();

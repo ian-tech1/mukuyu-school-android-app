@@ -13,6 +13,21 @@ public final class PortalDesktopPolicy {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 "
                     + "MukuyuAndroidNative/1";
+    // Client Hints must agree with DESKTOP_USER_AGENT. Overriding only
+    // the UA string leaves Chromium's metadata at the handset defaults
+    // (Sec-CH-UA-Mobile: ?1, platform Android, phone model), so a
+    // portal/CDN that keys responsive behaviour off Client Hints can
+    // still serve or render the mobile variant. These values describe
+    // the same Linux desktop Chrome identity as the UA string.
+    public static final boolean DESKTOP_UA_MOBILE = false;
+    public static final String DESKTOP_UA_PLATFORM = "Linux";
+    public static final String DESKTOP_UA_PLATFORM_VERSION = "";
+    public static final String DESKTOP_UA_ARCHITECTURE = "x86";
+    public static final int DESKTOP_UA_BITNESS = 64;
+    public static final String DESKTOP_UA_MODEL = "";
+    public static final String DESKTOP_UA_BRAND = "Google Chrome";
+    public static final String DESKTOP_UA_MAJOR_VERSION = "131";
+    public static final String DESKTOP_UA_FULL_VERSION = "131.0.0.0";
     public static final String VIEWPORT_CONTENT =
             "width=1280, minimum-scale=0.1, maximum-scale=5, "
                     + "user-scalable=yes";
@@ -506,9 +521,22 @@ public final class PortalDesktopPolicy {
                 + "window.__mukuyuViewportPending=true;"
                 + "setTimeout(function(){"
                 + "window.__mukuyuViewportPending=false;apply();},250);}"
-                + "apply();"
-                + "if(window.MutationObserver&&document.head"
-                + "&&window.__mukuyuViewportHead!==document.head){"
+                // Document-start runs before <head> exists: the old
+                // script appended the meta to <html> and installed NO
+                // observer, so the served device-width meta won and
+                // the portal stayed mobile. Wait (childList only,
+                // disconnects once head appears) then pin + observe.
+                + "function install(){apply();"
+                + "if(!window.MutationObserver)return;"
+                + "if(!document.head){"
+                + "if(window.__mukuyuViewportHeadWait)return;"
+                + "window.__mukuyuViewportHeadWait=new MutationObserver("
+                + "function(){if(document.head){"
+                + "window.__mukuyuViewportHeadWait.disconnect();"
+                + "window.__mukuyuViewportHeadWait=null;install();}});"
+                + "window.__mukuyuViewportHeadWait.observe("
+                + "document.documentElement,{childList:true});return;}"
+                + "if(window.__mukuyuViewportHead!==document.head){"
                 + "if(window.__mukuyuViewportObserver)"
                 + "window.__mukuyuViewportObserver.disconnect();"
                 + "window.__mukuyuViewportHead=document.head;"
@@ -516,6 +544,9 @@ public final class PortalDesktopPolicy {
                 + "new MutationObserver(schedule);"
                 + "window.__mukuyuViewportObserver.observe(document.head,"
                 + "{childList:true,subtree:true,attributes:true,"
-                + "attributeFilter:['content','name']});}})();";
+                + "attributeFilter:['content','name']});}}"
+                + "install();"
+                + "document.addEventListener('DOMContentLoaded',install);"
+                + "})();";
     }
 }
