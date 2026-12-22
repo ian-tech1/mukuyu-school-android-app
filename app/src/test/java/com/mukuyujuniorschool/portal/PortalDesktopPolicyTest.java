@@ -26,9 +26,9 @@ public final class PortalDesktopPolicyTest {
         assertTrue(script.contains("width=1280"));
         // Head-only observer: a replaced meta is seen without
         // watching every portal DOM mutation (ANR regression).
-        assertTrue(script.contains("document.head,{childList:true}"));
-        assertTrue(!script.contains("subtree:true"));
-        assertTrue(script.contains("__mukuyuViewportGuard"));
+        assertTrue(script.contains("observe(document.head,"));
+        assertTrue(!script.contains("observe(document.documentElement"));
+        assertTrue(script.contains("__mukuyuViewportObserver"));
     }
 
     @Test
@@ -78,15 +78,190 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
-    public void viewportGuardDoesNotObserveWholeDocument() {
+    public void viewportGuardObservesHeadMetaContentOnly() {
         String script = PortalDesktopPolicy.viewportScript(360);
-        // ANR regression: subtree+attributes observer fired apply()
-        // on every portal DOM mutation.
-        assertTrue(script.contains("document.head,{childList:true}"));
-        assertTrue(!script.contains("subtree:true"));
-        assertTrue(!script.contains("attributes:true"));
+        // ANR regression was observing the whole document subtree:
+        // apply() fired on every portal DOM mutation. Head's subtree
+        // is tiny, and subtree:true is required there because the
+        // meta is a child of head -- with subtree:false an in-place
+        // meta.content mutation by the SPA would be invisible.
+        // Attribute observation is filtered to content/name.
+        assertTrue(script.contains("observe(document.head,"
+                + "{childList:true,subtree:true,attributes:true,"
+                + "attributeFilter:['content','name']})"));
+        assertTrue(!script.contains("observe(document.documentElement"));
+        assertTrue(!script.contains("observe(document.body"));
         assertTrue(!script.contains("dispatchEvent"));
-        assertTrue(script.contains("setTimeout(apply,250)"));
+        assertTrue(script.contains("},250)"));
+        // Replaced <head>: re-observe instead of watching a detached
+        // node forever.
+        assertTrue(script.contains("__mukuyuViewportHead!==document.head"));
+        assertTrue(script.contains("__mukuyuViewportObserver.disconnect()"));
+    }
+
+    @Test
+    public void viewportScriptUpdatesWidthWithoutStaleClosure() {
+        String portrait = PortalDesktopPolicy.viewportScript(360);
+        String landscape = PortalDesktopPolicy.viewportScript(800);
+        // Each run stores its width's content on window; apply()
+        // (including the observer's captured one) reads it fresh,
+        // so rotation cannot be reverted by the old closure.
+        assertTrue(portrait.contains(
+                "window.__mukuyuViewportContent=c;"));
+        assertTrue(portrait.contains(
+                "function apply(){var c=window.__mukuyuViewportContent;"));
+        assertTrue(portrait.contains("initial-scale=0.2813"));
+        assertTrue(landscape.contains("initial-scale=0.6250"));
+        assertTrue(!landscape.contains("initial-scale=0.2813"));
+        // Duplicate viewport metas are removed, first one kept.
+        assertTrue(portrait.contains("getElementsByTagName('meta')"));
+        assertTrue(portrait.contains("dups.push(ms[i])"));
+        assertTrue(portrait.contains("removeChild(dups[i])"));
+    }
+
+    @Test
+    public void rewriteSkipsDoctypeCommentsAndRawText() {
+        // Commented-out meta/head and a meta string inside a script
+        // must not be rewritten or used as insertion points; the
+        // real meta is.
+        String html = "<!DOCTYPE html><!-- <head>"
+                + "<meta name=\"viewport\" content=\"width=1\"> -->"
+                + "<html><head><script>var s='<meta name=\"viewport\" "
+                + "content=\"width=2\">';</script>"
+                + "<meta name=\"viewport\" content=\"width=device-width\">"
+                + "</head><body/></html>";
+        String out = PortalDesktopPolicy.rewriteHtmlViewport(html, 360);
+        assertTrue(out.startsWith("<!DOCTYPE html><!-- <head>"));
+        assertTrue(out.contains("content=\"width=1\""));
+        assertTrue(out.contains("content=\"width=2\""));
+        assertTrue(out.contains("width=1280, initial-scale=0.2813"));
+        assertTrue(!out.contains("width=device-width"));
+        // No meta and no head: inserted after the doctype (never
+        // before it, which would trigger quirks mode), and not
+        // inside a leading comment.
+        String noHead = PortalDesktopPolicy.rewriteHtmlViewport(
+                "<!-- c --><!DOCTYPE html><body>x</body>", 360);
+        assertTrue(noHead.startsWith("<!-- c --><!DOCTYPE html><meta"));
+        // No meta, head inside a comment only: real head wins.
+        String fakeHead = PortalDesktopPolicy.rewriteHtmlViewport(
+                "<!-- <head> --><html><head><title>t</title></head></html>",
+                360);
+        assertTrue(fakeHead.contains(
+                "<head><meta name=\"viewport\""));
+    }
+
+    @Test
+    public void rewriteHandlesUnquotedApostropheAndDuplicates() {
+        // Unquoted attribute values.
+        String unquoted = PortalDesktopPolicy.rewriteHtmlViewport(
+                "<meta name=viewport content=width=device-width>", 412);
+        assertTrue(unquoted.contains(
+                "content=\"width=1280, initial-scale=0.3219"));
+        assertTrue(!unquoted.contains("device-width"));
+        // Apostrophe and '>' inside double-quoted values must not
+        // end the value or the tag early.
+        String apostrophe = PortalDesktopPolicy.rewriteHtmlViewport(
+                "<meta data-note=\"it's > here\" name=\"viewport\" "
+                        + "content=\"width=device-width, x=don't\">", 360);
+        assertTrue(apostrophe.contains("data-note=\"it's > here\""));
+        assertTrue(apostrophe.contains("width=1280"));
+        assertTrue(!apostrophe.contains("device-width"));
+        // Missing content attribute: added before the tag close,
+        // self-closing form preserved.
+        assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
+                "<meta name=\"viewport\" />", 360)
+                .contains("content=\"width=1280"));
+        assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
+                "<meta name=\"viewport\" />", 360).endsWith("/>"));
+        // Duplicate viewport metas: first rewritten, rest removed.
+        String dup = PortalDesktopPolicy.rewriteHtmlViewport(
+                "<head><meta name=\"viewport\" content=\"width=1\">"
+                        + "<meta name='viewport' content='width=2'>"
+                        + "<meta name=viewport content=width=3></head>", 360);
+        assertEquals(dup.indexOf("viewport"),
+                dup.lastIndexOf("viewport"));
+        assertTrue(dup.contains("width=1280"));
+        assertTrue(!dup.contains("width=2"));
+        assertTrue(!dup.contains("width=3"));
+    }
+
+    @Test
+    public void interceptBailsOnBrotliAndNonUtf8Charset() {
+        // Encodings we cannot decode: bail to a normal WebView load.
+        assertTrue(PortalDesktopPolicy.shouldBailDesktopIntercept(
+                "br", "text/html; charset=utf-8"));
+        assertTrue(PortalDesktopPolicy.shouldBailDesktopIntercept(
+                "deflate", "text/html"));
+        assertTrue(PortalDesktopPolicy.shouldBailDesktopIntercept(
+                "gzip, br", "text/html"));
+        assertTrue(!PortalDesktopPolicy.shouldBailDesktopIntercept(
+                "gzip", "text/html; charset=utf-8"));
+        assertTrue(!PortalDesktopPolicy.shouldBailDesktopIntercept(
+                null, "text/html"));
+        assertTrue(!PortalDesktopPolicy.shouldBailDesktopIntercept(
+                "identity", "text/html; charset=UTF8"));
+        // Declared non-UTF-8 charset (quoted or not): bail.
+        assertTrue(PortalDesktopPolicy.shouldBailDesktopIntercept(
+                "gzip", "text/html; charset=iso-8859-1"));
+        assertTrue(PortalDesktopPolicy.shouldBailDesktopIntercept(
+                null, "text/html;charset=\"windows-1252\""));
+        // Meta-declared charset / BOM in the bytes themselves.
+        byte[] meta = ("<html><head><meta charset=\"iso-8859-1\">")
+                .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertTrue(PortalDesktopPolicy
+                .htmlBytesDeclareUnsupportedCharset(meta, meta.length));
+        byte[] httpEquiv = ("<meta http-equiv=\"Content-Type\" "
+                + "content=\"text/html; charset=windows-1252\">")
+                .getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertTrue(PortalDesktopPolicy
+                .htmlBytesDeclareUnsupportedCharset(
+                        httpEquiv, httpEquiv.length));
+        byte[] utf8 = "<meta charset=\"utf-8\">"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(!PortalDesktopPolicy
+                .htmlBytesDeclareUnsupportedCharset(utf8, utf8.length));
+        assertTrue(PortalDesktopPolicy
+                .htmlBytesDeclareUnsupportedCharset(
+                        new byte[] {(byte) 0xFF, (byte) 0xFE, 0x3C}, 3));
+    }
+
+    @Test
+    public void desktopGeometryAcrossWidthsAndRotation() {
+        // {widthDp, fitScale, initialScalePercent} portrait phones,
+        // landscape, tablet/desktop canvas and beyond (capped at 1).
+        Object[][] cases = {
+                {320, 0.2500d, 25},
+                {360, 0.28125d, 28},
+                {390, 0.3046875d, 30},
+                {412, 0.321875d, 32},
+                {480, 0.3750d, 38},
+                {600, 0.46875d, 47},
+                {800, 0.6250d, 63},
+                {915, 0.71484375d, 71},
+                {1280, 1.0d, 100},
+                {1600, 1.0d, 100},
+        };
+        for (Object[] c : cases) {
+            int width = (Integer) c[0];
+            assertEquals((Double) c[1],
+                    PortalDesktopPolicy.fitScaleForWidthDp(width), 0.0001d);
+            assertEquals((int) (Integer) c[2],
+                    PortalDesktopPolicy.initialScalePercentForWidthDp(width));
+            assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(width)
+                    .startsWith("width=1280, initial-scale="));
+        }
+        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(800)
+                .contains("initial-scale=0.6250"));
+        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(1280)
+                .contains("initial-scale=1.0000"));
+        // Unknown width: no initial-scale pin, plain desktop canvas.
+        assertEquals(PortalDesktopPolicy.VIEWPORT_CONTENT,
+                PortalDesktopPolicy.viewportContentForWidthDp(0));
+        assertEquals(0d, PortalDesktopPolicy.fitScaleForWidthDp(0), 0d);
+        // Rotation portrait -> landscape widens the fit, never the
+        // 1280 canvas itself.
+        assertTrue(PortalDesktopPolicy.fitScaleForWidthDp(800)
+                > PortalDesktopPolicy.fitScaleForWidthDp(360));
     }
 
     @Test
