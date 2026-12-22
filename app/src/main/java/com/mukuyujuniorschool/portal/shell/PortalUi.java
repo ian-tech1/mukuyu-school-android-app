@@ -47,6 +47,29 @@ public final class PortalUi {
     public static final float RADIUS_3XL = 24f;
     /** Portal control height (inputClass/btnClass). */
     public static final int CONTROL_HEIGHT_DP = 44;
+    /** Portal dialog: max-w-xl card, 16dp screen margin on phone. */
+    public static final int DIALOG_MAX_WIDTH_DP = 560;
+    public static final int DIALOG_MARGIN_DP = 16;
+
+    /**
+     * Dialog width at a screen width: full width minus margins on
+     * phone (328dp at 360, 358 at 390, 380 at 412), capped at the
+     * portal's max-w-xl on larger screens. Pure for width tests.
+     */
+    public static int dialogWidthDp(int screenWidthDp) {
+        return Math.min(DIALOG_MAX_WIDTH_DP,
+                Math.max(0, screenWidthDp - 2 * DIALOG_MARGIN_DP));
+    }
+
+    /**
+     * Make sure the saved Colour palette is live before building
+     * themed views, so screens reached without the shell (fresh
+     * process, Updates/Downloads) still retheme. One in-memory
+     * SharedPreferences lookup; a no-op once applied.
+     */
+    static void ensurePalette(Context context) {
+        PortalPalette.ensureApplied(context);
+    }
 
     private static final Map<String, Typeface> FONT_CACHE =
             new HashMap<String, Typeface>();
@@ -318,10 +341,12 @@ public final class PortalUi {
 
     public static LinearLayout card(Context context, float radiusDp,
             boolean shadow) {
+        ensurePalette(context);
         LinearLayout card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         final GradientDrawable background = rounded(
-                shadow ? PortalBackground.CARD_TINTS[0] : BrandTokens.CARD,
+                shadow ? PortalBackground.cardTintAt(0f,
+                        PortalPalette.current()) : BrandTokens.CARD,
                 BrandTokens.LINE, radiusDp, context);
         card.setBackground(background);
         if (shadow) {
@@ -352,7 +377,8 @@ public final class PortalUi {
         animator.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
             @Override public void onAnimationUpdate(ValueAnimator animation) {
                 float phase = (Float) animation.getAnimatedValue() + offset;
-                background.setColor(PortalBackground.cardTintAt(phase));
+                background.setColor(PortalBackground.cardTintAt(phase,
+                        PortalPalette.current()));
             }
         });
         card.addOnAttachStateChangeListener(
@@ -509,6 +535,7 @@ public final class PortalUi {
     }
 
     public static TextView eyebrow(Context context, String text, int color) {
+        ensurePalette(context);
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(color);
@@ -521,6 +548,7 @@ public final class PortalUi {
     /** Serif display heading (portal h1 30 / section h2 24). */
     public static TextView serifHeading(Context context, String text,
             float sizeSp) {
+        ensurePalette(context);
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(BrandTokens.NAVY_HEADING);
@@ -538,6 +566,7 @@ public final class PortalUi {
 
     /** Dominant portal body: Source Sans 14, ink. */
     public static TextView body(Context context, String text) {
+        ensurePalette(context);
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(BrandTokens.INK);
@@ -563,6 +592,7 @@ public final class PortalUi {
 
     /** Filter label: 12 semibold navy (portal filter controls). */
     public static TextView filterLabel(Context context, String text) {
+        ensurePalette(context);
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(BrandTokens.NAVY);
@@ -588,6 +618,7 @@ public final class PortalUi {
 
     public static TextView chip(Context context, String text, int fill,
             int textColour) {
+        ensurePalette(context);
         TextView view = new TextView(context);
         view.setText(text);
         view.setTextColor(textColour);
@@ -654,6 +685,7 @@ public final class PortalUi {
     }
 
     private static Button baseButton(Context context, String label) {
+        ensurePalette(context);
         Button button = new Button(context);
         button.setText(label);
         button.setAllCaps(false);
@@ -679,6 +711,7 @@ public final class PortalUi {
     /** Portal inputClass: h44, radius-md, line border, card, px-12. */
     public static void styleInput(EditText field) {
         Context context = field.getContext();
+        ensurePalette(context);
         field.setBackground(inputBackground(context));
         field.setTextColor(BrandTokens.INK);
         field.setHintTextColor(BrandTokens.PLACEHOLDER);
@@ -697,6 +730,7 @@ public final class PortalUi {
     /** Portal select: same box as inputClass. */
     public static void styleSpinner(Spinner spinner) {
         Context context = spinner.getContext();
+        ensurePalette(context);
         spinner.setMinimumHeight(dp(context, CONTROL_HEIGHT_DP));
         // Keep a visible chevron: replacing the platform background
         // otherwise makes the select look like a plain text box.
@@ -813,6 +847,114 @@ public final class PortalUi {
     }
 
     // ------------------------------------------------------------------
+    // Portal dialogs
+    // ------------------------------------------------------------------
+
+    /**
+     * Portal dialog content column (p-16; the rounded-2xl card
+     * surface and line border come from the dialog window in
+     * {@link #stylePortalDialog}, so the button bar sits inside
+     * the same card): serif 20 heading in the palette heading
+     * colour,
+     * muted 14 message, then the caller's content. Title/message
+     * may be null. Use with {@link #portalDialog} +
+     * {@link #showPortalDialog} so every native AlertDialog gets
+     * the same chrome instead of the platform grey box.
+     */
+    public static LinearLayout portalDialogContent(Context context,
+            String title, String message, View content) {
+        ensurePalette(context);
+        LinearLayout column = new LinearLayout(context);
+        column.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(context, 16);
+        column.setPadding(pad, pad, pad, pad);
+        if (title != null && !title.isEmpty()) {
+            TextView heading = cardTitle(context, title);
+            heading.setContentDescription(title);
+            column.addView(heading);
+        }
+        if (message != null && !message.isEmpty()) {
+            TextView body = muted(context, message);
+            topMargin(body, 8);
+            column.addView(body);
+        }
+        if (content != null) {
+            topMargin(content, 12);
+            column.addView(content);
+        }
+        return column;
+    }
+
+    /**
+     * AlertDialog.Builder pre-loaded with portal dialog chrome
+     * content. Add positive/negative/neutral buttons as usual,
+     * then show via {@link #showPortalDialog} (which styles the
+     * window and buttons and caps the width) — never show() the
+     * builder directly or the platform chrome returns.
+     */
+    public static android.app.AlertDialog.Builder portalDialog(
+            Context context, String title, String message,
+            View content) {
+        return new android.app.AlertDialog.Builder(context)
+                .setView(portalDialogContent(context, title, message,
+                        content));
+    }
+
+    /** Create, show and portal-style a dialog from portalDialog(). */
+    public static android.app.AlertDialog showPortalDialog(
+            android.app.AlertDialog.Builder builder) {
+        android.app.AlertDialog dialog = builder.create();
+        dialog.show();
+        stylePortalDialog(dialog);
+        return dialog;
+    }
+
+    /**
+     * Portal chrome for an already-shown AlertDialog: rounded-2xl
+     * card window with line border, dimmed scrim, width
+     * capped at {@link #dialogWidthDp}, and info-coloured
+     * semibold Source Sans buttons with 48dp touch height.
+     * Safe to call on dialogs built elsewhere (legacy callers).
+     */
+    public static void stylePortalDialog(
+            android.app.AlertDialog dialog) {
+        if (dialog == null) return;
+        Context context = dialog.getContext();
+        ensurePalette(context);
+        android.view.Window window = dialog.getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(rounded(BrandTokens.CARD,
+                    BrandTokens.LINE, RADIUS_2XL, context));
+            window.setDimAmount(0.5f);
+            int screenDp = Math.round(context.getResources()
+                    .getDisplayMetrics().widthPixels
+                    / context.getResources().getDisplayMetrics().density);
+            window.setLayout(dp(context, dialogWidthDp(screenDp)),
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+        stylePortalDialogButtons(dialog);
+    }
+
+    /** Portal-coloured AlertDialog buttons (info, semibold). */
+    public static void stylePortalDialogButtons(
+            android.app.AlertDialog dialog) {
+        if (dialog == null) return;
+        int[] ids = {android.app.AlertDialog.BUTTON_POSITIVE,
+                android.app.AlertDialog.BUTTON_NEGATIVE,
+                android.app.AlertDialog.BUTTON_NEUTRAL};
+        for (int id : ids) {
+            Button button = dialog.getButton(id);
+            if (button != null) {
+                button.setTextColor(BrandTokens.INFO);
+                button.setTypeface(sans(button.getContext(), 600));
+                button.setTextSize(14);
+                button.setAllCaps(false);
+                button.setMinHeight(dp(button.getContext(), 48));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // Layout helpers
     // ------------------------------------------------------------------
 
@@ -834,6 +976,11 @@ public final class PortalUi {
         LinearLayout.LayoutParams params;
         if (existing instanceof LinearLayout.LayoutParams) {
             params = (LinearLayout.LayoutParams) existing;
+        } else if (existing != null) {
+            // Preserve an explicit width/height (e.g. the capped
+            // dialog scroll area) instead of forcing wrap-content.
+            params = new LinearLayout.LayoutParams(
+                    existing.width, existing.height);
         } else {
             params = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,

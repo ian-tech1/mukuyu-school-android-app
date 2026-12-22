@@ -49,9 +49,10 @@ public final class Parity7bScreensRegressionTest {
             throws Exception {
         String textbooks = section(screens(), "View textbooks()",
                 "private java.util.List");
-        assertTrue(textbooks.contains("initialSelection"));
-        assertTrue(textbooks.contains(
-                "if (!current.equals(initialSelection))"));
+        // Parity8 multi-select replaces the single-learner picker:
+        // checkbox roster, select-filtered/clear, quick groups.
+        assertTrue(textbooks.contains("Select filtered"));
+        assertTrue(textbooks.contains("QUICK-SELECT GROUPS"));
         // Portal order in Assigned: CSV before search before pills.
         int csv = textbooks.indexOf("Download allocation CSV");
         int search = textbooks.indexOf("Find an assignment");
@@ -66,10 +67,13 @@ public final class Parity7bScreensRegressionTest {
             throws Exception {
         String timetable = section(screens(), "View timetable()",
                 "View analysis()");
-        assertTrue(timetable.contains("(continues)"));
-        assertTrue(timetable.contains("timetableConflicts(visible"));
+        // Parity8: grid/conflict logic lives in TimetableGrid,
+        // shared by screen and PDF export.
+        assertTrue(timetable.contains("TimetableGrid.build"));
+        assertTrue(timetable.contains("TimetableGrid.conflicts"));
         assertTrue(timetable.contains("Next school day"));
-        assertTrue(timetable.contains("Publish and export"));
+        assertTrue(timetable.contains("Publish timetable"));
+        assertTrue(timetable.contains("Download timetable PDF"));
         assertTrue(timetable.contains("No lessons are scheduled yet"));
     }
 

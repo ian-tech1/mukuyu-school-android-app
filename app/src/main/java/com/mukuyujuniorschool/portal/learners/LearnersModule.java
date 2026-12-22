@@ -79,7 +79,7 @@ public final class LearnersModule implements ShellTabModule {
         } else if (!staff) {
             view.showMessage("Your linked learner records on this device.");
         } else {
-            view.showMessage("Loading learner records saved on this device...");
+            view.showMessage(LearnersView.LOADING_MESSAGE);
         }
 
         final Session session = new Session(shell, view, writesEnabled);
@@ -536,29 +536,45 @@ public final class LearnersModule implements ShellTabModule {
 
         private void search(final String query) {
             lastQuery = query;
-            run(new Work<List<LearnerRepository.Summary>>() {
-                @Override public List<LearnerRepository.Summary> run() {
-                    return repository.search(query, 200, 0);
+            final String year = view.selectedYear();
+            run(new Work<SearchPage>() {
+                @Override public SearchPage run() {
+                    SearchPage page = new SearchPage();
+                    page.yearOptions = repository.cohortYearOptions();
+                    page.results = repository.search(query, year, 200, 0);
+                    return page;
                 }
-            }, new Done<List<LearnerRepository.Summary>>() {
-                @Override public void onDone(
-                        List<LearnerRepository.Summary> results) {
-                    view.showResults(results);
+            }, new Done<SearchPage>() {
+                @Override public void onDone(SearchPage page) {
+                    view.clearLoadingMessage();
+                    view.setYearOptions(page.yearOptions);
+                    view.showResults(page.results);
                 }
             });
+        }
+
+        /** Roster page plus the Year entries for the whole roster. */
+        private static final class SearchPage {
+            List<String> yearOptions;
+            List<LearnerRepository.Summary> results;
         }
 
         /** Refresh results, then reopen the saved learner (busy-safe). */
         private void searchThenOpen(final String learnerId) {
             final String query = lastQuery;
-            run(new Work<List<LearnerRepository.Summary>>() {
-                @Override public List<LearnerRepository.Summary> run() {
-                    return repository.search(query, 200, 0);
+            final String year = view.selectedYear();
+            run(new Work<SearchPage>() {
+                @Override public SearchPage run() {
+                    SearchPage page = new SearchPage();
+                    page.yearOptions = repository.cohortYearOptions();
+                    page.results = repository.search(query, year, 200, 0);
+                    return page;
                 }
-            }, new Done<List<LearnerRepository.Summary>>() {
-                @Override public void onDone(
-                        List<LearnerRepository.Summary> results) {
-                    view.showResults(results);
+            }, new Done<SearchPage>() {
+                @Override public void onDone(SearchPage page) {
+                    view.clearLoadingMessage();
+                    view.setYearOptions(page.yearOptions);
+                    view.showResults(page.results);
                     onOpenLearner(learnerId);
                 }
             });
