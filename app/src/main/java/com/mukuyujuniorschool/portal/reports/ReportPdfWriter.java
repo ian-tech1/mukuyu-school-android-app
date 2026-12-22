@@ -121,14 +121,17 @@ public final class ReportPdfWriter {
             document.close();
         }
         verifyPdf(temp);
-        if (output.exists() && !output.delete()) {
-            deleteQuietly(temp);
-            throw new IOException("The previous report file could not be replaced.");
-        }
+        // Atomic-ish replace preserving last valid report on failure:
+        // rename old aside, rename temp in, restore on failure.
+        java.io.File backup = output.exists()
+            ? new java.io.File(output.getParentFile(), output.getName() + ".bak") : null;
+        if (backup != null) { deleteQuietly(backup); if (!output.renameTo(backup)) { deleteQuietly(temp); throw new IOException("The previous report file could not be replaced."); } }
         if (!temp.renameTo(output)) {
+            if (backup != null) backup.renameTo(output);
             deleteQuietly(temp);
             throw new IOException("The report PDF could not be saved.");
         }
+        if (backup != null) deleteQuietly(backup);
         return pageCount;
     }
 
