@@ -4910,11 +4910,11 @@ final class ParityScreens {
             }
             for (final V2Repository.Row row : rows) {
                 column.addView(listRow(row.title, row.detail, null));
-                if (!"done".equals(row.detail)) {
+                if (!"complete".equals(row.detail)) {
                     column.addView(host.actionButton("Mark done", () ->
                             writeV2(status, repository ->
                                             repository.setHomeworkProgress(
-                                                    row.id, row.secondaryId, "done"),
+                                                    row.id, row.secondaryId, "complete"),
                                     "Marked done. It will sync when online.",
                                     () -> host.selectRoute(ShellRoutes.HOMEWORK, false))));
                 }
@@ -5014,7 +5014,7 @@ final class ParityScreens {
                     writeV2(status, repository -> repository.saveEvent(null,
                                     textOf(title),
                                     textOf(date).isEmpty() ? null : textOf(date),
-                                    "school", textOf(venue), textOf(details)),
+                                    "all", textOf(venue), textOf(details)),
                             "Event saved. It will sync when online.",
                             () -> host.selectRoute(ShellRoutes.EVENTS, false));
                 }));
@@ -5784,6 +5784,10 @@ final class ParityScreens {
         return host.scroll(column);
     }
 
+    static String normalizeMeetingMethod(String raw) {
+        String m = raw == null ? "" : raw.trim().toLowerCase(java.util.Locale.ROOT).replace(' ', '_').replace('-', '_');
+        return ("phone".equals(m) || "email".equals(m)) ? m : "in_person";
+    }
     private void newMeetingDialog(final TextView status) {
         final String learnerId = host.selection.learnerId;
         if (learnerId == null) {
@@ -5792,7 +5796,7 @@ final class ParityScreens {
             return;
         }
         final EditText topic = dialogField("Topic");
-        final EditText method = dialogField("Preferred method (in person / phone)");
+        final EditText method = dialogField("Preferred method (in_person / phone / email)");
         final EditText date = dialogField("Preferred date (yyyy-MM-dd)");
         PortalUi.showPortalDialog(PortalUi.portalDialog(
                 host, "Request a meeting", null,
@@ -5805,8 +5809,7 @@ final class ParityScreens {
                     }
                     writeV2(status, repository -> repository.createMeeting(
                                     learnerId, textOf(topic),
-                                    textOf(method).isEmpty() ? "in_person"
-                                            : textOf(method),
+                                    normalizeMeetingMethod(textOf(method)),
                                     textOf(date).isEmpty() ? null : textOf(date)),
                             "Meeting requested. It will sync when online.",
                             () -> host.selectRoute(ShellRoutes.MEETINGS, false));
