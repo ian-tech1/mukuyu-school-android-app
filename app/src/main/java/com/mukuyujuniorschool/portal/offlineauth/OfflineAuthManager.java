@@ -184,6 +184,7 @@ public final class OfflineAuthManager {
             if (pinWrappedDek != null) Arrays.fill(pinWrappedDek, (byte) 0);
         }
         // Inner value = [ivLen][iv][DEK + GCM tag]
+        if (pinWrappedDek == null) return VerifierStatus.KEY_UNAVAILABLE;
         if (pinWrappedDek.length != 1 + IV_BYTES + DEK_BYTES + TAG_BITS / 8) {
             return VerifierStatus.CORRUPT;
         }
