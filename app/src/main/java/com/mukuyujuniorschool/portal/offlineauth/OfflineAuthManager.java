@@ -24,6 +24,14 @@ import javax.crypto.spec.SecretKeySpec;
  * the DEK after unwrapping. No plaintext PIN, password, or server hash is
  * ever stored; a wrong PIN is detected by the AES-GCM tag.
  *
+ * <p>Integrity: a SHA-256 digest over account/role/salt/iterations/
+ * inner wrapped DEK/check value/last-server-contact, itself wrapped
+ * by the device OuterWrap, is stored with the record and verified
+ * before verifier status, unlock, session validation and renewal.
+ * Tampering with the plaintext fields (e.g. extending last contact)
+ * or a legacy record without the digest is CORRUPT: fail closed,
+ * no lockout increment, and online re-enrolment repairs it.
+ *
  * <p>Lockout: 5 consecutive failures lock unlock for 1 minute, doubling per
  * further failure to a 60-minute cap. Counters are persisted through
  * {@link OfflineAuthStorage} and anchored to both wall-clock and
@@ -168,24 +176,40 @@ public final class OfflineAuthManager {
                 || !expectedAccountId.equals(record.accountId)) {
             return VerifierStatus.ACCOUNT_MISMATCH;
         }
-        // checkValue = [ivLen][iv][CHECK_CONSTANT + GCM tag]
+        Integrity integrity = verifyIntegrity(record);
+        if (integrity == Integrity.KEY_UNAVAILABLE) {
+            return VerifierStatus.KEY_UNAVAILABLE;
+        }
+        if (integrity != Integrity.VALID) return VerifierStatus.CORRUPT;
+        // checkValue = [ivLen][iv][CHECK_CONSTANT + GCM tag]; the IV
+        // length byte itself must be the expected 12, not just the
+        // total length coincidentally matching.
         if (record.checkValue == null
                 || record.checkValue.length != 1 + IV_BYTES
                         + CHECK_CONSTANT.length + TAG_BITS / 8
+                || (record.checkValue[0] & 0xff) != IV_BYTES
                 || record.wrappedDek == null || record.wrappedDek.length == 0) {
             return VerifierStatus.CORRUPT;
         }
         byte[] pinWrappedDek = null;
+        int pinWrappedLength = -1;
+        int pinWrappedIvBytes = -1;
         try {
             pinWrappedDek = outerWrap.unwrap(record.wrappedDek);
+            if (pinWrappedDek != null && pinWrappedDek.length > 0) {
+                pinWrappedLength = pinWrappedDek.length;
+                pinWrappedIvBytes = pinWrappedDek[0] & 0xff;
+            }
         } catch (GeneralSecurityException | RuntimeException unavailable) {
             return VerifierStatus.KEY_UNAVAILABLE;
         } finally {
             if (pinWrappedDek != null) Arrays.fill(pinWrappedDek, (byte) 0);
         }
-        // Inner value = [ivLen][iv][DEK + GCM tag]
+        // Inner value = [ivLen][iv][DEK + GCM tag]; length/IV byte were
+        // captured before wiping the unwrapped bytes.
         if (pinWrappedDek == null) return VerifierStatus.KEY_UNAVAILABLE;
-        if (pinWrappedDek.length != 1 + IV_BYTES + DEK_BYTES + TAG_BITS / 8) {
+        if (pinWrappedLength != 1 + IV_BYTES + DEK_BYTES + TAG_BITS / 8
+                || pinWrappedIvBytes != IV_BYTES) {
             return VerifierStatus.CORRUPT;
         }
         return VerifierStatus.VALID;
@@ -196,7 +220,12 @@ public final class OfflineAuthManager {
         String encoded = storage.get(RECORD_KEY);
         if (encoded == null) return null;
         try {
-            return Record.decode(encoded).accountId;
+            Record record = Record.decode(encoded);
+            // Corrupt/legacy (no integrity digest) reads as not
+            // enrolled, so online setup re-enrols the PIN around the
+            // existing database DEK instead of trusting the record.
+            return verifyIntegrity(record) == Integrity.VALID
+                    ? record.accountId : null;
         } catch (RuntimeException corrupt) {
             return null;
         }
@@ -317,6 +346,7 @@ public final class OfflineAuthManager {
             record.lockoutAnchorElapsedMillis = -1L;
             record.lockoutDurationMillis = 0L;
             record.lastObservedWallMillis = clock.wallMillis();
+            sealRecord(record);
             storage.put(RECORD_KEY, record.encode());
             storage.remove(SESSION_KEY);
             return dek.clone();
@@ -343,6 +373,16 @@ public final class OfflineAuthManager {
             return new UnlockResult(UnlockStatus.CORRUPT_RECORD, 0L, 0L, null);
         }
         long expiresAt = record.lastServerContactMillis + record.role.windowMillis();
+        if (verifyIntegrity(record) != Integrity.VALID
+                || record.checkValue == null
+                || record.checkValue.length != 1 + IV_BYTES
+                        + CHECK_CONSTANT.length + TAG_BITS / 8
+                || (record.checkValue[0] & 0xff) != IV_BYTES) {
+            // Tampered/legacy record: fail closed WITHOUT counting a
+            // PIN failure (no lockout for corruption).
+            return new UnlockResult(UnlockStatus.CORRUPT_RECORD, 0L,
+                    expiresAt, null);
+        }
         if (!isValidPinFormat(pin)) {
             return new UnlockResult(UnlockStatus.INVALID_PIN_FORMAT, 0L, expiresAt, null);
         }
@@ -357,6 +397,13 @@ public final class OfflineAuthManager {
         try {
             kek = Pbkdf2Sha256.derive(pin, record.salt, record.iterations, KEK_BYTES);
             byte[] pinWrappedDek = outerWrap.unwrap(record.wrappedDek);
+            if (pinWrappedDek == null
+                    || pinWrappedDek.length != 1 + IV_BYTES + DEK_BYTES
+                            + TAG_BITS / 8
+                    || (pinWrappedDek[0] & 0xff) != IV_BYTES) {
+                return new UnlockResult(UnlockStatus.CORRUPT_RECORD, 0L,
+                        expiresAt, null);
+            }
             dek = aesGcmDecrypt(kek, pinWrappedDek,
                     aad(record.accountId, record.role, record.iterations));
             byte[] check = aesGcmDecrypt(dek, record.checkValue,
@@ -382,6 +429,13 @@ public final class OfflineAuthManager {
         record.lockoutAnchorElapsedMillis = -1L;
         record.lockoutDurationMillis = 0L;
         record.lastObservedWallMillis = Math.max(record.lastObservedWallMillis, clock.wallMillis());
+        try {
+            sealRecord(record);
+        } catch (GeneralSecurityException sealFailure) {
+            Arrays.fill(dek, (byte) 0);
+            return new UnlockResult(UnlockStatus.CORRUPT_RECORD, 0L,
+                    expiresAt, null);
+        }
         storage.put(RECORD_KEY, record.encode());
 
         if (clock.wallMillis() >= expiresAt) {
@@ -402,6 +456,16 @@ public final class OfflineAuthManager {
      * category if the server grant changed it.
      */
     public synchronized boolean recordServerContact(long wallMillis, RoleCategory roleOrNull) {
+        return recordServerContact(null, wallMillis, roleOrNull);
+    }
+
+    /**
+     * Account-scoped renewal: only the enrolled account's record is
+     * renewed, and only when its integrity digest verifies (a
+     * corrupt/legacy record must re-enrol online, not be extended).
+     */
+    public synchronized boolean recordServerContact(String expectedAccountId,
+            long wallMillis, RoleCategory roleOrNull) {
         String encoded = storage.get(RECORD_KEY);
         if (encoded == null) return false;
         Record record;
@@ -410,9 +474,19 @@ public final class OfflineAuthManager {
         } catch (RuntimeException corrupt) {
             return false;
         }
+        if (expectedAccountId != null
+                && !expectedAccountId.equals(record.accountId)) {
+            return false;
+        }
+        if (verifyIntegrity(record) != Integrity.VALID) return false;
         record.lastServerContactMillis = wallMillis;
         if (roleOrNull != null) record.role = roleOrNull;
         record.lastObservedWallMillis = Math.max(record.lastObservedWallMillis, wallMillis);
+        try {
+            sealRecord(record);
+        } catch (GeneralSecurityException sealFailure) {
+            return false;
+        }
         storage.put(RECORD_KEY, record.encode());
         // Authenticated server contact renews a live cached session
         // (still capped by the renewed authorisation window); it never
@@ -425,6 +499,21 @@ public final class OfflineAuthManager {
                     live == null ? null : live.roleName);
         }
         return true;
+    }
+
+    /**
+     * PIN authorisation expiry (last server contact + role window)
+     * for the enrolled account, or -1 when absent/corrupt/mismatched.
+     * Readiness requires BOTH the server grant and this window open.
+     */
+    public synchronized long authorisationExpiresAtMillis(
+            String expectedAccountId) {
+        Record record = readRecordOrNull();
+        if (record == null || expectedAccountId == null
+                || !expectedAccountId.equals(record.accountId)) {
+            return -1L;
+        }
+        return record.lastServerContactMillis + record.role.windowMillis();
     }
 
     /** Remaining lockout in milliseconds, or 0 if unlock may be attempted. */
@@ -645,9 +734,59 @@ public final class OfflineAuthManager {
         String encoded = storage.get(RECORD_KEY);
         if (encoded == null) return null;
         try {
-            return Record.decode(encoded);
+            Record record = Record.decode(encoded);
+            return verifyIntegrity(record) == Integrity.VALID
+                    ? record : null;
         } catch (RuntimeException corrupt) {
             return null;
+        }
+    }
+
+    private enum Integrity { VALID, CORRUPT, KEY_UNAVAILABLE }
+
+    /** Canonical bytes the integrity digest covers. */
+    private static byte[] integrityInput(Record record) {
+        String canonical = "mukuyu-offline-auth-integrity-v1\n"
+                + "accountId=" + HexCodec.encode(
+                        record.accountId.getBytes(StandardCharsets.UTF_8))
+                + "\nrole=" + record.role.name()
+                + "\nsalt=" + HexCodec.encode(record.salt)
+                + "\niterations=" + record.iterations
+                + "\nwrappedDek=" + HexCodec.encode(record.wrappedDek)
+                + "\ncheckValue=" + HexCodec.encode(record.checkValue)
+                + "\nlastServerContactMillis="
+                + record.lastServerContactMillis + "\n";
+        return canonical.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void sealRecord(Record record) throws GeneralSecurityException {
+        byte[] digest = MessageDigest.getInstance("SHA-256")
+                .digest(integrityInput(record));
+        try {
+            record.integrity = outerWrap.wrap(digest);
+        } finally {
+            Arrays.fill(digest, (byte) 0);
+        }
+    }
+
+    private Integrity verifyIntegrity(Record record) {
+        if (record == null || record.integrity == null
+                || record.integrity.length == 0) {
+            return Integrity.CORRUPT;
+        }
+        byte[] unwrapped = null;
+        try {
+            unwrapped = outerWrap.unwrap(record.integrity);
+            byte[] expected = MessageDigest.getInstance("SHA-256")
+                    .digest(integrityInput(record));
+            boolean valid = unwrapped != null
+                    && MessageDigest.isEqual(unwrapped, expected);
+            Arrays.fill(expected, (byte) 0);
+            return valid ? Integrity.VALID : Integrity.CORRUPT;
+        } catch (GeneralSecurityException | RuntimeException failure) {
+            return Integrity.KEY_UNAVAILABLE;
+        } finally {
+            if (unwrapped != null) Arrays.fill(unwrapped, (byte) 0);
         }
     }
 
@@ -776,6 +915,8 @@ public final class OfflineAuthManager {
         long lockoutAnchorElapsedMillis;
         long lockoutDurationMillis;
         long lastObservedWallMillis;
+        /** OuterWrap-wrapped SHA-256 over the security fields. */
+        byte[] integrity;
 
         String encode() {
             StringBuilder out = new StringBuilder();
@@ -793,6 +934,9 @@ public final class OfflineAuthManager {
             append(out, "lockoutAnchorElapsedMillis", Long.toString(lockoutAnchorElapsedMillis));
             append(out, "lockoutDurationMillis", Long.toString(lockoutDurationMillis));
             append(out, "lastObservedWallMillis", Long.toString(lastObservedWallMillis));
+            if (integrity != null) {
+                append(out, "integrity", HexCodec.encode(integrity));
+            }
             return out.toString();
         }
 
@@ -830,6 +974,9 @@ public final class OfflineAuthManager {
             record.lockoutAnchorElapsedMillis = Long.parseLong(required(fields, "lockoutAnchorElapsedMillis"));
             record.lockoutDurationMillis = Long.parseLong(required(fields, "lockoutDurationMillis"));
             record.lastObservedWallMillis = Long.parseLong(required(fields, "lastObservedWallMillis"));
+            String integrity = fields.get("integrity");
+            record.integrity = integrity == null || integrity.isEmpty()
+                    ? null : HexCodec.decode(integrity);
             return record;
         }
 
