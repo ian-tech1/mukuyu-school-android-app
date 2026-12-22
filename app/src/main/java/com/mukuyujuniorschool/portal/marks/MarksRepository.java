@@ -69,9 +69,14 @@ public final class MarksRepository {
         if (!canViewSheet(selection)) {
             return new ArrayList<ClassSheetRow>();
         }
-        return db.marksDao().classSheet(accountId, selection.gradeId, selection.streamId,
-                selection.subjectId, selection.examId, selection.yearId, selection.termId,
-                500, 0);
+        java.util.List<ClassSheetRow> all = new java.util.ArrayList<ClassSheetRow>();
+        for (int offset = 0; ; offset += 500) {
+            java.util.List<ClassSheetRow> page = db.marksDao().classSheet(accountId, selection.gradeId, selection.streamId,
+                selection.subjectId, selection.examId, selection.yearId, selection.termId, 500, offset);
+            all.addAll(page);
+            if (page.size() < 500) break;
+        }
+        return all;
     }
 
     /** Mark-control view flags: hide marks this actor may not view. */
