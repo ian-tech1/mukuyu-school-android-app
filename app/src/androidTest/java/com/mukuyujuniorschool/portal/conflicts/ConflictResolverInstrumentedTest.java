@@ -30,6 +30,7 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -41,6 +42,14 @@ import static org.junit.Assert.assertTrue;
 @RunWith(AndroidJUnit4.class)
 public final class ConflictResolverInstrumentedTest {
     private static final String ACCOUNT = "usr_teacher1";
+    // Server row hashes are SHA-256 hex; non-hex fixtures are
+    // (correctly) nulled before the wire by baseHashForWire.
+    private static final String BASE_HASH =
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private static final String SERVER_HASH =
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private static final String APPLIED_HASH =
+            "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
     private MukuyuNativeDatabase db;
     private ConflictResolver resolver;
     private String mode = "conflict";
@@ -64,7 +73,7 @@ public final class ConflictResolverInstrumentedTest {
                         result.put("status", "conflict");
                         result.put("code", "VERSION_CONFLICT");
                         result.put("serverVersion", 6);
-                        result.put("serverHash", "serverhash");
+                        result.put("serverHash", SERVER_HASH);
                         result.put("serverData", new JSONObject(
                                 "{\"learnerId\":\"l1\",\"subjectId\":\"s1\",\"examId\":\"e1\","
                                         + "\"yearId\":\"y1\",\"termId\":\"t1\",\"score\":85,"
@@ -73,7 +82,7 @@ public final class ConflictResolverInstrumentedTest {
                     } else {
                         result.put("status", "applied");
                         result.put("version", 7);
-                        result.put("hash", "appliedhash");
+                        result.put("hash", APPLIED_HASH);
                         result.put("seq", 20);
                     }
                     results.put(result);
@@ -149,7 +158,7 @@ public final class ConflictResolverInstrumentedTest {
         String key = SyncEntityRegistry.entityKey(
                 new String[]{"l1", "s1", "e1", "y1", "t1"});
         OutboxWriter.EnqueueResult result = new OutboxWriter(db, ACCOUNT, "school1")
-                .enqueue("marks", OutboxWriter.KIND_UPSERT, key, data, 5L, "basehash", null,
+                .enqueue("marks", OutboxWriter.KIND_UPSERT, key, data, 5L, BASE_HASH, null,
                         new Runnable() {
                             @Override public void run() { db.marksDao().upsertMark(mark); }
                         });
@@ -179,11 +188,14 @@ public final class ConflictResolverInstrumentedTest {
         OutboxProcessor.PushOutcome second =
                 processor().pushDue("token", 1, "scope1", System.currentTimeMillis());
         assertEquals(1, second.applied);
-        // Rebased on the server version from the conflict, same UUID.
+        // Rebased on the server version/hash from the conflict,
+        // under a FRESH operation ID: the conflicted attempt is in
+        // the server idempotency ledger and rebasing changes the
+        // payload, so reusing its ID would strand the edit.
         JSONObject sent = lastPushBody.getJSONArray("operations").getJSONObject(0);
-        assertEquals(opId, sent.getString("operationId"));
+        assertFalse(opId.equals(sent.getString("operationId")));
         assertEquals(6, sent.getLong("baseVersion"));
-        assertEquals("serverhash", sent.getString("baseHash"));
+        assertEquals(SERVER_HASH, sent.getString("baseHash"));
         assertEquals(0, resolver.counts().pending);
         MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1");
         assertEquals(74.0, mark.score, 0.001);
@@ -202,6 +214,9 @@ public final class ConflictResolverInstrumentedTest {
         MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1");
         assertEquals(85.0, mark.score, 0.001);
         assertEquals("clean", mark.syncState);
+        assertEquals(6L, mark.serverVersion);
+        assertEquals(SERVER_HASH, mark.serverHash);
+        assertEquals(SERVER_HASH, mark.baseHash);
     }
 
     @Test
