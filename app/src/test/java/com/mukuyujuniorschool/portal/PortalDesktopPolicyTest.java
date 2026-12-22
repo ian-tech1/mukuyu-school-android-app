@@ -51,6 +51,38 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void loginCardWidthFollowsWindowAcrossRotation() {
+        // Portrait phones: window minus 16dp padding each side.
+        assertEquals(328, PortalDesktopPolicy.loginCardWidthDp(360));
+        assertEquals(380, PortalDesktopPolicy.loginCardWidthDp(412));
+        // Landscape/tablet: capped at website max-w-lg 512dp, and
+        // rotating back to portrait shrinks it again (a width frozen
+        // at construction clipped the card: 512dp on a 360dp screen).
+        assertEquals(512, PortalDesktopPolicy.loginCardWidthDp(800));
+        assertEquals(512, PortalDesktopPolicy.loginCardWidthDp(1280));
+        assertTrue(PortalDesktopPolicy.loginCardWidthDp(360) <= 360 - 32);
+        assertEquals(0, PortalDesktopPolicy.loginCardWidthDp(0));
+    }
+
+    @Test
+    public void loginEmailCheckNeverRejectsServerValidShapes() {
+        assertTrue(PortalDesktopPolicy
+                .isPlausibleLoginEmail("teacher@school.example"));
+        // Dotless domain: old contains(".") check rejected this
+        // before the server could answer.
+        assertTrue(PortalDesktopPolicy
+                .isPlausibleLoginEmail("teacher@school"));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail(""));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail(null));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail("@school"));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail("teacher@"));
+        assertFalse(PortalDesktopPolicy
+                .isPlausibleLoginEmail("a b@school.example"));
+        assertFalse(PortalDesktopPolicy
+                .isPlausibleLoginEmail("a@b@school.example"));
+    }
+
+    @Test
     public void desktopClientHintsMetadataMatchesUserAgent() {
         // UA string alone is not enough: Chromium Client Hints keep
         // handset defaults (mobile=true, Android, phone model) unless
