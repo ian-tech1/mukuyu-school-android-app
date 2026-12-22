@@ -272,6 +272,7 @@ public final class MarksRepositoryInstrumentedTest {
         server.score = 80.0; server.status = "recorded";
         server.gradeId = "g1"; server.streamId = "st1";
         server.serverVersion = 3;
+        server.baseHash = "base-hash-3";
         meta(server);
         db.marksDao().upsertMark(server);
 
@@ -288,6 +289,9 @@ public final class MarksRepositoryInstrumentedTest {
         assertEquals(0, reentered.unchanged);
         MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1");
         assertEquals(80.0, mark.score, 0.001);
+        // Server identity survived the clear/re-enter cycle.
+        assertEquals(3, mark.serverVersion);
+        assertEquals("base-hash-3", mark.baseHash);
         assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
         android.database.Cursor cursor = db.getOpenHelper()
                 .getWritableDatabase().query(
