@@ -168,6 +168,20 @@ public class PortalRoutePolicyTest {
     }
 
     @Test
+    public void retryAfterAuthBounceRestoresPendingRoute() {
+        assertEquals(ALTERNATE + "/portal?view=mail",
+                PortalRoutePolicy.retryUrl(ALTERNATE + "/",
+                        ALTERNATE + "/portal?view=home", "mail", null));
+        assertEquals(PRIMARY + "/portal?view=mail",
+                PortalRoutePolicy.retryUrl(PRIMARY + "/sign-in",
+                        null, "mail", null));
+        // Authenticated return to requested route retries exactly.
+        assertEquals(PRIMARY + "/portal?view=mail",
+                PortalRoutePolicy.retryUrl(PRIMARY + "/portal?view=mail",
+                        null, "mail", null));
+    }
+
+    @Test
     public void deepLinkSanitizeAllowlistOnly() {
         assertEquals(PRIMARY + "/",
                 PortalRoutePolicy.sanitizeDeepLink(PRIMARY + "/?x=1#frag"));

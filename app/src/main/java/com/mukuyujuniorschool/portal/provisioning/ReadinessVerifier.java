@@ -276,7 +276,8 @@ public final class ReadinessVerifier {
         try {
             DeviceEnrolmentEntity enrolment = expectedAccountId == null ? null
                     : db.syncDao().deviceEnrolment(expectedAccountId);
-            in.enrolled = enrolment != null && enrolment.deviceId != null;
+            in.enrolled = enrolment != null && enrolment.deviceId != null
+                    && !enrolment.deviceId.trim().isEmpty();
             in.deviceRevoked = enrolment != null && enrolment.revokedAt != null;
             in.accountMatches = enrolment != null
                     && expectedAccountId != null

@@ -361,11 +361,14 @@ public final class FirstSyncCoordinator {
         if (tokenWrapper == null) {
             throw new IllegalStateException("No token wrapper available.");
         }
+        if (login.deviceId == null || login.deviceId.trim().isEmpty()) {
+            throw new IllegalStateException("Server returned no device identifier.");
+        }
         String tokenCipher = tokenWrapper.wrap(login.deviceToken);
         DeviceEnrolmentEntity enrolment = new DeviceEnrolmentEntity();
         enrolment.id = "enrolment:" + accountId;
         enrolment.accountId = accountId;
-        enrolment.schoolId = "";
+        enrolment.schoolId = login.schoolId == null ? "" : login.schoolId;
         enrolment.deviceId = login.deviceId;
         enrolment.tokenCipher = tokenCipher;
         enrolment.tokenExpiresAt = login.tokenExpiresAt;
@@ -379,7 +382,7 @@ public final class FirstSyncCoordinator {
         AccountProfileEntity profile = new AccountProfileEntity();
         profile.id = accountId;
         profile.accountId = accountId;
-        profile.schoolId = "";
+        profile.schoolId = login.schoolId == null ? "" : login.schoolId;
         profile.fullName = login.actor == null ? ""
                 : valueOrEmpty(optString(login.actor, "fullName"));
         profile.role = role == null ? "" : role;
@@ -396,7 +399,7 @@ public final class FirstSyncCoordinator {
         PermissionSnapshotEntity snapshot = new PermissionSnapshotEntity();
         snapshot.id = "permissions:" + accountId;
         snapshot.accountId = accountId;
-        snapshot.schoolId = "";
+        snapshot.schoolId = login.schoolId == null ? "" : login.schoolId;
         snapshot.capabilitiesJson =
                 login.capabilities == null ? "{}" : login.capabilities.toString();
         snapshot.dataScopeVersion = valueOrEmpty(login.dataScopeVersion);

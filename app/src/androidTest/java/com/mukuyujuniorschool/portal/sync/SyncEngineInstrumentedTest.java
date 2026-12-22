@@ -744,6 +744,31 @@ public final class SyncEngineInstrumentedTest {
     }
 
     @Test
+    public void queuedDocumentUploadCountsOutstandingNotSynced()
+            throws Exception {
+        engine(false).syncNow("token");
+        String stampBefore =
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt;
+        // Offline document upload: separate queue, never sync push.
+        // It is still owed work, so status/success stamp must not
+        // read Synced over it.
+        execSql("INSERT INTO document_uploads (id, account_id, title,"
+                + " filename, visibility, local_path, size_bytes, state,"
+                + " attempts) VALUES ('doc-up-1', ?, 'Report',"
+                + " 'report.pdf', 'staff', '/tmp/report.pdf', 123,"
+                + " 'queued', 0)", ACCOUNT);
+        SyncStatus status = engine(true).status(true);
+        assertEquals(1, status.pending);
+        assertEquals(SyncStatus.Phase.PENDING, status.phase);
+        assertFalse(status.isFullySynced());
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertEquals("WORK_OUTSTANDING", outcome.errorCode);
+        assertTrue(outcome.transientFailure);
+        assertEquals(stampBefore,
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
+    }
+
+    @Test
     public void drainBoundReportsMoreDueWorkTransient() throws Exception {
         engine(false).syncNow("token");
         server.pushFeature = true;

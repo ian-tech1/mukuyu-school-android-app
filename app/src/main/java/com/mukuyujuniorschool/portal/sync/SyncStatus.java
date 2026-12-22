@@ -85,7 +85,14 @@ public final class SyncStatus {
                 // still owed work: count it pending so status can
                 // never read Synced over it.
                 + unknownStateCount(db, accountId);
-        int failed = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_FAILED);
+        // Queued document uploads are owed work too: they live in a
+        // separate queue (never sync push), so without counting them
+        // status read SYNCED while an offline upload still waited.
+        int pendingUploads = uploadCount(db, accountId,
+                "state NOT IN ('failed', 'done')");
+        int failed = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_FAILED)
+                + uploadCount(db, accountId, "state = 'failed'");
+        pending += pendingUploads;
         int blocked = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_BLOCKED);
         int conflicts = conflictCount(db, accountId);
         boolean complete = state != null && state.bootstrapComplete;
@@ -149,6 +156,19 @@ public final class SyncStatus {
         try {
             int orphaned = cursor.moveToFirst() ? cursor.getInt(0) : 0;
             return openConflictCount(db, accountId) + orphaned;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private static int uploadCount(MukuyuNativeDatabase db, String accountId,
+                                   String stateFilter) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT COUNT(*) FROM document_uploads WHERE account_id = ?"
+                        + " AND " + stateFilter,
+                new Object[]{accountId});
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
         } finally {
             cursor.close();
         }

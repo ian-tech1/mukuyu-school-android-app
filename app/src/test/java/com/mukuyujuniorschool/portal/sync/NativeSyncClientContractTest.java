@@ -125,6 +125,27 @@ public final class NativeSyncClientContractTest {
     }
 
     @Test
+    public void pullRejectsMissingHashAndInvalidCursor() throws Exception {
+        String[] bodies = {
+            "{\"epoch\":1,\"changes\":[],\"nextSeq\":10,\"highWaterSeq\":10,\"hasMore\":false}",
+            "{\"epoch\":1,\"changes\":[],\"highWaterSeq\":10,\"hasMore\":false,\"pageHash\":\"p\"}",
+            "{\"epoch\":1,\"changes\":[],\"nextSeq\":-1,\"highWaterSeq\":10,\"hasMore\":false,\"pageHash\":\"p\"}",
+            "{\"epoch\":1,\"changes\":[],\"nextSeq\":10.5,\"highWaterSeq\":11,\"hasMore\":false,\"pageHash\":\"p\"}",
+            "{\"epoch\":1,\"changes\":[],\"nextSeq\":12,\"highWaterSeq\":11,\"hasMore\":false,\"pageHash\":\"p\"}",
+            "{\"epoch\":1,\"changes\":[],\"nextSeq\":10,\"highWaterSeq\":11,\"hasMore\":true,\"pageHash\":\"p\"}"};
+        for (String body : bodies) {
+            FakeTransport transport = new FakeTransport();
+            transport.next = json(200, body);
+            try {
+                new NativeSyncClient(transport).pull("tok", 10, 1L, null, 10);
+                fail("expected invalid page rejection: " + body);
+            } catch (NativeSyncClient.ApiException expected) {
+                // No page returned, so nothing can be applied/cursor-advanced.
+            }
+        }
+    }
+
+    @Test
     public void errorEnvelopeMapsToTypedException() throws Exception {
         FakeTransport transport = new FakeTransport();
         transport.next = new SyncTransport.Response(429,

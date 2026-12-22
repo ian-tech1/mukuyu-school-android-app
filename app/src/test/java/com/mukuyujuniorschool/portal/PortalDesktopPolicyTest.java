@@ -51,6 +51,84 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void serviceWorkerNavigationFetchIsDesktopDocument() {
+        // Screenshot regression (2026-12-22): app single-column /
+        // icon-only header vs Chrome desktop two-column. The SW
+        // navigation fetch is not reliably main-frame, so the old
+        // main-frame-only intercept returned null and served
+        // width=device-width HTML laid out at phone width.
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/portal", "text/html,application/xhtml+xml",
+                "navigate", "document", false, true));
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/", "*/*", null, null, false, true));
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/offline.html", "*/*", "same-origin", null,
+                false, true));
+        // Non-document SW requests are never rewritten.
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/assets/index-abc.js", "*/*", "cors", "script",
+                false, true));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/api/offline-sync", "application/json", "cors",
+                "empty", false, true));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/logo.png", "image/*", "no-cors", "image",
+                false, true));
+        // WebViewClient path still requires main frame + html.
+        assertTrue(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/portal", "text/html", null, null, true, false));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/portal", "text/html", "navigate", "document",
+                false, false));
+        assertFalse(PortalDesktopPolicy.isDesktopDocumentRequest(
+                "/assets/app.css", "text/css", null, null, true, false));
+    }
+
+    @Test
+    public void desktopRecoveryPurgesServiceWorkerCaches() {
+        // clearCache() alone cannot evict SW Cache Storage.
+        String script = PortalDesktopPolicy.desktopRecoveryScript();
+        assertTrue(script.contains("caches.delete"));
+        assertTrue(script.contains("getRegistrations"));
+        assertTrue(script.contains("unregister()"));
+        assertTrue(script.contains("location.reload()"));
+        assertTrue(script.contains("__mukuyuDesktopRecovery"));
+    }
+
+    @Test
+    public void loginCardWidthFollowsWindowAcrossRotation() {
+        // Portrait phones: window minus 16dp padding each side.
+        assertEquals(328, PortalDesktopPolicy.loginCardWidthDp(360));
+        assertEquals(380, PortalDesktopPolicy.loginCardWidthDp(412));
+        // Landscape/tablet: capped at website max-w-lg 512dp, and
+        // rotating back to portrait shrinks it again (a width frozen
+        // at construction clipped the card: 512dp on a 360dp screen).
+        assertEquals(512, PortalDesktopPolicy.loginCardWidthDp(800));
+        assertEquals(512, PortalDesktopPolicy.loginCardWidthDp(1280));
+        assertTrue(PortalDesktopPolicy.loginCardWidthDp(360) <= 360 - 32);
+        assertEquals(0, PortalDesktopPolicy.loginCardWidthDp(0));
+    }
+
+    @Test
+    public void loginEmailCheckNeverRejectsServerValidShapes() {
+        assertTrue(PortalDesktopPolicy
+                .isPlausibleLoginEmail("teacher@school.example"));
+        // Dotless domain: old contains(".") check rejected this
+        // before the server could answer.
+        assertTrue(PortalDesktopPolicy
+                .isPlausibleLoginEmail("teacher@school"));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail(""));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail(null));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail("@school"));
+        assertFalse(PortalDesktopPolicy.isPlausibleLoginEmail("teacher@"));
+        assertFalse(PortalDesktopPolicy
+                .isPlausibleLoginEmail("a b@school.example"));
+        assertFalse(PortalDesktopPolicy
+                .isPlausibleLoginEmail("a@b@school.example"));
+    }
+
+    @Test
     public void desktopClientHintsMetadataMatchesUserAgent() {
         // UA string alone is not enough: Chromium Client Hints keep
         // handset defaults (mobile=true, Android, phone model) unless

@@ -68,11 +68,16 @@ public final class NativeSyncWorker extends Worker {
                     flags, client, new SyncManifestStore(context));
             // Queued offline document uploads post before sync so
             // their metadata returns in this run's pull.
+            boolean uploadFailed = false;
             try {
-                new com.mukuyujuniorschool.portal.documents.DocumentStore(
-                        context, db, accountId).processUploads(client, token);
+                uploadFailed = new com.mukuyujuniorschool.portal.documents
+                        .DocumentStore(context, db, accountId)
+                        .processUploads(client, token).failed > 0;
             } catch (Exception ignored) {
-                // Upload rows keep their own backoff state; sync proceeds.
+                // Upload rows keep their own backoff state; sync
+                // proceeds, but the run must still retry (below)
+                // instead of reporting success over queued uploads.
+                uploadFailed = true;
             }
             SyncEngine.SyncOutcome outcome;
             try {
@@ -119,7 +124,8 @@ public final class NativeSyncWorker extends Worker {
                     // readiness will name the lapsed window honestly.
                 }
             }
-            if (outcome.transientFailure) {
+            if (outcome.transientFailure
+                    || (uploadFailed && !outcome.authRequired)) {
                 return mayRetry() ? Result.retry() : Result.success();
             }
             // Belt and braces: a transient push outcome must retry
