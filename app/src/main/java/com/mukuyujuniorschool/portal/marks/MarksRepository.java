@@ -176,7 +176,11 @@ public final class MarksRepository {
                     // for an active learner in the selected grade and
                     // stream on this device, never an arbitrary id.
                     requireLearnerInClass(selection, learnerId);
-                    MarkEntity existing = db.marksDao().mark(accountId, learnerId,
+                    // Including tombstones: mark() hides a cleared
+                    // row, which would lose its server version/base
+                    // and queue a second op beside the pending delete.
+                    MarkEntity existing = db.marksDao().markIncludingTombstone(
+                            accountId, learnerId,
                             selection.subjectId, selection.examId,
                             selection.yearId, selection.termId);
                     // A tombstoned row is a pending delete: re-entering
@@ -457,7 +461,7 @@ public final class MarksRepository {
     private SubjectRemarkEntity
             remarkRow(Selection selection, String learnerId) {
         for (SubjectRemarkEntity row
-                : db.marksDao().remarks(accountId, learnerId,
+                : db.marksDao().remarksIncludingTombstone(accountId, learnerId,
                         selection.yearId, selection.termId)) {
             if (selection.subjectId.equals(row.subjectId)) return row;
         }
