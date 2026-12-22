@@ -903,7 +903,11 @@ public final class SyncEngine {
 
     private void verifyPullPage(NativeSyncClient.PullPage page)
             throws RowApplier.IntegrityException {
-        if (page.pageHash == null) return;
+        if (page.pageHash == null
+                || !page.pageHash.trim().matches("[0-9a-fA-F]{64}")) {
+            throw new RowApplier.IntegrityException(
+                    "Delta page proof missing or malformed; cursor not advanced.");
+        }
         try {
             JSONArray changes = new JSONArray();
             for (NativeSyncClient.PullChange change : page.changes) {

@@ -119,6 +119,7 @@ public final class NativeSyncClient {
 
     public static final class LoginResult {
         public String deviceId;
+        public String schoolId;
         /** Shown once by the server; caller must wrap it immediately. */
         public String deviceToken;
         public String tokenExpiresAt;
@@ -480,8 +481,14 @@ public final class NativeSyncClient {
         JSONObject body = request("POST", BASE + "/sync/pull", deviceToken, payload);
         PullPage page = new PullPage();
         page.epoch = body.optLong("epoch", 0);
-        page.nextSeq = body.optLong("nextSeq", sinceSeq);
-        page.highWaterSeq = body.optLong("highWaterSeq", 0);
+        page.nextSeq = requiredSeq(body, "nextSeq");
+        page.highWaterSeq = requiredSeq(body, "highWaterSeq");
+        if (page.nextSeq < sinceSeq || page.highWaterSeq < page.nextSeq) {
+            throw new ApiException("SYNC_CURSOR_INVALID",
+                    "The school system returned an invalid sync cursor; no records were applied.",
+                    200, true, 0, optString(body, "requestId"),
+                    optString(body, "serverTime"), null);
+        }
         page.hasMore = body.optBoolean("hasMore", false);
         page.dataScopeVersion = optString(body, "dataScopeVersion");
         page.capabilityVersion = optString(body, "capabilityVersion");
@@ -512,6 +519,22 @@ public final class NativeSyncClient {
                 change.changedAt = optString(raw, "changedAt");
                 page.changes.add(change);
             }
+        }
+        // Cursor semantics (fixtures + checkpoint): sinceSeq is
+        // exclusive, nextSeq is the last covered seq, highWaterSeq
+        // is the server head. A page may not cover beyond nextSeq,
+        // claim hasMore without progress/headroom, or omit proof.
+        boolean invalid = page.pageHash == null
+                || page.pageHash.trim().isEmpty()
+                || (page.hasMore && (page.nextSeq <= sinceSeq
+                        || page.nextSeq >= page.highWaterSeq));
+        for (PullChange change : page.changes) {
+            if (change.seq <= sinceSeq || change.seq > page.nextSeq) invalid = true;
+        }
+        if (invalid) {
+            throw new ApiException("SYNC_PAGE_INVALID",
+                    "The school system returned an invalid sync page; no records were applied.",
+                    200, true, 0, page.requestId, page.serverTime, null);
         }
         return page;
     }
@@ -600,9 +623,37 @@ public final class NativeSyncClient {
         return results;
     }
 
+    private static long requiredSeq(JSONObject body, String key)
+            throws ApiException {
+        Object value = body.opt(key);
+        if (!(value instanceof Number)) {
+            throw new ApiException("SYNC_CURSOR_INVALID",
+                    "The school system returned an invalid sync cursor; no records were applied.",
+                    200, true, 0, optString(body, "requestId"),
+                    optString(body, "serverTime"), null);
+        }
+        double number = ((Number) value).doubleValue();
+        long seq = ((Number) value).longValue();
+        if (seq < 0 || number != (double) seq) {
+            throw new ApiException("SYNC_CURSOR_INVALID",
+                    "The school system returned an invalid sync cursor; no records were applied.",
+                    200, true, 0, optString(body, "requestId"),
+                    optString(body, "serverTime"), null);
+        }
+        return seq;
+    }
+
+    private static String trimToNull(String value) {
+        return value == null || value.trim().isEmpty() ? null : value.trim();
+    }
+
     private LoginResult parseLogin(JSONObject body) {
         LoginResult out = new LoginResult();
-        out.deviceId = optString(body, "deviceId");
+        out.deviceId = trimToNull(optString(body, "deviceId"));
+        out.schoolId = trimToNull(optString(body, "schoolId"));
+        if (out.schoolId == null && body.optJSONObject("actor") != null) {
+            out.schoolId = trimToNull(optString(body.optJSONObject("actor"), "schoolId"));
+        }
         out.deviceToken = optString(body, "deviceToken");
         out.tokenExpiresAt = optString(body, "tokenExpiresAt");
         out.actor = body.optJSONObject("actor");
