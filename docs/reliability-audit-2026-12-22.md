@@ -3,8 +3,10 @@
 Branch `fix-reliability-audit-2026-12-22`, based on main commit
 `fd126170580269d13e8f21dc4c0141cfe3f19d00` (PR #62: ANR round 2 +
 offline marks), is open as PR #63. Its current head is
-`dfd685c18fceeed023deceac6c0e988cfdbde639`. The latest observed PR CI
-run, `51054955630`, succeeded. That PR run includes unit tests,
+`bd19888ba72e367701376e1a9a243e41ea5dc5e7`. CI run `51056751216`
+attempt 2 succeeded. Attempt 1 was blocked before tests by Maven
+Central HTTP 429 dependency-download rate limiting; rerunning the same
+commit completed successfully. The successful run includes unit tests,
 Android 6 (API 23) connected instrumentation tests, and a debug APK
 assembly. Release signing/publication and same-certificate upgrade
 checks are skipped for pull requests. PR #63 is **not merged**, and no
@@ -200,16 +202,17 @@ removed. `platforms;android-35` was dropped: targetSdk 35 is a
 manifest value, not a compile platform, build-tools 35.0.0 is
 independent of the platform package, and the Android 6 emulator
 image (`system-images;android-23;…`) is installed by its own
-separate step. PR #63 run `51054955630` succeeded with this updated
-SDK setup.
+separate step. PR #63 run `51056751216` attempt 2 succeeded with
+this updated SDK setup.
 
 ## Verification gates still open
 
-- Automated PR CI: latest observed head `dfd685c18fceeed023deceac6c0e988cfdbde639`
-  passed in run `51054955630`, including `testDebugUnitTest`,
-  `connectedDebugAndroidTest` on the Android 6 / API 23 emulator, and
-  `assembleDebug`. See
-  https://github.com/ian-tech1/mukuyu-school-android-app/actions/runs/51054955630.
+- Automated PR CI: latest observed head `bd19888ba72e367701376e1a9a243e41ea5dc5e7`
+  passed on attempt 2 of run `51056751216`, including
+  `testDebugUnitTest`, `connectedDebugAndroidTest` on the Android 6 /
+  API 23 emulator, and `assembleDebug`. Attempt 1 failed before tests
+  because Maven Central returned HTTP 429; attempt 2 passed. See
+  https://github.com/ian-tech1/mukuyu-school-android-app/actions/runs/51056751216.
   This is CI evidence, not evidence from Ian's physical device.
 - Pull-request CI skips release signing/publication and the clean
   install/same-certificate upgrade sequence, which are restricted to
