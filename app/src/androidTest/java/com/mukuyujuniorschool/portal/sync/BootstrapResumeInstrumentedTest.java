@@ -791,8 +791,9 @@ public final class BootstrapResumeInstrumentedTest {
                     @Override public void enrol(String accountId, String role,
                                                 String grantValidUntil) {
                         pinEnrolled[0] = true;
+                        authManager();
                     }
-                });
+                }, authManager());
         FirstSyncCoordinator.Result result = coordinator.provision(
                 "teacher@example.invalid", "fake-password",
                 "install-bootstrap-resume", "Test");
