@@ -132,11 +132,18 @@ public final class RowApplier {
         String[] keyParts = SyncEntityRegistry.parseEntityKey(key);
         try {
             ExistingRow existing = existingRow(def, keyParts);
-            if (existing != null && isLocallyDirty(existing.syncState)
-                    && hash != null && !hash.equals(existing.baseHash)
-                    && !hash.equals(existing.serverHash)) {
-                recordConflict(def, key, data, version, hash, null);
-                result.conflictsRecorded++;
+            if (existing != null && isLocallyDirty(existing.syncState)) {
+                // A pull never overwrites a locally dirty row. A
+                // genuinely newer server version becomes a conflict;
+                // an echo of the base/server version is skipped so
+                // the pending local edit and its outbox op survive
+                // (previously it fell through to upsertMapped, which
+                // overwrote the edit and marked the row clean).
+                if (hash != null && !hash.equals(existing.baseHash)
+                        && !hash.equals(existing.serverHash)) {
+                    recordConflict(def, key, data, version, hash, null);
+                    result.conflictsRecorded++;
+                }
                 return result;
             }
             upsertMapped(def, data, version, hash, serverUpdatedAt);

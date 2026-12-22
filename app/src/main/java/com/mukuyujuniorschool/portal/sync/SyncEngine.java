@@ -164,7 +164,23 @@ public final class SyncEngine {
                     outcome.errorCode = outcome.push.errorCode;
                     outcome.errorMessage = outcome.push.errorMessage;
                 }
-                if (pullFailure == null
+                if (outcome.push.transientFailures > 0
+                        || outcome.push.serverDeferred > 0) {
+                    // A 429/5xx/network push failure is transient even
+                    // though pull and checkpoint may succeed: it must
+                    // drive WorkManager retry and must not be papered
+                    // over by the success bookkeeping below.
+                    outcome.transientFailure = true;
+                    if (outcome.errorCode == null) {
+                        outcome.errorCode = outcome.push.errorCode != null
+                                ? outcome.push.errorCode : "PUSH_DEFERRED";
+                        outcome.errorMessage = outcome.push.errorMessage != null
+                                ? outcome.push.errorMessage
+                                : "Some changes are waiting for the school system"
+                                        + " to accept them; they will retry.";
+                    }
+                }
+                if (pullFailure == null && !outcome.push.authRequired
                         && outcome.push.applied + outcome.push.duplicates > 0) {
                     // Reconcile server versions/hashes after push.
                     pullAll(deviceToken, state, outcome);
@@ -179,7 +195,33 @@ public final class SyncEngine {
             if (pullFailure instanceof RowApplier.IntegrityException) {
                 throw (RowApplier.IntegrityException) pullFailure;
             }
+            if (outcome.push != null && outcome.push.authRequired) {
+                // Do not checkpoint (or clear the error) with a token
+                // the push just proved invalid; queued work and the
+                // auth-required state are preserved for re-login.
+                persistError(state, outcome.errorCode, outcome.errorMessage);
+                return outcome;
+            }
             checkpoint(deviceToken, state, outcome);
+            if (outcome.transientFailure
+                    || (outcome.push != null && outcome.push.pushUnavailable)) {
+                // Pull/checkpoint completed, but queued work did not
+                // reach the server: record the real reason and leave
+                // lastSuccessfulSyncAt at the last fully confirmed
+                // sync instead of claiming this run synced.
+                String code = outcome.errorCode;
+                String message = outcome.errorMessage;
+                if (code == null && outcome.push != null) {
+                    code = outcome.push.errorCode;
+                    message = outcome.push.errorMessage;
+                }
+                persistError(state, code, message);
+                if (outcome.errorCode == null) {
+                    outcome.errorCode = code;
+                    outcome.errorMessage = message;
+                }
+                return outcome;
+            }
             state = loadOrCreateState();
             state.lastSuccessfulSyncAt = SyncTime.nowIso();
             state.lastErrorCode = null;
@@ -735,13 +777,21 @@ public final class SyncEngine {
                 || failure.httpStatus >= 500;
     }
 
-    /** Exponential backoff; a server Retry-After is respected (capped). */
+    /**
+     * Exponential backoff; a server Retry-After is respected. One
+     * longer than the in-run cap ends the run as transient instead of
+     * retrying earlier than the server asked: WorkManager/periodic
+     * scheduling owns the longer wait.
+     */
     void sleepBeforeRetry(int attempt, long retryAfterSeconds) throws IOException {
         long delay = Math.min(PAGE_RETRY_MAX_MS,
                 PAGE_RETRY_BASE_MS << Math.min(attempt, 5));
         if (retryAfterSeconds > 0) {
-            delay = Math.max(delay,
-                    Math.min(RETRY_AFTER_CAP_MS, retryAfterSeconds * 1000L));
+            if (retryAfterSeconds * 1000L > RETRY_AFTER_CAP_MS) {
+                throw new IOException("The school system asked this device"
+                        + " to wait before retrying; sync will resume later.");
+            }
+            delay = Math.max(delay, retryAfterSeconds * 1000L);
         }
         try {
             sleeper.sleep(delay);
@@ -842,7 +892,9 @@ public final class SyncEngine {
         outcome.authRequired = e.isAuthFailure();
         outcome.needsRebootstrap = e.needsRebootstrap();
         outcome.upgradeRequired = e.isUpgradeRequired();
-        outcome.transientFailure = e.retryable;
+        // 429/5xx are transient even when the error body omits the
+        // retryable flag (the client only forces it for 5xx).
+        outcome.transientFailure = isTransient(e);
         if (outcome.needsRebootstrap) {
             resetBootstrap(state);
         }

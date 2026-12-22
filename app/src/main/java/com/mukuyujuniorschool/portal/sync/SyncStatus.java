@@ -59,9 +59,13 @@ public final class SyncStatus {
 
     public int outstanding() { return pending + failed; }
 
-    /** True only when bootstrap is complete and nothing is outstanding. */
+    /**
+     * True only when bootstrap is complete, nothing is outstanding
+     * (pending/failed/conflicted/blocked) and no error is recorded.
+     */
     public boolean isFullySynced() {
-        return bootstrapComplete && outstanding() == 0 && conflicts == 0 && blocked == 0;
+        return bootstrapComplete && outstanding() == 0 && conflicts == 0
+                && blocked == 0 && lastErrorCode == null;
     }
 
     public static SyncStatus read(MukuyuNativeDatabase db, String accountId,
@@ -76,11 +80,14 @@ public final class SyncStatus {
         }
         SyncStateEntity state = db.syncDao().syncState(accountId);
         int pending = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_PENDING)
-                + db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_IN_FLIGHT);
+                + db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_IN_FLIGHT)
+                // An operation in a state this build does not know is
+                // still owed work: count it pending so status can
+                // never read Synced over it.
+                + unknownStateCount(db, accountId);
         int failed = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_FAILED);
         int blocked = db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_BLOCKED);
-        int conflicts = openConflictCount(db, accountId)
-                + db.syncDao().outboxCountByState(accountId, OutboxWriter.STATE_CONFLICTED);
+        int conflicts = conflictCount(db, accountId);
         boolean complete = state != null && state.bootstrapComplete;
         Phase phase;
         String errorCode = state == null ? null : state.lastErrorCode;
@@ -117,6 +124,41 @@ public final class SyncStatus {
     static int openConflictCount(MukuyuNativeDatabase db, String accountId) {
         Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
                 "SELECT COUNT(*) FROM conflicts WHERE account_id = ? AND state = 'open'",
+                new Object[]{accountId});
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
+     * Distinct conflicts: open conflict records plus conflicted
+     * operations that have no open record. A push conflict creates
+     * both rows for the same operation, so adding the two counts
+     * double-reported every conflict.
+     */
+    static int conflictCount(MukuyuNativeDatabase db, String accountId) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT COUNT(*) FROM outbox_operations o"
+                        + " WHERE o.account_id = ? AND o.state = 'conflicted'"
+                        + " AND NOT EXISTS (SELECT 1 FROM conflicts c"
+                        + " WHERE c.account_id = o.account_id AND c.state = 'open'"
+                        + " AND c.operation_id = o.operation_id)",
+                new Object[]{accountId});
+        try {
+            int orphaned = cursor.moveToFirst() ? cursor.getInt(0) : 0;
+            return openConflictCount(db, accountId) + orphaned;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private static int unknownStateCount(MukuyuNativeDatabase db, String accountId) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT COUNT(*) FROM outbox_operations WHERE account_id = ?"
+                        + " AND state NOT IN ('pending', 'in_flight', 'failed',"
+                        + " 'blocked', 'conflicted')",
                 new Object[]{accountId});
         try {
             return cursor.moveToFirst() ? cursor.getInt(0) : 0;

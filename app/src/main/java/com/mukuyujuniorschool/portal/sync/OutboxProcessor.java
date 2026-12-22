@@ -2,6 +2,7 @@ package com.mukuyujuniorschool.portal.sync;
 
 import android.database.Cursor;
 import androidx.sqlite.db.SupportSQLiteDatabase;
+import androidx.sqlite.db.SupportSQLiteStatement;
 import com.mukuyujuniorschool.portal.structured.ConflictEntity;
 import com.mukuyujuniorschool.portal.structured.MukuyuNativeDatabase;
 import com.mukuyujuniorschool.portal.structured.OutboxOperationEntity;
@@ -22,13 +23,22 @@ import org.json.JSONObject;
  * badged conflicted, never overwritten; rejected/permission -> blocked
  * with a human reason, retained; deferred -> waits for its dependency;
  * transient whole-batch failure -> failed with exponential backoff;
- * auth failure -> operations preserved untouched for online re-login.
- * Operation UUIDs are stable across retries, so a lost response replays
- * as a server-side duplicate, not a second record.
+ * auth failure -> operations preserved for online re-login.
+ * Operation UUIDs and payloads are stable across retries, so a lost
+ * response replays as a server-side duplicate, not a second record;
+ * claims, acknowledgements and retries are guarded on the exact
+ * content sent, so an older send can never delete, clean or
+ * reschedule a newer edit queued behind it.
  */
 public final class OutboxProcessor {
     static final int MAX_BATCH_OPERATIONS = 50;
     static final int MAX_BATCH_BYTES = 512 * 1024;
+    /** Drain bound per sync run: at most 20 batches (1000 operations). */
+    static final int MAX_BATCHES_PER_RUN = 20;
+    /** Pause before re-trying a push endpoint the server has not enabled. */
+    static final long PUSH_UNAVAILABLE_BACKOFF_MS = 5 * 60 * 1000L;
+    /** Retry-After is honoured up to this bound, never beyond it. */
+    static final long MAX_RETRY_AFTER_MS = 6 * 60 * 60 * 1000L;
     /** Claim lease: an in_flight row older than this is reclaimable. */
     static final long CLAIM_LEASE_MS = 10 * 60 * 1000L;
 
@@ -39,6 +49,8 @@ public final class OutboxProcessor {
         public int conflicts;
         public int blocked;
         public int deferred;
+        /** Server-deferred results (retryable); local dependency waits excluded. */
+        public int serverDeferred;
         public int transientFailures;
         public boolean authRequired;
         public boolean pushUnavailable;
@@ -73,7 +85,13 @@ public final class OutboxProcessor {
             cursor.close();
         }
         if (count > 0) {
+            // The claim may have reached the server before the process
+            // died: stamp the row so OutboxWriter never coalesces a
+            // newer edit into it under the same operation id.
             sql.execSQL("UPDATE outbox_operations SET state = 'pending', claimed_at = NULL,"
+                            + " last_error_code = 'CLAIM_RECLAIMED',"
+                            + " last_error_message = 'A previous send was interrupted;"
+                            + " this change will be retried exactly as first sent.',"
                             + " updated_at = ? WHERE account_id = ? AND state = 'in_flight'"
                             + " AND (claimed_at IS NULL OR claimed_at <= ?)",
                     new Object[]{SyncTime.format(nowMs), accountId, cutoff});
@@ -81,53 +99,104 @@ public final class OutboxProcessor {
         return count;
     }
 
+    /**
+     * Push every due operation, batch by batch, until none are due, a
+     * transient/auth/unavailable failure stops the run, or the batch
+     * bound is hit (remaining work stays queued and counted pending).
+     * Draining matters: one batch per sync left every operation past
+     * the first 50 — and every dependent of an operation acked in
+     * that batch — waiting for the next periodic run.
+     */
     public PushOutcome pushDue(String deviceToken, long epoch, String dataScopeVersion,
                                long nowMs) {
         PushOutcome outcome = new PushOutcome();
         reclaimStaleClaims(nowMs);
+        java.util.Set<String> locallyDeferred = new java.util.HashSet<String>();
+        for (int batchIndex = 0; batchIndex < MAX_BATCHES_PER_RUN; batchIndex++) {
+            if (!pushOneBatch(deviceToken, epoch, dataScopeVersion, nowMs,
+                    outcome, locallyDeferred)) {
+                break;
+            }
+        }
+        outcome.deferred += locallyDeferred.size();
+        return outcome;
+    }
+
+    /**
+     * One batch. Returns true when another batch may make progress
+     * (operations were attempted and none failed transiently), false
+     * when the run must stop.
+     */
+    private boolean pushOneBatch(String deviceToken, long epoch, String dataScopeVersion,
+                                 long nowMs, PushOutcome outcome,
+                                 java.util.Set<String> locallyDeferred) {
+        // Fetch well past one batch so dependents of a blocked
+        // operation at the head of the queue cannot starve later
+        // independent operations in the same run.
         List<OutboxOperationEntity> due =
-                db.syncDao().dueOutbox(accountId, SyncTime.format(nowMs), MAX_BATCH_OPERATIONS * 2);
+                db.syncDao().dueOutbox(accountId, SyncTime.format(nowMs),
+                        MAX_BATCH_OPERATIONS * 10);
         List<OutboxOperationEntity> batch = new ArrayList<OutboxOperationEntity>();
         int bytes = 0;
         for (OutboxOperationEntity row : due) {
             if (batch.size() >= MAX_BATCH_OPERATIONS) break;
             if (row.dependsOn != null && !row.dependsOn.isEmpty()
                     && db.syncDao().outboxOperation(accountId, row.dependsOn) != null) {
-                outcome.deferred++;
+                locallyDeferred.add(row.operationId);
                 continue; // dependency not yet acknowledged
+            }
+            if (!isPayloadParseable(row)) {
+                // Never push an empty substitute for a corrupt payload:
+                // that could overwrite server fields with nothing.
+                if (updateStateGuarded(row, OutboxWriter.STATE_BLOCKED,
+                        row.attempts + 1, null, null, "PAYLOAD_CORRUPT",
+                        "This queued change could not be read on this device;"
+                                + " it is kept here and was not sent.",
+                        SyncTime.format(nowMs), false)) {
+                    outcome.blocked++;
+                    markRowStateIfNoNewer(row, "blocked");
+                }
+                continue;
             }
             int size = row.payloadJson == null ? 0 : row.payloadJson.length();
             if (!batch.isEmpty() && bytes + size > MAX_BATCH_BYTES) break;
             bytes += size;
             batch.add(row);
         }
-        if (batch.isEmpty()) return outcome;
+        if (batch.isEmpty()) return false;
 
         String now = SyncTime.format(nowMs);
         List<NativeSyncClient.PushOperation> operations =
                 new ArrayList<NativeSyncClient.PushOperation>();
-        Map<String, OutboxOperationEntity> byId = new HashMap<String, OutboxOperationEntity>();
+        List<OutboxOperationEntity> claimed = new ArrayList<OutboxOperationEntity>();
         for (OutboxOperationEntity row : batch) {
-            db.syncDao().updateOutboxState(accountId, row.operationId,
-                    OutboxWriter.STATE_IN_FLIGHT, row.attempts, row.nextAttemptAt, now,
-                    row.lastErrorCode, row.lastErrorMessage, now);
+            // Claim atomically against the exact snapshot being sent:
+            // if a newer edit coalesced into this row after the due
+            // query, the guard fails and the row is left for the next
+            // batch instead of pushing stale content and then acking
+            // (deleting) the newer payload under the same id. The
+            // state guard also stops two processors claiming one row.
+            if (!claim(row, now)) {
+                locallyDeferred.add(row.operationId);
+                continue;
+            }
+            claimed.add(row);
             operations.add(toPushOperation(row));
-            byId.put(row.operationId, row);
         }
-        outcome.attempted = batch.size();
+        if (claimed.isEmpty()) return false;
+        outcome.attempted += claimed.size();
 
         List<NativeSyncClient.PushResult> results;
         try {
             results = client.push(deviceToken, epoch, dataScopeVersion, operations);
         } catch (NativeSyncClient.ApiException e) {
-            handleBatchFailure(batch, e, nowMs, outcome);
-            return outcome;
+            return handleBatchFailure(claimed, e, nowMs, outcome);
         } catch (IOException e) {
-            handleTransient(batch, "NETWORK", "No connection to the school system.", nowMs);
-            outcome.transientFailures = batch.size();
+            handleTransient(claimed, "NETWORK", "No connection to the school system.", nowMs);
+            outcome.transientFailures += claimed.size();
             outcome.errorCode = "NETWORK";
             outcome.errorMessage = "No connection to the school system.";
-            return outcome;
+            return false;
         }
 
         Map<String, NativeSyncClient.PushResult> resultById =
@@ -135,32 +204,132 @@ public final class OutboxProcessor {
         for (NativeSyncClient.PushResult result : results) {
             if (result.operationId != null) resultById.put(result.operationId, result);
         }
-        for (OutboxOperationEntity row : batch) {
+        boolean transientSeen = false;
+        for (OutboxOperationEntity row : claimed) {
             NativeSyncClient.PushResult result = resultById.get(row.operationId);
             if (result == null || result.status == null) {
                 // No acknowledgement for this operation: it stays queued.
                 scheduleRetry(row, "NO_ACK",
                         "The school system did not confirm this change yet.", nowMs);
                 outcome.transientFailures++;
+                transientSeen = true;
                 continue;
             }
-            applyResult(row, result, nowMs, outcome);
+            if (applyResult(row, result, nowMs, outcome)) transientSeen = true;
         }
-        return outcome;
+        return !transientSeen;
     }
 
-    private void applyResult(OutboxOperationEntity row, NativeSyncClient.PushResult result,
-                             long nowMs, PushOutcome outcome) {
-        String status = result.status;
+    private boolean claim(OutboxOperationEntity row, String now) {
+        SupportSQLiteDatabase sql = db.getOpenHelper().getWritableDatabase();
+        SupportSQLiteStatement statement = sql.compileStatement(
+                "UPDATE outbox_operations SET state = 'in_flight', claimed_at = ?,"
+                        + " updated_at = ? WHERE account_id = ? AND operation_id = ?"
+                        + " AND state IN ('pending', 'failed') AND kind = ?"
+                        + " AND payload_json = ? AND depends_on IS ?");
+        try {
+            statement.bindString(1, now);
+            statement.bindString(2, now);
+            statement.bindString(3, accountId);
+            statement.bindString(4, row.operationId);
+            statement.bindString(5, row.kind);
+            statement.bindString(6, row.payloadJson == null ? "" : row.payloadJson);
+            if (row.dependsOn == null) statement.bindNull(7);
+            else statement.bindString(7, row.dependsOn);
+            return statement.executeUpdateDelete() == 1;
+        } finally {
+            statement.close();
+        }
+    }
+
+    /**
+     * State transition guarded on the row still holding the exact
+     * content that was sent, so a late acknowledgement/retry for an
+     * older send can never overwrite, delete or reschedule a newer
+     * edit. {@code requireInFlight} is true for post-send transitions.
+     */
+    private boolean updateStateGuarded(OutboxOperationEntity row, String state,
+                                       int attempts, String nextAttemptAt,
+                                       String claimedAt, String errorCode,
+                                       String errorMessage, String updatedAt,
+                                       boolean requireInFlight) {
+        SupportSQLiteDatabase sql = db.getOpenHelper().getWritableDatabase();
+        SupportSQLiteStatement statement = sql.compileStatement(
+                "UPDATE outbox_operations SET state = ?, attempts = ?,"
+                        + " next_attempt_at = ?, claimed_at = ?,"
+                        + " last_error_code = ?, last_error_message = ?, updated_at = ?"
+                        + " WHERE account_id = ? AND operation_id = ? AND kind = ?"
+                        + " AND payload_json = ?"
+                        + (requireInFlight ? " AND state = 'in_flight'"
+                                : " AND state IN ('pending', 'failed')"));
+        try {
+            bindNullable(statement, 1, state);
+            statement.bindLong(2, attempts);
+            bindNullable(statement, 3, nextAttemptAt);
+            bindNullable(statement, 4, claimedAt);
+            bindNullable(statement, 5, errorCode);
+            bindNullable(statement, 6, errorMessage);
+            bindNullable(statement, 7, updatedAt);
+            statement.bindString(8, accountId);
+            statement.bindString(9, row.operationId);
+            statement.bindString(10, row.kind);
+            statement.bindString(11, row.payloadJson == null ? "" : row.payloadJson);
+            return statement.executeUpdateDelete() == 1;
+        } finally {
+            statement.close();
+        }
+    }
+
+    private static void bindNullable(SupportSQLiteStatement statement, int index,
+                                     String value) {
+        if (value == null) statement.bindNull(index);
+        else statement.bindString(index, value);
+    }
+
+    static boolean isPayloadParseable(OutboxOperationEntity row) {
+        if (row.payloadJson == null || row.payloadJson.isEmpty()) {
+            return OutboxWriter.KIND_DELETE.equals(row.kind);
+        }
+        try {
+            new JSONObject(row.payloadJson);
+            return true;
+        } catch (JSONException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Effective per-operation status. A {@code duplicate} replay
+     * carries the stored first-attempt result: when that attempt was
+     * a conflict or rejection (lost response), the replay still has
+     * its code/server fields, and treating it as applied would delete
+     * the operation and mark the row clean — silently losing the
+     * edit. Applied results carry no code.
+     */
+    static String effectiveStatus(NativeSyncClient.PushResult result) {
+        if (!"duplicate".equals(result.status)) return result.status;
+        if (result.code == null) return "duplicate";
+        return result.serverVersion != null || result.serverData != null
+                ? "conflict" : "rejected";
+    }
+
+    /** Returns true when the result is transient (stop draining). */
+    private boolean applyResult(final OutboxOperationEntity row,
+                                final NativeSyncClient.PushResult result,
+                                final long nowMs, PushOutcome outcome) {
+        String status = effectiveStatus(result);
         if ("applied".equals(status) || "duplicate".equals(status)) {
             db.runInTransaction(new Runnable() {
                 @Override public void run() {
-                    db.syncDao().deleteOutbox(accountId, row.operationId);
-                    markRowClean(row, result.version, result.hash);
+                    deleteSentOperation(row);
+                    rebaseDependents(row, result.version, result.hash);
+                    markRowAfterAck(row, result.version, result.hash);
                 }
             });
             if ("applied".equals(status)) outcome.applied++; else outcome.duplicates++;
+            return false;
         } else if ("conflict".equals(status)) {
+            final boolean[] transitioned = new boolean[1];
             db.runInTransaction(new Runnable() {
                 @Override public void run() {
                     ConflictEntity conflict = new ConflictEntity();
@@ -178,75 +347,144 @@ public final class OutboxProcessor {
                     conflict.state = "open";
                     conflict.createdAt = SyncTime.format(nowMs);
                     db.syncDao().upsertConflict(conflict);
-                    db.syncDao().updateOutboxState(accountId, row.operationId,
+                    transitioned[0] = updateStateGuarded(row,
                             OutboxWriter.STATE_CONFLICTED, row.attempts + 1, null, null,
                             result.code == null ? "VERSION_CONFLICT" : result.code,
-                            result.message, SyncTime.format(nowMs));
-                    markRowState(row, "conflicted");
+                            result.message, SyncTime.format(nowMs), true);
+                    if (transitioned[0]) markRowStateIfNoNewer(row, "conflicted");
                 }
             });
             outcome.conflicts++;
+            return false;
         } else if ("deferred".equals(status)) {
             scheduleRetry(row, result.code == null ? "DEFERRED" : result.code,
                     result.message, nowMs);
             outcome.deferred++;
+            outcome.serverDeferred++;
+            return true;
         } else { // rejected or anything unknown: blocked, retained, human reason
             db.runInTransaction(new Runnable() {
                 @Override public void run() {
-                    db.syncDao().updateOutboxState(accountId, row.operationId,
-                            OutboxWriter.STATE_BLOCKED, row.attempts + 1, null, null,
+                    if (updateStateGuarded(row, OutboxWriter.STATE_BLOCKED,
+                            row.attempts + 1, null, null,
                             result.code == null ? "REJECTED" : result.code,
-                            result.message, SyncTime.format(nowMs));
-                    markRowState(row, "blocked");
+                            result.message, SyncTime.format(nowMs), true)) {
+                        markRowStateIfNoNewer(row, "blocked");
+                    }
                 }
             });
             outcome.blocked++;
+            return false;
         }
     }
 
-    private void handleBatchFailure(List<OutboxOperationEntity> batch,
-                                    NativeSyncClient.ApiException e, long nowMs,
-                                    PushOutcome outcome) {
+    /**
+     * Delete the acknowledged operation only if it still holds the
+     * exact content that was sent. If it changed (or was already
+     * removed), the newer content stays queued under its own state.
+     */
+    private void deleteSentOperation(OutboxOperationEntity row) {
+        SupportSQLiteDatabase sql = db.getOpenHelper().getWritableDatabase();
+        SupportSQLiteStatement statement = sql.compileStatement(
+                "DELETE FROM outbox_operations WHERE account_id = ?"
+                        + " AND operation_id = ? AND state = 'in_flight'"
+                        + " AND kind = ? AND payload_json = ?");
+        try {
+            statement.bindString(1, accountId);
+            statement.bindString(2, row.operationId);
+            statement.bindString(3, row.kind);
+            statement.bindString(4, row.payloadJson == null ? "" : row.payloadJson);
+            statement.executeUpdateDelete();
+        } finally {
+            statement.close();
+        }
+    }
+
+    /**
+     * A newer edit chained behind this operation was written against
+     * the pre-ack base version. Now that this operation is confirmed
+     * applied at {@code version}, rebase the still-unsent dependent
+     * onto it so the user's own sequential edits apply cleanly
+     * instead of conflicting with each other. Only provably unsent
+     * dependents are rebased: changing the base of an operation the
+     * server may have seen would change its idempotency payload hash.
+     */
+    private void rebaseDependents(OutboxOperationEntity row, Long version, String hash) {
+        if (version == null) return;
+        SupportSQLiteDatabase sql = db.getOpenHelper().getWritableDatabase();
+        SupportSQLiteStatement statement = sql.compileStatement(
+                "UPDATE outbox_operations SET base_version = ?, base_hash = ?"
+                        + " WHERE account_id = ? AND depends_on = ?"
+                        + " AND entity = ? AND entity_key = ?"
+                        + " AND state = 'pending' AND attempts = 0"
+                        + " AND claimed_at IS NULL AND last_error_code IS NULL"
+                        + " AND last_error_message IS NULL");
+        try {
+            statement.bindLong(1, version.longValue());
+            bindNullable(statement, 2, hash);
+            statement.bindString(3, accountId);
+            statement.bindString(4, row.operationId);
+            statement.bindString(5, row.entity);
+            statement.bindString(6, row.entityKey);
+            statement.executeUpdateDelete();
+        } finally {
+            statement.close();
+        }
+    }
+
+    /** Returns true when another batch may proceed (never on failure). */
+    private boolean handleBatchFailure(List<OutboxOperationEntity> batch,
+                                       NativeSyncClient.ApiException e, long nowMs,
+                                       PushOutcome outcome) {
         outcome.errorCode = e.code;
         outcome.errorMessage = e.getMessage();
         outcome.requestId = e.requestId;
         if (e.isAuthFailure()) {
             // Preserve the outbox exactly; online re-login is required.
+            // The error stamp marks these rows as possibly-seen, so a
+            // newer edit chains behind them instead of mutating them.
             for (OutboxOperationEntity row : batch) {
-                db.syncDao().updateOutboxState(accountId, row.operationId,
-                        OutboxWriter.STATE_PENDING, row.attempts, row.nextAttemptAt, null,
-                        e.code, e.getMessage(), SyncTime.format(nowMs));
+                updateStateGuarded(row, OutboxWriter.STATE_PENDING, row.attempts,
+                        row.nextAttemptAt, null, e.code, e.getMessage(),
+                        SyncTime.format(nowMs), true);
             }
             outcome.authRequired = true;
-            return;
+            return false;
         }
         if ("NOT_FOUND".equals(e.code) || "SYNC_DISABLED".equals(e.code)
                 || e.httpStatus == 404 || e.httpStatus == 501) {
             // Push endpoint not built/enabled server-side yet (S7).
-            // Operations stay queued; never reported as applied.
+            // Operations stay queued; never reported as applied. Back
+            // off briefly so every foreground sync does not re-hit a
+            // missing endpoint, without hiding work for long once the
+            // server enables push.
+            String nextAttempt = SyncTime.format(nowMs + PUSH_UNAVAILABLE_BACKOFF_MS);
             for (OutboxOperationEntity row : batch) {
-                db.syncDao().updateOutboxState(accountId, row.operationId,
-                        OutboxWriter.STATE_PENDING, row.attempts, row.nextAttemptAt, null,
-                        e.code, e.getMessage(), SyncTime.format(nowMs));
+                updateStateGuarded(row, OutboxWriter.STATE_PENDING, row.attempts,
+                        nextAttempt, null, e.code, e.getMessage(),
+                        SyncTime.format(nowMs), true);
             }
             outcome.pushUnavailable = true;
-            return;
+            return false;
         }
         if (e.retryable || e.httpStatus >= 500 || e.httpStatus == 429) {
-            long floorMs = e.retryAfterSeconds > 0 ? e.retryAfterSeconds * 1000L : 0;
+            long floorMs = e.retryAfterSeconds > 0
+                    ? Math.min(MAX_RETRY_AFTER_MS, e.retryAfterSeconds * 1000L) : 0;
             for (OutboxOperationEntity row : batch) {
                 scheduleRetry(row, e.code, e.getMessage(), nowMs, floorMs);
             }
-            outcome.transientFailures = batch.size();
-            return;
+            outcome.transientFailures += batch.size();
+            return false;
         }
         // Whole-request validation/protocol failure: block with reason.
         for (OutboxOperationEntity row : batch) {
-            db.syncDao().updateOutboxState(accountId, row.operationId,
-                    OutboxWriter.STATE_BLOCKED, row.attempts + 1, null, null,
-                    e.code, e.getMessage(), SyncTime.format(nowMs));
+            if (updateStateGuarded(row, OutboxWriter.STATE_BLOCKED, row.attempts + 1,
+                    null, null, e.code, e.getMessage(), SyncTime.format(nowMs), true)) {
+                markRowStateIfNoNewer(row, "blocked");
+            }
             outcome.blocked++;
         }
+        return false;
     }
 
     private void handleTransient(List<OutboxOperationEntity> batch, String code,
@@ -264,10 +502,9 @@ public final class OutboxProcessor {
         int attempts = row.attempts + 1;
         long delay = Math.max(floorMs,
                 SyncBackoff.jitteredDelayMs(attempts, row.operationId));
-        db.syncDao().updateOutboxState(accountId, row.operationId,
-                OutboxWriter.STATE_FAILED, attempts,
+        updateStateGuarded(row, OutboxWriter.STATE_FAILED, attempts,
                 SyncTime.format(nowMs + delay), null, code, message,
-                SyncTime.format(nowMs));
+                SyncTime.format(nowMs), true);
     }
 
     private NativeSyncClient.PushOperation toPushOperation(OutboxOperationEntity row) {
@@ -276,12 +513,37 @@ public final class OutboxProcessor {
         op.entity = row.entity;
         op.kind = row.kind;
         op.key = row.entityKey;
-        op.baseVersion = row.baseVersion;
-        op.baseHash = row.baseHash;
+        op.baseVersion = baseVersionForWire(row.baseVersion);
+        op.baseHash = baseHashForWire(row.baseHash);
         op.data = extractData(row.payloadJson);
         if (row.dependsOn != null && !row.dependsOn.isEmpty()) op.dependsOn.add(row.dependsOn);
         op.clientCreatedAt = row.clientCreatedAt;
         return op;
+    }
+
+    /**
+     * Wire form of the base version: the server contract requires a
+     * non-negative integer (0 = create / no base row) and rejects a
+     * JSON null per-operation, which would block every offline create
+     * forever. Deterministic, so retries hash identically.
+     */
+    static Long baseVersionForWire(Long baseVersion) {
+        return baseVersion == null ? Long.valueOf(0L) : baseVersion;
+    }
+
+    /**
+     * Wire form of the base hash: the server accepts only a lowercase
+     * SHA-256 hex string or null. A malformed stored hash (legacy
+     * import) is sent as null rather than rejected per-operation;
+     * version comparison still guards against stale bases.
+     */
+    static String baseHashForWire(String baseHash) {
+        if (baseHash == null || baseHash.length() != 64) return null;
+        for (int i = 0; i < baseHash.length(); i++) {
+            char c = baseHash.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null;
+        }
+        return baseHash;
     }
 
     /**
@@ -303,14 +565,27 @@ public final class OutboxProcessor {
         }
     }
 
-    private void markRowClean(OutboxOperationEntity row, Long version, String hash) {
+    /**
+     * Record an acknowledgement on the local row. The server
+     * version/hash always advance to the acked values, but the row is
+     * marked clean only when no operation for the same record remains
+     * queued: an ack for an older send must not clean (and thereby
+     * expose to pull overwrite) a newer edit still waiting to push.
+     */
+    private void markRowAfterAck(OutboxOperationEntity row, Long version, String hash) {
         SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(row.entity);
         if (def == null || !def.isMapped() || def.pkColumns.length == 0) return;
         String[] keyParts = SyncEntityRegistry.parseEntityKey(row.entityKey);
         if (keyParts.length < def.pkColumns.length) return;
+        String remaining = latestRemainingState(row);
+        String syncState = remaining == null ? "clean"
+                : OutboxWriter.STATE_CONFLICTED.equals(remaining) ? "conflicted"
+                : OutboxWriter.STATE_BLOCKED.equals(remaining) ? "blocked"
+                : "pending";
         StringBuilder sql = new StringBuilder("UPDATE ").append(def.table)
-                .append(" SET sync_state = 'clean', last_synced_at = ?");
+                .append(" SET sync_state = ?, last_synced_at = ?");
         List<Object> args = new ArrayList<Object>();
+        args.add(syncState);
         args.add(SyncTime.nowIso());
         if (version != null) {
             sql.append(", server_version = ?");
@@ -325,6 +600,39 @@ public final class OutboxProcessor {
         args.add(accountId);
         appendPk(def, keyParts, sql, args);
         db.getOpenHelper().getWritableDatabase().execSQL(sql.toString(), args.toArray());
+    }
+
+    /** State of the newest operation still queued for this record, or null. */
+    private String latestRemainingState(OutboxOperationEntity row) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT state FROM outbox_operations WHERE account_id = ?"
+                        + " AND entity = ? AND entity_key = ? ORDER BY seq DESC LIMIT 1",
+                new Object[]{accountId, row.entity, row.entityKey});
+        try {
+            return cursor.moveToFirst() ? cursor.getString(0) : null;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
+     * Mark the row conflicted/blocked for this operation only when no
+     * newer operation for the same record is queued behind it; the
+     * newer edit's pending state must not be overwritten by an older
+     * operation's outcome.
+     */
+    private void markRowStateIfNoNewer(OutboxOperationEntity row, String state) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT COUNT(*) FROM outbox_operations WHERE account_id = ?"
+                        + " AND entity = ? AND entity_key = ? AND seq > ?",
+                new Object[]{accountId, row.entity, row.entityKey, row.seq});
+        boolean newerExists;
+        try {
+            newerExists = cursor.moveToFirst() && cursor.getInt(0) > 0;
+        } finally {
+            cursor.close();
+        }
+        if (!newerExists) markRowState(row, state);
     }
 
     private void markRowState(OutboxOperationEntity row, String state) {

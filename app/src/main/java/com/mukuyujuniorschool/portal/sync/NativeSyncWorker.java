@@ -72,10 +72,30 @@ public final class NativeSyncWorker extends Worker {
             } catch (Exception ignored) {
                 // Upload rows keep their own backoff state; sync proceeds.
             }
-            SyncEngine.SyncOutcome outcome = engine.syncNow(token);
+            SyncEngine.SyncOutcome outcome;
+            try {
+                outcome = engine.syncNow(token);
+            } catch (RuntimeException failure) {
+                // Unexpected local failure (database I/O, migration):
+                // WorkManager retries with the exponential backoff the
+                // scheduler set (30s doubling, platform-capped), and
+                // every queued operation is preserved meanwhile.
+                return Result.retry();
+            }
             if (outcome.authRequired) provider.onTokenInvalid();
             if (outcome.transientFailure) return Result.retry();
+            // Belt and braces: a transient push outcome must retry
+            // even if a future engine path forgets to flag it.
+            if (outcome.push != null
+                    && (outcome.push.transientFailures > 0
+                            || outcome.push.serverDeferred > 0)) {
+                return Result.retry();
+            }
             return Result.success();
+        } catch (RuntimeException failure) {
+            // Enrolment/database read failure: retry with backoff
+            // rather than failing the work request outright.
+            return Result.retry();
         } finally {
             opened.close();
         }
