@@ -241,7 +241,7 @@ public final class Gate0OfflinePathInstrumentedTest {
                     .put("isDeputy", false));
             add("assignments", "asg_0", new JSONObject()
                     .put("id", "asg_0").put("userId", ACCOUNT)
-                    .put("kind", "subject").put("gradeId", "grd_0")
+                    .put("kind", "subject_teacher").put("gradeId", "grd_0")
                     .put("streamId", "str_0").put("subjectId", "sub_0"));
             // Staff-only on the server: the rows whose absence made a
             // complete download fail PARTIAL_SCOPE on Ian's phone.
@@ -305,6 +305,22 @@ public final class Gate0OfflinePathInstrumentedTest {
                     .put("mimeType", "application/pdf")
                     .put("sizeBytes", 1024).put("visibility", "school")
                     .put("createdAt", "2026-01-05T00:00:00.000Z"));
+            // Registry v3/v4 entities: the coverage guard in
+            // provisionReady() requires a row for every registry
+            // entity, so a v4 manifest must baseline these too.
+            // Values mirror the rows above (same learner/year/term/
+            // exam/class) so report cohort and CAT selection are
+            // unchanged; pathway scores are left unset so the
+            // report keeps its estimate path.
+            add("pathway_scores", "lrn_0|yr_0|trm_0", new JSONObject()
+                    .put("learnerId", "lrn_0").put("yearId", "yr_0")
+                    .put("termId", "trm_0"));
+            add("term_assessments", "yr_0|trm_0|exm_0", new JSONObject()
+                    .put("yearId", "yr_0").put("termId", "trm_0")
+                    .put("examId", "exm_0").put("active", true));
+            add("learner_year_placements", "lrn_0|yr_0", new JSONObject()
+                    .put("learnerId", "lrn_0").put("yearId", "yr_0")
+                    .put("gradeId", "grd_0").put("streamId", "str_0"));
         }
 
         @Override

@@ -23,4 +23,7 @@ public final class TermDateEntity extends SyncMeta {
     // Schema v3 additions (registry v2 / report parity).
     @Nullable @ColumnInfo(name = "report_title") public String reportTitle;
     @Nullable @ColumnInfo(name = "requirements") public String requirements;
+    // Schema v5 (registry v3 term-date fields).
+    @Nullable @ColumnInfo(name = "cat_note") public String catNote;
+    @Nullable @ColumnInfo(name = "greeting") public String greeting;
 }

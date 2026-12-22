@@ -18,6 +18,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 
 /** Phase 2 attendance on API 23: atomic save, validation, fractions. */
@@ -67,7 +68,7 @@ public final class AttendanceRepositoryInstrumentedTest {
         AttendanceRepository.SaveResult result = repository.saveRegister(
                 "g1", "st1", "2026-12-17",
                 entries("l1", "present", "l2", "late", "l3", null),
-                "2026-12-18");
+                "2026-12-18", "y1", "t1");
         assertEquals(2, result.saved);
         assertEquals(1, result.unmarked);
         assertEquals(2, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
@@ -75,20 +76,34 @@ public final class AttendanceRepositoryInstrumentedTest {
                 repository.dailySummary("g1", "st1", "2026-12-17");
         assertEquals("2/2 attended", summary.fractionLine());
         assertFalse(summary.fractionLine().contains("%"));
+        // Payload carries the period the server requires.
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(
+                        "SELECT payload_json FROM outbox_operations"
+                                + " WHERE account_id = ? LIMIT 1",
+                        new Object[]{ACCOUNT});
+        try {
+            assertTrue(cursor.moveToFirst());
+            String payload = cursor.getString(0);
+            assertTrue(payload.contains("\"yearId\":\"y1\""));
+            assertTrue(payload.contains("\"termId\":\"t1\""));
+        } finally {
+            cursor.close();
+        }
     }
 
     @Test
     public void futureDateAndBadStatusQueueNothing() {
         try {
             repository.saveRegister("g1", "st1", "2026-12-19",
-                    entries("l1", "present"), "2026-12-18");
+                    entries("l1", "present"), "2026-12-18", "y1", "t1");
             fail("future register must be rejected");
         } catch (IllegalArgumentException expected) {
             // expected
         }
         try {
             repository.saveRegister("g1", "st1", "2026-12-17",
-                    entries("l1", "sick"), "2026-12-18");
+                    entries("l1", "sick"), "2026-12-18", "y1", "t1");
             fail("unsupported status must be rejected");
         } catch (IllegalArgumentException expected) {
             // expected
@@ -99,11 +114,11 @@ public final class AttendanceRepositoryInstrumentedTest {
     @Test
     public void historicalSummaryIsFraction() {
         repository.saveRegister("g1", "st1", "2026-12-15",
-                entries("l1", "present"), "2026-12-18");
+                entries("l1", "present"), "2026-12-18", "y1", "t1");
         repository.saveRegister("g1", "st1", "2026-12-16",
-                entries("l1", "absent"), "2026-12-18");
+                entries("l1", "absent"), "2026-12-18", "y1", "t1");
         repository.saveRegister("g1", "st1", "2026-12-17",
-                entries("l1", "late"), "2026-12-18");
+                entries("l1", "late"), "2026-12-18", "y1", "t1");
         AttendanceCalculator.Summary summary =
                 repository.learnerSummary("l1", "2026-12-15", "2026-12-17");
         assertEquals("2/3 attended", summary.fractionLine());

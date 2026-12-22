@@ -89,7 +89,7 @@ public final class MarksRepositoryInstrumentedTest {
         AssignmentEntity assignment = new AssignmentEntity();
         assignment.id = "a1"; assignment.staffId = ACCOUNT;
         assignment.gradeId = "g1"; assignment.streamId = "st1";
-        assignment.subjectId = "s1"; assignment.kind = "subject";
+        assignment.subjectId = "s1"; assignment.kind = "subject_teacher";
         meta(assignment);
         db.accountDao().upsertAssignments(Collections.singletonList(assignment));
         MarkControlEntity control = new MarkControlEntity();

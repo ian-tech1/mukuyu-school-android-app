@@ -66,9 +66,69 @@ public final class MarksRepository {
     }
 
     public List<ClassSheetRow> sheet(Selection selection) {
+        if (!canViewSheet(selection)) {
+            return new ArrayList<ClassSheetRow>();
+        }
         return db.marksDao().classSheet(accountId, selection.gradeId, selection.streamId,
                 selection.subjectId, selection.examId, selection.yearId, selection.termId,
                 500, 0);
+    }
+
+    /** Mark-control view flags: hide marks this actor may not view. */
+    public boolean canViewSheet(Selection selection) {
+        AccountProfileEntity profile = db.accountDao().accountProfile(accountId);
+        if (profile == null) return false;
+        MarkControlEntity control = db.structureDao().markControl(
+                accountId, selection.yearId, selection.termId, selection.examId);
+        boolean[] kinds = assignmentKinds(selection);
+        return MarksPolicy.canView(profile.role, profile.isDeputy,
+                kinds[0], kinds[1], kinds[2], flagsOf(control));
+    }
+
+    static MarksPolicy.Flags flagsOf(MarkControlEntity control) {
+        if (control == null) return null;
+        MarksPolicy.Flags flags = new MarksPolicy.Flags();
+        flags.adminsCanEnter = control.adminsCanEnter;
+        flags.subjectTeachersCanEnter = control.subjectTeachersCanEnter;
+        flags.classTeachersCanEnter = control.classTeachersCanEnter;
+        flags.classTeachersAllSubjects = control.classTeachersAllSubjects;
+        flags.adminsCanViewMarks = control.adminsCanViewMarks;
+        flags.subjectTeachersCanViewMarks = control.subjectTeachersCanViewMarks;
+        flags.classTeachersCanViewMarks = control.classTeachersCanViewMarks;
+        flags.adminsCanEditLocked = control.adminsCanEditLocked;
+        flags.subjectTeachersCanEditLocked = control.subjectTeachersCanEditLocked;
+        flags.classTeachersCanEditLocked = control.classTeachersCanEditLocked;
+        return flags;
+    }
+
+    /**
+     * {subjectAssigned, classAssigned, dosAssigned} mirroring the
+     * website assignmentMatches: grade/stream must match when set;
+     * class teachers must match the stream; subject teachers/HODs
+     * must match the subject.
+     */
+    private boolean[] assignmentKinds(Selection selection) {
+        boolean[] kinds = new boolean[3];
+        for (AssignmentEntity assignment
+                : db.accountDao().assignmentsForStaff(accountId, accountId)) {
+            if (assignment.gradeId != null
+                    && !selection.gradeId.equals(assignment.gradeId)) continue;
+            if (assignment.streamId != null
+                    && !selection.streamId.equals(assignment.streamId)) continue;
+            if ("subject_teacher".equals(assignment.kind)
+                    || "hod".equals(assignment.kind)) {
+                if (selection.subjectId.equals(assignment.subjectId)) {
+                    kinds[0] = true;
+                }
+            } else if ("class_teacher".equals(assignment.kind)) {
+                if (selection.streamId.equals(assignment.streamId)) {
+                    kinds[1] = true;
+                }
+            } else if ("dos".equals(assignment.kind)) {
+                kinds[2] = true;
+            }
+        }
+        return kinds;
     }
 
     public List<MarksCalculator.Band> bands() {
@@ -100,7 +160,7 @@ public final class MarksRepository {
                 String role = profile == null ? null : profile.role;
                 MarkControlEntity control = db.structureDao().markControl(
                         accountId, selection.yearId, selection.termId, selection.examId);
-                boolean assigned = isAssigned(selection);
+                final boolean[] kinds = assignmentKinds(selection);
                 OutboxWriter writer = new OutboxWriter(db, accountId, schoolId);
                 for (Map.Entry<String, Double> cell : parsed.entrySet()) {
                     String learnerId = cell.getKey();
@@ -125,10 +185,12 @@ public final class MarksRepository {
                     // never block an authorised save for missing
                     // settings. Known locks still enforce below.
                     MarksPolicy.Decision decision = MarksPolicy.canSave(
-                            role, control != null,
+                            role, profile != null && profile.isDeputy,
+                            control != null,
                             control == null || control.entryOpen,
                             control == null || control.editOpen,
-                            deadlineMs(control), nowMs, existing != null, assigned);
+                            deadlineMs(control), nowMs, existing != null,
+                            kinds[0], kinds[1], kinds[2], flagsOf(control));
                     if (!decision.allowed) {
                         throw new IllegalStateException(decision.reason);
                     }
@@ -219,6 +281,7 @@ public final class MarksRepository {
     /** Current subject remarks for the sheet, by learner id. */
     public Map<String, String> remarksForSheet(Selection selection) {
         Map<String, String> remarks = new LinkedHashMap<String, String>();
+        if (!canViewSheet(selection)) return remarks;
         Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
                 "SELECT learner_id, remark FROM subject_remarks"
                         + " WHERE account_id = ? AND is_tombstone = 0"
@@ -280,7 +343,7 @@ public final class MarksRepository {
                 MarkControlEntity control = db.structureDao().markControl(
                         accountId, selection.yearId, selection.termId,
                         selection.examId);
-                boolean assigned = isAssigned(selection);
+                final boolean[] kinds = assignmentKinds(selection);
                 OutboxWriter writer = new OutboxWriter(db, accountId, schoolId);
                 for (Map.Entry<String, String> entry : cleaned.entrySet()) {
                     final String learnerId = entry.getKey();
@@ -296,11 +359,13 @@ public final class MarksRepository {
                         continue;
                     }
                     MarksPolicy.Decision decision = MarksPolicy.canSave(
-                            role, control != null,
+                            role, profile != null && profile.isDeputy,
+                            control != null,
                             control == null || control.entryOpen,
                             control == null || control.editOpen,
                             deadlineMs(control), nowMs,
-                            existing != null, assigned);
+                            existing != null,
+                            kinds[0], kinds[1], kinds[2], flagsOf(control));
                     if (!decision.allowed) {
                         throw new IllegalStateException(decision.reason);
                     }
@@ -420,6 +485,9 @@ public final class MarksRepository {
      * (missing excluded), grades and competition positions.
      */
     public List<MarksCalculator.LearnerResult> meritList(Selection selection) {
+        if (!canViewSheet(selection)) {
+            return new ArrayList<MarksCalculator.LearnerResult>();
+        }
         Map<String, String> names = new LinkedHashMap<String, String>();
         Map<String, List<Double>> scores = new LinkedHashMap<String, List<Double>>();
         Cursor roster = db.getOpenHelper().getWritableDatabase().query(
@@ -461,19 +529,6 @@ public final class MarksRepository {
         return MarksCalculator.rank(results);
     }
 
-    private boolean isAssigned(Selection selection) {
-        List<AssignmentEntity> assignments =
-                db.accountDao().assignmentsForStaff(accountId, accountId);
-        for (AssignmentEntity assignment : assignments) {
-            boolean classMatches = selection.gradeId.equals(assignment.gradeId)
-                    && (assignment.streamId == null
-                            || selection.streamId.equals(assignment.streamId));
-            boolean subjectMatches = assignment.subjectId == null
-                    || selection.subjectId.equals(assignment.subjectId);
-            if (classMatches && subjectMatches) return true;
-        }
-        return false;
-    }
 
     private Long deadlineMs(MarkControlEntity control) {
         if (control == null || control.deadlineAt == null) return null;

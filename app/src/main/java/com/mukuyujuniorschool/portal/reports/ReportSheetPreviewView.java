@@ -102,7 +102,10 @@ public final class ReportSheetPreviewView extends View {
     /** Show a bundle from page one; null/empty clears the preview. */
     public void show(ReportRepository.Bundle bundle, Bitmap logo) {
         this.bundle = bundle;
-        this.logo = logo;
+        // Synced school logo wins over the bundled fallback.
+        Bitmap synced = bundle == null ? null
+                : ReportPdfWriter.decodeLogoData(bundle.branding.logoData);
+        this.logo = synced != null ? synced : logo;
         this.pageIndex = 0;
         this.zoom = 1f;
         this.panX = 0f;

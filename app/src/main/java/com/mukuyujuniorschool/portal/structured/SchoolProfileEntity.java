@@ -51,4 +51,27 @@ public final class SchoolProfileEntity extends SyncMeta {
     @Nullable @ColumnInfo(name = "report_levels_color") public String reportLevelsColor;
     @Nullable @ColumnInfo(name = "report_position_color") public String reportPositionColor;
     @Nullable @ColumnInfo(name = "report_cat_position_color") public String reportCatPositionColor;
+    // Schema v5 (registry v3 profile fields). QR/link values are
+    // stored only and never rendered (deferred link-code decision).
+    @Nullable @ColumnInfo(name = "requirements") public String requirements;
+    @Nullable @ColumnInfo(name = "greeting") public String greeting;
+    @Nullable @ColumnInfo(name = "home_note") public String homeNote;
+    @Nullable @ColumnInfo(name = "public_base_url") public String publicBaseUrl;
+    @Nullable @ColumnInfo(name = "logo_data") public String logoData;
+    @Nullable @ColumnInfo(name = "show_qr") public Boolean showQr;
+    @Nullable @ColumnInfo(name = "show_subject_spotlight") public Boolean showSubjectSpotlight;
+    @Nullable @ColumnInfo(name = "show_previous_term") public Boolean showPreviousTerm;
+    @Nullable @ColumnInfo(name = "show_attendance") public Boolean showAttendance;
+    @Nullable @ColumnInfo(name = "show_custom_remarks") public Boolean showCustomRemarks;
+    @Nullable @ColumnInfo(name = "term1_color") public String term1Color;
+    @Nullable @ColumnInfo(name = "term2_color") public String term2Color;
+    @Nullable @ColumnInfo(name = "term3_color") public String term3Color;
+    @Nullable @ColumnInfo(name = "underline_cat_positions") public Boolean underlineCatPositions;
+    @Nullable @ColumnInfo(name = "cat_position_line_style") public String catPositionLineStyle;
+    @Nullable @ColumnInfo(name = "report_level_colors") public String reportLevelColors;
+    @Nullable @ColumnInfo(name = "report_primary_domain") public String reportPrimaryDomain;
+    @Nullable @ColumnInfo(name = "report_backup_domain") public String reportBackupDomain;
+    @Nullable @ColumnInfo(name = "show_report_links_on_card") public Boolean showReportLinksOnCard;
+    @Nullable @ColumnInfo(name = "show_report_primary_link") public Boolean showReportPrimaryLink;
+    @Nullable @ColumnInfo(name = "show_report_backup_link") public Boolean showReportBackupLink;
 }

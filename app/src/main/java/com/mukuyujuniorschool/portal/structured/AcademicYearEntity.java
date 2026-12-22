@@ -19,4 +19,5 @@ public final class AcademicYearEntity extends SyncMeta {
     @Nullable @ColumnInfo(name = "starts_on") public String startsOn;
     @Nullable @ColumnInfo(name = "ends_on") public String endsOn;
     @ColumnInfo(name = "is_current") public boolean isCurrent;
+    @ColumnInfo(name = "sort_order", defaultValue = "0") public int sortOrder;
 }

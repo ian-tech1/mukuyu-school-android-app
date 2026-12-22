@@ -55,8 +55,11 @@ public final class ReportPdfWriter {
     public static int write(ReportRepository.Bundle bundle, File output,
                             Bitmap logo, Bitmap qr, Context context)
             throws IOException {
+        if (logo == null && bundle != null) {
+            logo = decodeLogoData(bundle.branding.logoData);
+        }
         if (logo == null && context != null) {
-            // Bundled school branding (no synced logo field exists).
+            // Bundled school branding fallback.
             try {
                 logo = android.graphics.BitmapFactory.decodeResource(
                         context.getResources(),
@@ -85,10 +88,14 @@ public final class ReportPdfWriter {
                 try {
                     ReportCardLayout.Card card = cardFor(bundle, learner,
                             logo != null && !logo.isRecycled());
-                    card.hasQr = qr != null && !qr.isRecycled();
-                    card.showQr = card.hasQr;
+                    // QR/links deferred (no publicCode sync): flags
+                    // are stored but never rendered, even if a QR
+                    // bitmap is passed in.
+                    card.hasQr = false;
+                    card.showQr = false;
+                    card.reportLinks.clear();
                     drawOps(page.getCanvas(),
-                            ReportCardLayout.build(card), logo, qr,
+                            ReportCardLayout.build(card), logo, null,
                             (float) MM, context);
                 } finally {
                     document.finishPage(page);
@@ -159,15 +166,51 @@ public final class ReportPdfWriter {
                                 card.classTeacherLabel)
                         : bundle.branding.classTeacherInitials;
         card.showRemarks = bundle.branding.showRemarks;
-        // A recorded custom subject remark is the teacher's own
-        // words for this learner: prefer it over the band remark
-        // (remarkBody falls back to the band remark when a subject
-        // has no custom remark). Previously this stayed false, so
-        // custom remarks synced to the device were never drawn.
-        card.showCustomRemarks = true;
-        card.footnote = ReportCardLayout.attendanceFootnote(
-                learner.daysPresent, learner.daysExpected,
-                learner.conduct);
+        // Custom remarks only when the synced flag is on
+        // (website remarkBody); otherwise the band remark shows.
+        card.showCustomRemarks = bundle.branding.showCustomRemarks;
+        card.requirements = bundle.branding.requirements == null
+                ? "" : bundle.branding.requirements;
+        card.greeting = bundle.branding.greeting == null
+                ? "" : bundle.branding.greeting;
+        card.homeNote = bundle.branding.homeNote == null
+                ? "" : bundle.branding.homeNote;
+        card.underlineCatPositions = bundle.branding.underlineCatPositions;
+        card.catPositionLineStyle = bundle.branding.catPositionLineStyle;
+        card.termColor = color(termColorHex(bundle.branding),
+                ReportCardSpec.INFO);
+        card.levelColors = parseLevelColors(
+                bundle.branding.reportLevelColors);
+        // Website reportFootnote: spotlight / previous term /
+        // attendance, each gated on its synced flag (null -> off).
+        StringBuilder footnote = new StringBuilder();
+        if (bundle.branding.showSubjectSpotlight) {
+            String line = ReportCardLayout.spotlightLine(learner.subjects);
+            if (!line.isEmpty()) footnote.append(line);
+        }
+        Double previousMean = bundle.branding.previousMeanByLearner
+                .get(learner.learner.id);
+        if (bundle.branding.showPreviousTerm && previousMean != null
+                && learner.avgMean != null) {
+            if (footnote.length() > 0) footnote.append(" · ");
+            double delta = learner.avgMean - previousMean;
+            footnote.append("Previous term mean ")
+                    .append(String.format(java.util.Locale.US, "%.2f",
+                            previousMean))
+                    .append(" (").append(delta >= 0 ? "+" : "")
+                    .append(String.format(java.util.Locale.US, "%.2f",
+                            delta)).append(")");
+        }
+        if (bundle.branding.showAttendance) {
+            String attendance = ReportCardLayout.attendanceFootnote(
+                    learner.daysPresent, learner.daysExpected,
+                    learner.conduct, learner.classTeacherNote);
+            if (!attendance.isEmpty()) {
+                if (footnote.length() > 0) footnote.append(" · ");
+                footnote.append(attendance);
+            }
+        }
+        card.footnote = footnote.toString();
         card.generatedAtLabel = bundle.generatedAtLabel == null
                 ? "" : bundle.generatedAtLabel;
         card.showPositions = bundle.branding.showPositions
@@ -238,6 +281,72 @@ public final class ReportPdfWriter {
      * and drawOps ORs in 0xFF000000 when painting; returning an
      * ARGB int here would read as negative and be skipped as none.
      */
+    /** Term colour by selected term (website pdf.ts: t1/t2/else t3,
+     *  by term sort when the id is not t1/t2/t3). */
+    static String termColorHex(ReportRepository.Branding branding) {
+        if ("t1".equals(branding.termId) || branding.termSort == 1) {
+            return branding.term1Color;
+        }
+        if ("t2".equals(branding.termId) || branding.termSort == 2) {
+            return branding.term2Color;
+        }
+        return branding.term3Color;
+    }
+
+    /** reportLevelColors JSON -> band code -> 0xRRGGBB (valid only). */
+    static java.util.Map<String, Integer> parseLevelColors(String json) {
+        java.util.Map<String, Integer> out =
+                new java.util.HashMap<String, Integer>();
+        if (json == null || json.trim().isEmpty()) return out;
+        try {
+            org.json.JSONObject object = new org.json.JSONObject(json);
+            java.util.Iterator<String> keys = object.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                String code = key.trim().toUpperCase(java.util.Locale.US);
+                if (!code.matches("[A-Z0-9_-]{1,12}")) continue;
+                Object value = object.opt(key);
+                if (!(value instanceof String)) continue;
+                int parsed = color((String) value, -1);
+                if (parsed >= 0) out.put(code, parsed);
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    /**
+     * Decode synced logoData (data URL, ~1 MB cap online) with a
+     * hard size cap; anything unusable returns null so the bundled
+     * brand drawable is used instead.
+     */
+    public static Bitmap decodeLogoData(String logoData) {
+        if (logoData == null) return null;
+        String value = logoData.trim();
+        int comma = value.indexOf(',');
+        if (!value.startsWith("data:image/") || comma < 0
+                || value.length() > 1500000) {
+            return null;
+        }
+        try {
+            byte[] bytes = android.util.Base64.decode(
+                    value.substring(comma + 1), android.util.Base64.DEFAULT);
+            if (bytes.length == 0 || bytes.length > 1100000) return null;
+            android.graphics.BitmapFactory.Options bounds =
+                    new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.length, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0
+                    || bounds.outWidth > 4096 || bounds.outHeight > 4096) {
+                return null;
+            }
+            return android.graphics.BitmapFactory.decodeByteArray(
+                    bytes, 0, bytes.length);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     static int color(String raw, int fallback) {
         if (raw == null || raw.length() != 7 || raw.charAt(0) != '#') {
             return fallback;

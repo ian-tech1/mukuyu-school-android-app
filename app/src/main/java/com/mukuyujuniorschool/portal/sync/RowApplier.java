@@ -37,6 +37,9 @@ import com.mukuyujuniorschool.portal.structured.SubjectRemarkEntity;
 import com.mukuyujuniorschool.portal.structured.SyncMeta;
 import com.mukuyujuniorschool.portal.structured.TermDateEntity;
 import com.mukuyujuniorschool.portal.structured.TermEntity;
+import com.mukuyujuniorschool.portal.structured.PathwayScoreEntity;
+import com.mukuyujuniorschool.portal.structured.TermAssessmentEntity;
+import com.mukuyujuniorschool.portal.structured.LearnerYearPlacementEntity;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -46,8 +49,9 @@ import org.json.JSONObject;
 /**
  * Applies bootstrap rows and pull changes into the A2 structured
  * database. Rules (design section 7):
- * - inbound allow-list validation per entity; unknown entities and
- *   unknown/credential-shaped fields are never stored;
+ * - inbound allow-list validation per entity; unknown entities are
+ *   skipped, unknown non-sensitive fields are stripped (never
+ *   stored) and credential-shaped fields reject the row;
  * - row hash verified against the server canonical hash before storing;
  * - a delta touching a locally pending/conflicted/blocked row does NOT
  *   overwrite it: the server version is recorded as an open conflict;
@@ -120,6 +124,7 @@ public final class RowApplier {
         }
         validateFields(def, data);
         verifyRowHash(def, hash, data);
+        data = stripUnknownFields(def, data);
         if (!def.isMapped()) {
             result.skippedUnmapped++;
             return result;
@@ -205,23 +210,45 @@ public final class RowApplier {
         return result;
     }
 
+    /**
+     * Credential-shaped fields reject the row outright (they must
+     * never reach this device). Unknown non-sensitive fields are
+     * additive server fields: tolerated here, stripped before
+     * storage/conflict recording, and covered by the received-
+     * payload hash check.
+     */
     private void validateFields(SyncEntityRegistry.EntityDef def, JSONObject data)
             throws IntegrityException {
         Iterator<String> keys = data.keys();
         while (keys.hasNext()) {
             String field = keys.next();
-            if (SyncEntityRegistry.isSensitiveFieldName(field) || !def.allowsField(field)) {
+            if (SyncEntityRegistry.isSensitiveFieldName(field)) {
                 throw new IntegrityException(
-                        "Unexpected field '" + field + "' for entity " + def.entity + ".");
+                        "Credential-shaped field '" + field + "' for entity "
+                                + def.entity + "; refusing to store.");
             }
         }
+    }
+
+    /** Copy carrying only allow-listed fields (unknowns stripped). */
+    static JSONObject stripUnknownFields(SyncEntityRegistry.EntityDef def,
+                                         JSONObject data) {
+        JSONObject out = new JSONObject();
+        for (String field : def.fields) {
+            Object value = data.opt(field);
+            if (value != null) {
+                try { out.put(field, value); }
+                catch (JSONException ignored) { }
+            }
+        }
+        return out;
     }
 
     private void verifyRowHash(SyncEntityRegistry.EntityDef def, String hash, JSONObject data)
             throws IntegrityException {
         if (hash == null) return; // pre-capture rows may carry no hash yet
         try {
-            String computed = CanonicalJson.rowHash(def.fields, data);
+            String computed = CanonicalJson.receivedRowHash(def.fields, data);
             if (!computed.equalsIgnoreCase(hash)) {
                 throw new IntegrityException(
                         "Row hash mismatch for " + def.entity + "; refusing to store.");
@@ -437,12 +464,14 @@ public final class RowApplier {
         } else if ("exams".equals(entity)) {
             ExamEntity row = new ExamEntity();
             row.id = req(d, "id"); row.name = req(d, "name");
+            row.code = opt(d, "code");
             row.sortOrder = optIntOr(d, "sort", 0); row.isActive = true;
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertExams(single(row));
         } else if ("academic_years".equals(entity)) {
             AcademicYearEntity row = new AcademicYearEntity();
             row.id = req(d, "id"); row.name = req(d, "name");
+            row.sortOrder = optIntOr(d, "sort", 0);
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertYears(single(row));
         } else if ("terms".equals(entity)) {
@@ -457,6 +486,8 @@ public final class RowApplier {
             row.endsOn = opt(d, "closingDate"); row.startsOn = opt(d, "openingDate");
             row.reportTitle = opt(d, "reportTitle");
             row.requirements = opt(d, "requirements");
+            row.catNote = opt(d, "catNote");
+            row.greeting = opt(d, "greeting");
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertTermDates(single(row));
         } else if ("grading_bands".equals(entity)) {
@@ -495,6 +526,7 @@ public final class RowApplier {
             row.attendanceDate = req(d, "attendanceDate");
             row.status = optOr(d, "status", "");
             row.note = opt(d, "note");
+            row.yearId = opt(d, "yearId"); row.termId = opt(d, "termId");
             row.gradeId = opt(d, "gradeId"); row.streamId = opt(d, "streamId");
             meta(row, version, hash, serverUpdatedAt);
             db.attendanceDao().upsertAttendanceRow(row);
@@ -566,6 +598,30 @@ public final class RowApplier {
             row.reportLevelsColor = opt(d, "reportLevelsColor");
             row.reportPositionColor = opt(d, "reportPositionColor");
             row.reportCatPositionColor = opt(d, "reportCatPositionColor");
+            row.requirements = opt(d, "requirements");
+            row.greeting = opt(d, "greeting");
+            row.homeNote = opt(d, "homeNote");
+            row.publicBaseUrl = opt(d, "publicBaseUrl");
+            row.logoData = opt(d, "logoData");
+            row.showQr = optBool(d, "showQr");
+            row.showSubjectSpotlight = optBool(d, "showSubjectSpotlight");
+            row.showPreviousTerm = optBool(d, "showPreviousTerm");
+            row.showAttendance = optBool(d, "showAttendance");
+            row.showCustomRemarks = optBool(d, "showCustomRemarks");
+            row.term1Color = opt(d, "term1Color");
+            row.term2Color = opt(d, "term2Color");
+            row.term3Color = opt(d, "term3Color");
+            row.underlineCatPositions = optBool(d, "underlineCatPositions");
+            row.catPositionLineStyle = opt(d, "catPositionLineStyle");
+            Object levelColors = d.opt("reportLevelColors");
+            row.reportLevelColors = levelColors == null
+                    || levelColors == JSONObject.NULL ? null
+                    : levelColors.toString();
+            row.reportPrimaryDomain = opt(d, "reportPrimaryDomain");
+            row.reportBackupDomain = opt(d, "reportBackupDomain");
+            row.showReportLinksOnCard = optBool(d, "showReportLinksOnCard");
+            row.showReportPrimaryLink = optBool(d, "showReportPrimaryLink");
+            row.showReportBackupLink = optBool(d, "showReportBackupLink");
             row.phone = opt(d, "contact"); row.email = opt(d, "email");
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertSchoolProfile(row);
@@ -599,7 +655,7 @@ public final class RowApplier {
             AdmissionNumberSettingsEntity row = new AdmissionNumberSettingsEntity();
             row.id = numberText(d, "id");
             row.prefix = optOr(d, "prefix", "");
-            row.includeYear = d.optBoolean("includeYear", false);
+            row.includeYear = d.optBoolean("includeYear", true);
             row.numberDigits = optIntOr(d, "numberDigits", 0);
             meta(row, version, hash, serverUpdatedAt);
             db.structureDao().upsertAdmissionNumberSettings(row);
@@ -742,6 +798,28 @@ public final class RowApplier {
             }
             meta(row, version, hash, serverUpdatedAt);
             db.accountDao().upsertDocuments(single(row));
+        } else if ("pathway_scores".equals(entity)) {
+            PathwayScoreEntity row = new PathwayScoreEntity();
+            row.learnerId = req(d, "learnerId"); row.yearId = req(d, "yearId");
+            row.termId = req(d, "termId");
+            row.artsSports = optDouble(d, "artsSports");
+            row.socialSciences = optDouble(d, "socialSciences");
+            row.stem = optDouble(d, "stem");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v4Dao().upsertPathwayScore(row);
+        } else if ("term_assessments".equals(entity)) {
+            TermAssessmentEntity row = new TermAssessmentEntity();
+            row.yearId = req(d, "yearId"); row.termId = req(d, "termId");
+            row.examId = req(d, "examId");
+            row.active = d.optBoolean("active", true);
+            meta(row, version, hash, serverUpdatedAt);
+            db.v4Dao().upsertTermAssessment(row);
+        } else if ("learner_year_placements".equals(entity)) {
+            LearnerYearPlacementEntity row = new LearnerYearPlacementEntity();
+            row.learnerId = req(d, "learnerId"); row.yearId = req(d, "yearId");
+            row.gradeId = req(d, "gradeId"); row.streamId = req(d, "streamId");
+            meta(row, version, hash, serverUpdatedAt);
+            db.v4Dao().upsertLearnerYearPlacement(row);
         } else if ("guardian_contacts".equals(entity)) {
             upsertGuardianContact(d, version, hash, serverUpdatedAt);
         } else {

@@ -14,7 +14,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 /**
- * Schema guard for the structured database v4 export.
+ * Schema guard for the structured database v5 export.
  *
  * The committed app/schemas/...MukuyuNativeDatabase/3.json is the previous
  * export. Version 4 adds nullable report-card presentation columns, so this
@@ -34,7 +34,7 @@ public final class MukuyuNativeSchemaGuardTest {
             MukuyuNativeDatabase.class);
 
     @Test
-    public void freshV4DatabaseIdentityHashAndReportSettingsMatchSchema() {
+    public void freshV5DatabaseIdentityHashAndReportSettingsMatchSchema() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         MukuyuNativeDatabase db = Room.inMemoryDatabaseBuilder(
                 context, MukuyuNativeDatabase.class)
@@ -42,7 +42,7 @@ public final class MukuyuNativeSchemaGuardTest {
             .build();
         try {
             SupportSQLiteDatabase sqlite = db.getOpenHelper().getWritableDatabase();
-            assertEquals(4, sqlite.getVersion());
+            assertEquals(5, sqlite.getVersion());
             try (Cursor cursor = sqlite.query(
                     "SELECT identity_hash FROM room_master_table WHERE id = 42")) {
                 assertTrue("room_master_table identity row must exist", cursor.moveToFirst());
@@ -50,13 +50,13 @@ public final class MukuyuNativeSchemaGuardTest {
                         cursor.getString(0) != null
                                 && !cursor.getString(0).isEmpty());
             }
-            // All 41 structured tables from the committed export must exist.
+            // All 44 structured tables from the committed export must exist.
             try (Cursor cursor = sqlite.query(
                     "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' "
                         + "AND name NOT LIKE 'sqlite_%' AND name != 'room_master_table' "
                         + "AND name != 'android_metadata'")) {
                 assertTrue(cursor.moveToFirst());
-                assertEquals(41, cursor.getInt(0));
+                assertEquals(44, cursor.getInt(0));
             }
             try (Cursor cursor = sqlite.query(
                     "PRAGMA table_info(`school_profile`)")) {
@@ -68,6 +68,9 @@ public final class MukuyuNativeSchemaGuardTest {
                 assertTrue(columns.contains("show_mark_levels"));
                 assertTrue(columns.contains("report_marks_color"));
                 assertTrue(columns.contains("report_exam_count"));
+                assertTrue(columns.contains("logo_data"));
+                assertTrue(columns.contains("report_level_colors"));
+                assertTrue(columns.contains("show_custom_remarks"));
             }
         } finally {
             db.close();
@@ -165,6 +168,63 @@ public final class MukuyuNativeSchemaGuardTest {
             }
         } finally {
             v3.close();
+            context.deleteDatabase(MIGRATION_DB);
+        }
+    }
+
+    @Test
+    public void migrate4To5PreservesOutboxAndPin() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation()
+                .getTargetContext();
+        context.deleteDatabase(MIGRATION_DB);
+        SupportSQLiteDatabase v4 = helper.createDatabase(MIGRATION_DB, 4);
+        v4.execSQL("INSERT INTO outbox_operations (operation_id,"
+                + " account_id, school_id, seq, entity, kind, entity_key,"
+                + " payload_json, state, attempts, origin,"
+                + " client_created_at, updated_at) VALUES ('op-1',"
+                + " 'acct-1', '', 1, 'daily_attendance', 'upsert',"
+                + " 'lrn-1|2026-12-20', '{}', 'pending', 0, 'device',"
+                + " '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')");
+        v4.execSQL("INSERT INTO offline_auth (id, account_id,"
+                + " verifier_salt, failed_attempts) VALUES ('auth-1',"
+                + " 'acct-1', 'synthetic-salt', 0)");
+        v4.close();
+        SupportSQLiteDatabase v5 = helper.runMigrationsAndValidate(
+                MIGRATION_DB, 5, true, MukuyuNativeDatabase.MIGRATION_4_5);
+        try {
+            assertEquals(5, v5.getVersion());
+            try (Cursor row = v5.query(
+                    "SELECT state, entity FROM outbox_operations"
+                            + " WHERE operation_id = 'op-1'")) {
+                assertTrue(row.moveToFirst());
+                assertEquals("pending", row.getString(0));
+                assertEquals("daily_attendance", row.getString(1));
+            }
+            try (Cursor row = v5.query(
+                    "SELECT verifier_salt FROM offline_auth"
+                            + " WHERE id = 'auth-1'")) {
+                assertTrue(row.moveToFirst());
+                assertEquals("synthetic-salt", row.getString(0));
+            }
+            try (Cursor tables = v5.query(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'"
+                            + " AND name IN ('pathway_scores',"
+                            + " 'term_assessments',"
+                            + " 'learner_year_placements')")) {
+                assertTrue(tables.moveToFirst());
+                assertEquals(3, tables.getInt(0));
+            }
+            try (Cursor cols = v5.query(
+                    "PRAGMA table_info(`daily_attendance`)")) {
+                java.util.Set<String> columns =
+                        new java.util.HashSet<String>();
+                int name = cols.getColumnIndex("name");
+                while (cols.moveToNext()) columns.add(cols.getString(name));
+                assertTrue(columns.contains("year_id"));
+                assertTrue(columns.contains("term_id"));
+            }
+        } finally {
+            v5.close();
             context.deleteDatabase(MIGRATION_DB);
         }
     }

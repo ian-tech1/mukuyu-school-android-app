@@ -71,9 +71,9 @@ public final class BootstrapValidationTest {
 
     @Test
     public void everyServerRegistryEntityIsMappedLocally() {
-        // Server registry v2 has 31 entities (20 v1 + 11 v2); every
+        // Server registry v4 has 34 entities; every
         // one must be mapped locally or bootstrap completeness fails.
-        assertEquals(31, SyncEntityRegistry.all().size());
+        assertEquals(34, SyncEntityRegistry.all().size());
         for (SyncEntityRegistry.EntityDef def
                 : SyncEntityRegistry.all().values()) {
             assertTrue(def.entity + " must be mapped", def.isMapped());

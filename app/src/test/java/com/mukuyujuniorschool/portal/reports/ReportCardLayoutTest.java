@@ -396,6 +396,9 @@ public final class ReportCardLayoutTest {
         bundle.generatedAtLabel = "21 Dec 2026, 19:26";
         bundle.branding.schoolName = "MUKUYU JUNIOR SCHOOL";
         bundle.branding.classTeacherLabel = "Mrs Jane Mary Doe";
+        bundle.branding.showCustomRemarks = true;
+        bundle.branding.showAttendance = true;
+        bundle.branding.showTeacherInitials = true;
         ReportCalculator.LearnerReport learnerReport =
                 report.forLearner("l1");
         bundle.toRender.add(learnerReport);
@@ -405,14 +408,16 @@ public final class ReportCardLayoutTest {
         assertTrue(card.showCustomRemarks);
         assertEquals("JMD", card.classTeacherInitials);
         assertTrue(card.showTeacherInitials);
-        assertEquals("Attendance 18/20, Conduct Good", card.footnote);
+        assertEquals("Attendance 18/20, Conduct Good, Class custom note",
+                card.footnote);
         String joined = String.join("\n",
                 texts(ReportCardLayout.build(card)));
         assertTrue(joined.contains("Custom maths praise"));
         assertTrue(joined.contains("Class custom note"));
         assertTrue(joined.contains("Head custom note"));
         assertTrue(joined.contains(
-                "Attendance 18/20, Conduct Good · Generated "
+                "Attendance 18/20, Conduct Good, Class custom note"
+                        + " · Generated "
                         + "21 Dec 2026, 19:26"));
         assertTrue(joined.contains("TEACHER INITIALS"));
     }

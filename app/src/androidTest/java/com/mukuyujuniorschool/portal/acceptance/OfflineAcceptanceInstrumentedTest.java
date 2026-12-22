@@ -456,7 +456,7 @@ public final class OfflineAcceptanceInstrumentedTest {
         register.put("l1", "present");
         register.put("l2", "absent");
         new AttendanceRepository(db, ACCOUNT, "school1")
-                .saveRegister("g1", "st1", today, register, today);
+                .saveRegister("g1", "st1", today, register, today, "y1", "t1");
         assertEquals(3, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
 
         // Restart proxy: close and reopen the same database file.
@@ -577,7 +577,7 @@ public final class OfflineAcceptanceInstrumentedTest {
         assignment.gradeId = "g1";
         assignment.streamId = "st1";
         assignment.subjectId = "s1";
-        assignment.kind = "subject";
+        assignment.kind = "subject_teacher";
         meta(assignment);
         database.accountDao().upsertAssignments(
                 Collections.singletonList(assignment));

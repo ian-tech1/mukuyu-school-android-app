@@ -1,0 +1,5971 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 5,
+    "identityHash": "e456442482ceb2f5ed98c4f76418724c",
+    "entities": [
+      {
+        "tableName": "grades",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `level` INTEGER, `report_title` TEXT, `sort_order` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "level",
+            "columnName": "level",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "reportTitle",
+            "columnName": "report_title",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_grades_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_grades_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "streams",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `grade_id` TEXT NOT NULL, `name` TEXT NOT NULL, `sort_order` INTEGER NOT NULL, `class_teacher_label` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`), FOREIGN KEY(`grade_id`) REFERENCES `grades`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "classTeacherLabel",
+            "columnName": "class_teacher_label",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_streams_grade_id_name",
+            "unique": false,
+            "columnNames": [
+              "grade_id",
+              "name"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_streams_grade_id_name` ON `${TABLE_NAME}` (`grade_id`, `name`)"
+          },
+          {
+            "name": "index_streams_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_streams_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "grades",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "grade_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "subjects",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `code` TEXT, `sort_order` INTEGER NOT NULL, `is_active` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "code",
+            "columnName": "code",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isActive",
+            "columnName": "is_active",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_subjects_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_subjects_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "exams",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sort_order` INTEGER NOT NULL, `is_active` INTEGER NOT NULL, `code` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isActive",
+            "columnName": "is_active",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "code",
+            "columnName": "code",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_exams_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_exams_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "academic_years",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `starts_on` TEXT, `ends_on` TEXT, `is_current` INTEGER NOT NULL, `sort_order` INTEGER NOT NULL DEFAULT 0, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startsOn",
+            "columnName": "starts_on",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "endsOn",
+            "columnName": "ends_on",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isCurrent",
+            "columnName": "is_current",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_academic_years_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_academic_years_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "terms",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `sort_order` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_terms_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_terms_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "term_dates",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `starts_on` TEXT, `ends_on` TEXT, `reporting_on` TEXT, `report_title` TEXT, `requirements` TEXT, `cat_note` TEXT, `greeting` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`year_id`, `term_id`), FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`term_id`) REFERENCES `terms`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startsOn",
+            "columnName": "starts_on",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "endsOn",
+            "columnName": "ends_on",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportingOn",
+            "columnName": "reporting_on",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportTitle",
+            "columnName": "report_title",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "requirements",
+            "columnName": "requirements",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "catNote",
+            "columnName": "cat_note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "greeting",
+            "columnName": "greeting",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "year_id",
+            "term_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_term_dates_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_term_dates_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "academic_years",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "year_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "terms",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "term_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "grading_bands",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `code` TEXT NOT NULL, `min_score` REAL, `max_score` REAL, `descriptor` TEXT, `sort_order` INTEGER NOT NULL, `points` INTEGER, `head_remark` TEXT, `class_remark` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "code",
+            "columnName": "code",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "minScore",
+            "columnName": "min_score",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "maxScore",
+            "columnName": "max_score",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "descriptor",
+            "columnName": "descriptor",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "points",
+            "columnName": "points",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "headRemark",
+            "columnName": "head_remark",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "classRemark",
+            "columnName": "class_remark",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_grading_bands_min_score",
+            "unique": false,
+            "columnNames": [
+              "min_score"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_grading_bands_min_score` ON `${TABLE_NAME}` (`min_score`)"
+          },
+          {
+            "name": "index_grading_bands_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_grading_bands_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "learners",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `full_name` TEXT NOT NULL, `admission_number` TEXT, `gender` TEXT, `date_of_birth` TEXT, `grade_id` TEXT NOT NULL, `stream_id` TEXT NOT NULL, `status` TEXT NOT NULL, `roll` TEXT, `cohort_year` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`), FOREIGN KEY(`grade_id`) REFERENCES `grades`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`stream_id`) REFERENCES `streams`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fullName",
+            "columnName": "full_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "admissionNumber",
+            "columnName": "admission_number",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "gender",
+            "columnName": "gender",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "dateOfBirth",
+            "columnName": "date_of_birth",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "stream_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "roll",
+            "columnName": "roll",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "cohortYear",
+            "columnName": "cohort_year",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_learners_grade_id_stream_id_full_name",
+            "unique": false,
+            "columnNames": [
+              "grade_id",
+              "stream_id",
+              "full_name"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_learners_grade_id_stream_id_full_name` ON `${TABLE_NAME}` (`grade_id`, `stream_id`, `full_name`)"
+          },
+          {
+            "name": "index_learners_admission_number",
+            "unique": false,
+            "columnNames": [
+              "admission_number"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_learners_admission_number` ON `${TABLE_NAME}` (`admission_number`)"
+          },
+          {
+            "name": "index_learners_full_name",
+            "unique": false,
+            "columnNames": [
+              "full_name"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_learners_full_name` ON `${TABLE_NAME}` (`full_name`)"
+          },
+          {
+            "name": "index_learners_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_learners_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "grades",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "grade_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "streams",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "stream_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "guardians",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `full_name` TEXT NOT NULL, `relationship` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fullName",
+            "columnName": "full_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relationship",
+            "columnName": "relationship",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_guardians_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_guardians_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "guardian_contacts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `guardian_id` TEXT NOT NULL, `learner_id` TEXT, `kind` TEXT NOT NULL, `value` TEXT NOT NULL, `is_primary` INTEGER NOT NULL, `preferred_channel` TEXT, `notes` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`), FOREIGN KEY(`guardian_id`) REFERENCES `guardians`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "guardianId",
+            "columnName": "guardian_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "value",
+            "columnName": "value",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isPrimary",
+            "columnName": "is_primary",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "preferredChannel",
+            "columnName": "preferred_channel",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_guardian_contacts_guardian_id",
+            "unique": false,
+            "columnNames": [
+              "guardian_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_guardian_contacts_guardian_id` ON `${TABLE_NAME}` (`guardian_id`)"
+          },
+          {
+            "name": "index_guardian_contacts_learner_id",
+            "unique": false,
+            "columnNames": [
+              "learner_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_guardian_contacts_learner_id` ON `${TABLE_NAME}` (`learner_id`)"
+          },
+          {
+            "name": "index_guardian_contacts_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_guardian_contacts_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "guardians",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "guardian_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "staff_directory",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `full_name` TEXT NOT NULL, `role` TEXT NOT NULL, `title` TEXT, `is_active` INTEGER NOT NULL, `is_deputy` INTEGER, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fullName",
+            "columnName": "full_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "role",
+            "columnName": "role",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isActive",
+            "columnName": "is_active",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isDeputy",
+            "columnName": "is_deputy",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_staff_directory_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_staff_directory_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "marks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learner_id` TEXT NOT NULL, `subject_id` TEXT NOT NULL, `exam_id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `score` REAL, `status` TEXT NOT NULL, `grade_id` TEXT, `stream_id` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `subject_id`, `exam_id`, `year_id`, `term_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`subject_id`) REFERENCES `subjects`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`exam_id`) REFERENCES `exams`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`term_id`) REFERENCES `terms`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "subjectId",
+            "columnName": "subject_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "examId",
+            "columnName": "exam_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "score",
+            "columnName": "score",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "stream_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "learner_id",
+            "subject_id",
+            "exam_id",
+            "year_id",
+            "term_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_marks_grade_id_stream_id_subject_id_exam_id_year_id_term_id",
+            "unique": false,
+            "columnNames": [
+              "grade_id",
+              "stream_id",
+              "subject_id",
+              "exam_id",
+              "year_id",
+              "term_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_marks_grade_id_stream_id_subject_id_exam_id_year_id_term_id` ON `${TABLE_NAME}` (`grade_id`, `stream_id`, `subject_id`, `exam_id`, `year_id`, `term_id`)"
+          },
+          {
+            "name": "index_marks_learner_id_year_id_term_id",
+            "unique": false,
+            "columnNames": [
+              "learner_id",
+              "year_id",
+              "term_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_marks_learner_id_year_id_term_id` ON `${TABLE_NAME}` (`learner_id`, `year_id`, `term_id`)"
+          },
+          {
+            "name": "index_marks_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_marks_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "learners",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "learner_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "subjects",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "subject_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "exams",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "exam_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "academic_years",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "year_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "terms",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "term_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "daily_attendance",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learner_id` TEXT NOT NULL, `attendance_date` TEXT NOT NULL, `status` TEXT NOT NULL, `note` TEXT, `grade_id` TEXT, `stream_id` TEXT, `year_id` TEXT, `term_id` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `attendance_date`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attendanceDate",
+            "columnName": "attendance_date",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "note",
+            "columnName": "note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "stream_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "learner_id",
+            "attendance_date"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_daily_attendance_attendance_date_stream_id",
+            "unique": false,
+            "columnNames": [
+              "attendance_date",
+              "stream_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_daily_attendance_attendance_date_stream_id` ON `${TABLE_NAME}` (`attendance_date`, `stream_id`)"
+          },
+          {
+            "name": "index_daily_attendance_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_daily_attendance_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "learners",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "learner_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "learner_term_notes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learner_id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `class_teacher_note` TEXT, `head_teacher_note` TEXT, `days_present` INTEGER, `days_expected` INTEGER, `conduct` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `year_id`, `term_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`term_id`) REFERENCES `terms`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "classTeacherNote",
+            "columnName": "class_teacher_note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "headTeacherNote",
+            "columnName": "head_teacher_note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "daysPresent",
+            "columnName": "days_present",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "daysExpected",
+            "columnName": "days_expected",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "conduct",
+            "columnName": "conduct",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "learner_id",
+            "year_id",
+            "term_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_learner_term_notes_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_learner_term_notes_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "learners",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "learner_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "academic_years",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "year_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "terms",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "term_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "subject_remarks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learner_id` TEXT NOT NULL, `subject_id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `remark` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `subject_id`, `year_id`, `term_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`subject_id`) REFERENCES `subjects`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`term_id`) REFERENCES `terms`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "subjectId",
+            "columnName": "subject_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "remark",
+            "columnName": "remark",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "learner_id",
+            "subject_id",
+            "year_id",
+            "term_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_subject_remarks_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_subject_remarks_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "learners",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "learner_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "subjects",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "subject_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "academic_years",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "year_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "terms",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "term_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "mark_controls",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `exam_id` TEXT NOT NULL, `entry_open` INTEGER NOT NULL, `edit_open` INTEGER NOT NULL, `deadline_at` TEXT, `approved` INTEGER NOT NULL, `reason` TEXT, `admins_can_enter` INTEGER, `subject_teachers_can_enter` INTEGER, `class_teachers_can_enter` INTEGER, `class_teachers_all_subjects` INTEGER, `admins_can_view_marks` INTEGER, `subject_teachers_can_view_marks` INTEGER, `class_teachers_can_view_marks` INTEGER, `admins_can_edit_locked` INTEGER, `subject_teachers_can_edit_locked` INTEGER, `class_teachers_can_edit_locked` INTEGER, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`year_id`, `term_id`, `exam_id`), FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`term_id`) REFERENCES `terms`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`exam_id`) REFERENCES `exams`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "examId",
+            "columnName": "exam_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entryOpen",
+            "columnName": "entry_open",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "editOpen",
+            "columnName": "edit_open",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deadlineAt",
+            "columnName": "deadline_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "approved",
+            "columnName": "approved",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "reason",
+            "columnName": "reason",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "adminsCanEnter",
+            "columnName": "admins_can_enter",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "subjectTeachersCanEnter",
+            "columnName": "subject_teachers_can_enter",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "classTeachersCanEnter",
+            "columnName": "class_teachers_can_enter",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "classTeachersAllSubjects",
+            "columnName": "class_teachers_all_subjects",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "adminsCanViewMarks",
+            "columnName": "admins_can_view_marks",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "subjectTeachersCanViewMarks",
+            "columnName": "subject_teachers_can_view_marks",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "classTeachersCanViewMarks",
+            "columnName": "class_teachers_can_view_marks",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "adminsCanEditLocked",
+            "columnName": "admins_can_edit_locked",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "subjectTeachersCanEditLocked",
+            "columnName": "subject_teachers_can_edit_locked",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "classTeachersCanEditLocked",
+            "columnName": "class_teachers_can_edit_locked",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "year_id",
+            "term_id",
+            "exam_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_mark_controls_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_mark_controls_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "academic_years",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "year_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "terms",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "term_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "exams",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "exam_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "school_profile",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `motto` TEXT, `address` TEXT, `phone` TEXT, `email` TEXT, `logo_ref` TEXT, `po_box` TEXT, `mission` TEXT, `vision` TEXT, `head_teacher` TEXT, `dos` TEXT, `location` TEXT, `academic_year` TEXT, `term_name` TEXT, `report_title` TEXT, `closing_date` TEXT, `resumption_date` TEXT, `cat_note` TEXT, `active_year_id` TEXT, `active_term_id` TEXT, `show_remarks` INTEGER, `show_positions` INTEGER, `show_chart` INTEGER, `show_subject_rank` INTEGER, `show_subject_teacher_initials` INTEGER, `show_teacher_initials` INTEGER, `show_mark_levels` INTEGER, `show_mark_points` INTEGER, `report_exam_count` INTEGER, `report_marks_color` TEXT, `report_total_marks_color` TEXT, `report_points_color` TEXT, `report_levels_color` TEXT, `report_position_color` TEXT, `report_cat_position_color` TEXT, `requirements` TEXT, `greeting` TEXT, `home_note` TEXT, `public_base_url` TEXT, `logo_data` TEXT, `show_qr` INTEGER, `show_subject_spotlight` INTEGER, `show_previous_term` INTEGER, `show_attendance` INTEGER, `show_custom_remarks` INTEGER, `term1_color` TEXT, `term2_color` TEXT, `term3_color` TEXT, `underline_cat_positions` INTEGER, `cat_position_line_style` TEXT, `report_level_colors` TEXT, `report_primary_domain` TEXT, `report_backup_domain` TEXT, `show_report_links_on_card` INTEGER, `show_report_primary_link` INTEGER, `show_report_backup_link` INTEGER, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "motto",
+            "columnName": "motto",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "address",
+            "columnName": "address",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "phone",
+            "columnName": "phone",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "email",
+            "columnName": "email",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "logoRef",
+            "columnName": "logo_ref",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "poBox",
+            "columnName": "po_box",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "mission",
+            "columnName": "mission",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "vision",
+            "columnName": "vision",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "headTeacher",
+            "columnName": "head_teacher",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "dos",
+            "columnName": "dos",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "location",
+            "columnName": "location",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "academicYear",
+            "columnName": "academic_year",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "termName",
+            "columnName": "term_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportTitle",
+            "columnName": "report_title",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "closingDate",
+            "columnName": "closing_date",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "resumptionDate",
+            "columnName": "resumption_date",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "catNote",
+            "columnName": "cat_note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "activeYearId",
+            "columnName": "active_year_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "activeTermId",
+            "columnName": "active_term_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "showRemarks",
+            "columnName": "show_remarks",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showPositions",
+            "columnName": "show_positions",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showChart",
+            "columnName": "show_chart",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showSubjectRank",
+            "columnName": "show_subject_rank",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showSubjectTeacherInitials",
+            "columnName": "show_subject_teacher_initials",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showTeacherInitials",
+            "columnName": "show_teacher_initials",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showMarkLevels",
+            "columnName": "show_mark_levels",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showMarkPoints",
+            "columnName": "show_mark_points",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "reportExamCount",
+            "columnName": "report_exam_count",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "reportMarksColor",
+            "columnName": "report_marks_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportTotalMarksColor",
+            "columnName": "report_total_marks_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportPointsColor",
+            "columnName": "report_points_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportLevelsColor",
+            "columnName": "report_levels_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportPositionColor",
+            "columnName": "report_position_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportCatPositionColor",
+            "columnName": "report_cat_position_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "requirements",
+            "columnName": "requirements",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "greeting",
+            "columnName": "greeting",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "homeNote",
+            "columnName": "home_note",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "publicBaseUrl",
+            "columnName": "public_base_url",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "logoData",
+            "columnName": "logo_data",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "showQr",
+            "columnName": "show_qr",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showSubjectSpotlight",
+            "columnName": "show_subject_spotlight",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showPreviousTerm",
+            "columnName": "show_previous_term",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showAttendance",
+            "columnName": "show_attendance",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showCustomRemarks",
+            "columnName": "show_custom_remarks",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "term1Color",
+            "columnName": "term1_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "term2Color",
+            "columnName": "term2_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "term3Color",
+            "columnName": "term3_color",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "underlineCatPositions",
+            "columnName": "underline_cat_positions",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "catPositionLineStyle",
+            "columnName": "cat_position_line_style",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportLevelColors",
+            "columnName": "report_level_colors",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportPrimaryDomain",
+            "columnName": "report_primary_domain",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "reportBackupDomain",
+            "columnName": "report_backup_domain",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "showReportLinksOnCard",
+            "columnName": "show_report_links_on_card",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showReportPrimaryLink",
+            "columnName": "show_report_primary_link",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "showReportBackupLink",
+            "columnName": "show_report_backup_link",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_school_profile_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_school_profile_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "account_profile",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `full_name` TEXT NOT NULL, `role` TEXT NOT NULL, `email` TEXT, `learner_id` TEXT, `is_deputy` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fullName",
+            "columnName": "full_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "role",
+            "columnName": "role",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "email",
+            "columnName": "email",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isDeputy",
+            "columnName": "is_deputy",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_account_profile_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_account_profile_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "permission_snapshot",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `capabilities_json` TEXT NOT NULL, `data_scope_version` TEXT NOT NULL, `capability_version` TEXT NOT NULL, `captured_at` TEXT, `expires_at` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "capabilitiesJson",
+            "columnName": "capabilities_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dataScopeVersion",
+            "columnName": "data_scope_version",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "capabilityVersion",
+            "columnName": "capability_version",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "capturedAt",
+            "columnName": "captured_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "expiresAt",
+            "columnName": "expires_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_permission_snapshot_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_permission_snapshot_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "assignments",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `staff_id` TEXT NOT NULL, `grade_id` TEXT, `stream_id` TEXT, `subject_id` TEXT, `kind` TEXT NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "staffId",
+            "columnName": "staff_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "stream_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "subjectId",
+            "columnName": "subject_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_assignments_staff_id",
+            "unique": false,
+            "columnNames": [
+              "staff_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_assignments_staff_id` ON `${TABLE_NAME}` (`staff_id`)"
+          },
+          {
+            "name": "index_assignments_grade_id_stream_id_subject_id",
+            "unique": false,
+            "columnNames": [
+              "grade_id",
+              "stream_id",
+              "subject_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_assignments_grade_id_stream_id_subject_id` ON `${TABLE_NAME}` (`grade_id`, `stream_id`, `subject_id`)"
+          },
+          {
+            "name": "index_assignments_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_assignments_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "parent_links",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learner_id` TEXT NOT NULL, `relationship` TEXT NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`account_id`, `learner_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relationship",
+            "columnName": "relationship",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "account_id",
+            "learner_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_parent_links_learner_id",
+            "unique": false,
+            "columnNames": [
+              "learner_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_parent_links_learner_id` ON `${TABLE_NAME}` (`learner_id`)"
+          },
+          {
+            "name": "index_parent_links_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_parent_links_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "learners",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "learner_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "notifications",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `body` TEXT, `audience` TEXT, `learner_id` TEXT, `published_at` TEXT, `is_read` INTEGER NOT NULL, `from_user` TEXT, `to_role` TEXT, `to_user` TEXT, `kind` TEXT, `scope_label` TEXT, `created_at` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "body",
+            "columnName": "body",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "audience",
+            "columnName": "audience",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "publishedAt",
+            "columnName": "published_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "isRead",
+            "columnName": "is_read",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fromUser",
+            "columnName": "from_user",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "toRole",
+            "columnName": "to_role",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "toUser",
+            "columnName": "to_user",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "scopeLabel",
+            "columnName": "scope_label",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_notifications_published_at",
+            "unique": false,
+            "columnNames": [
+              "published_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_notifications_published_at` ON `${TABLE_NAME}` (`published_at`)"
+          },
+          {
+            "name": "index_notifications_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_notifications_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "documents",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `kind` TEXT NOT NULL, `title` TEXT NOT NULL, `learner_id` TEXT, `local_path` TEXT, `size_bytes` INTEGER NOT NULL, `sha256` TEXT, `generated_at` TEXT, `filename` TEXT, `mime_type` TEXT, `content_hash` TEXT, `visibility` TEXT, `uploaded_by` TEXT, `created_at` TEXT, `cached_at` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localPath",
+            "columnName": "local_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sizeBytes",
+            "columnName": "size_bytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sha256",
+            "columnName": "sha256",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "generatedAt",
+            "columnName": "generated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "filename",
+            "columnName": "filename",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "mimeType",
+            "columnName": "mime_type",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "contentHash",
+            "columnName": "content_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "visibility",
+            "columnName": "visibility",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "uploadedBy",
+            "columnName": "uploaded_by",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "cachedAt",
+            "columnName": "cached_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_documents_learner_id_kind",
+            "unique": false,
+            "columnNames": [
+              "learner_id",
+              "kind"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_documents_learner_id_kind` ON `${TABLE_NAME}` (`learner_id`, `kind`)"
+          },
+          {
+            "name": "index_documents_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_documents_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "sync_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `school_id` TEXT NOT NULL, `epoch` TEXT, `cursor_seq` INTEGER NOT NULL, `bootstrap_cursor` TEXT, `bootstrap_complete` INTEGER NOT NULL, `data_scope_version` TEXT, `last_successful_sync_at` TEXT, `last_attempt_at` TEXT, `last_error_code` TEXT, `last_error_message` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "epoch",
+            "columnName": "epoch",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "cursorSeq",
+            "columnName": "cursor_seq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bootstrapCursor",
+            "columnName": "bootstrap_cursor",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "bootstrapComplete",
+            "columnName": "bootstrap_complete",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dataScopeVersion",
+            "columnName": "data_scope_version",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSuccessfulSyncAt",
+            "columnName": "last_successful_sync_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastAttemptAt",
+            "columnName": "last_attempt_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastErrorCode",
+            "columnName": "last_error_code",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastErrorMessage",
+            "columnName": "last_error_message",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "outbox_operations",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`operation_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `school_id` TEXT NOT NULL, `seq` INTEGER NOT NULL, `entity` TEXT NOT NULL, `kind` TEXT NOT NULL, `entity_key` TEXT NOT NULL, `base_version` INTEGER, `base_hash` TEXT, `payload_json` TEXT NOT NULL, `depends_on` TEXT, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `next_attempt_at` TEXT, `claimed_at` TEXT, `last_error_code` TEXT, `last_error_message` TEXT, `origin` TEXT NOT NULL, `client_created_at` TEXT NOT NULL, `updated_at` TEXT NOT NULL, PRIMARY KEY(`operation_id`))",
+        "fields": [
+          {
+            "fieldPath": "operationId",
+            "columnName": "operation_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "seq",
+            "columnName": "seq",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entity",
+            "columnName": "entity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "kind",
+            "columnName": "kind",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entityKey",
+            "columnName": "entity_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "baseVersion",
+            "columnName": "base_version",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "payloadJson",
+            "columnName": "payload_json",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dependsOn",
+            "columnName": "depends_on",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attempts",
+            "columnName": "attempts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nextAttemptAt",
+            "columnName": "next_attempt_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "claimedAt",
+            "columnName": "claimed_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastErrorCode",
+            "columnName": "last_error_code",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastErrorMessage",
+            "columnName": "last_error_message",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "origin",
+            "columnName": "origin",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "clientCreatedAt",
+            "columnName": "client_created_at",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "operation_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_outbox_operations_state_seq",
+            "unique": false,
+            "columnNames": [
+              "state",
+              "seq"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_outbox_operations_state_seq` ON `${TABLE_NAME}` (`state`, `seq`)"
+          },
+          {
+            "name": "index_outbox_operations_entity_entity_key",
+            "unique": false,
+            "columnNames": [
+              "entity",
+              "entity_key"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_outbox_operations_entity_entity_key` ON `${TABLE_NAME}` (`entity`, `entity_key`)"
+          }
+        ]
+      },
+      {
+        "tableName": "conflicts",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `operation_id` TEXT NOT NULL, `entity` TEXT NOT NULL, `entity_key` TEXT NOT NULL, `base_json` TEXT, `local_json` TEXT, `server_json` TEXT, `server_version` INTEGER, `server_hash` TEXT, `server_changed_by` TEXT, `state` TEXT NOT NULL, `created_at` TEXT NOT NULL, `resolved_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "operationId",
+            "columnName": "operation_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entity",
+            "columnName": "entity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entityKey",
+            "columnName": "entity_key",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "baseJson",
+            "columnName": "base_json",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localJson",
+            "columnName": "local_json",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "serverJson",
+            "columnName": "server_json",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "serverChangedBy",
+            "columnName": "server_changed_by",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resolvedAt",
+            "columnName": "resolved_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_conflicts_state",
+            "unique": false,
+            "columnNames": [
+              "state"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_conflicts_state` ON `${TABLE_NAME}` (`state`)"
+          }
+        ]
+      },
+      {
+        "tableName": "offline_auth",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `verifier_salt` TEXT, `verifier_params_json` TEXT, `wrapped_key` TEXT, `failed_attempts` INTEGER NOT NULL, `locked_until` TEXT, `grant_valid_until` TEXT, `enrolled_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verifierSalt",
+            "columnName": "verifier_salt",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "verifierParamsJson",
+            "columnName": "verifier_params_json",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "wrappedKey",
+            "columnName": "wrapped_key",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "failedAttempts",
+            "columnName": "failed_attempts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lockedUntil",
+            "columnName": "locked_until",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "grantValidUntil",
+            "columnName": "grant_valid_until",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "enrolledAt",
+            "columnName": "enrolled_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "device_enrolment",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `school_id` TEXT NOT NULL, `device_id` TEXT, `installation_id_hash` TEXT, `token_cipher` TEXT, `token_expires_at` TEXT, `grant_id` TEXT, `grant_valid_until` TEXT, `enrolled_at` TEXT, `revoked_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "deviceId",
+            "columnName": "device_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "installationIdHash",
+            "columnName": "installation_id_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tokenCipher",
+            "columnName": "token_cipher",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tokenExpiresAt",
+            "columnName": "token_expires_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "grantId",
+            "columnName": "grant_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "grantValidUntil",
+            "columnName": "grant_valid_until",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "enrolledAt",
+            "columnName": "enrolled_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "revokedAt",
+            "columnName": "revoked_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "legacy_import_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `legacy_actor_hash` TEXT, `state` TEXT NOT NULL, `detail` TEXT, `gen1_total` INTEGER NOT NULL, `gen1_imported` INTEGER NOT NULL, `gen2_total` INTEGER NOT NULL, `gen2_imported` INTEGER NOT NULL, `snapshot_rows` INTEGER NOT NULL, `started_at` TEXT, `updated_at` TEXT, `completed_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "legacyActorHash",
+            "columnName": "legacy_actor_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "detail",
+            "columnName": "detail",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "gen1Total",
+            "columnName": "gen1_total",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gen1Imported",
+            "columnName": "gen1_imported",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gen2Total",
+            "columnName": "gen2_total",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gen2Imported",
+            "columnName": "gen2_imported",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "snapshotRows",
+            "columnName": "snapshot_rows",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startedAt",
+            "columnName": "started_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "completedAt",
+            "columnName": "completed_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "admission_number_settings",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `prefix` TEXT NOT NULL, `include_year` INTEGER NOT NULL, `number_digits` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "prefix",
+            "columnName": "prefix",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "includeYear",
+            "columnName": "include_year",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "numberDigits",
+            "columnName": "number_digits",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_admission_number_settings_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_admission_number_settings_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "timetable_periods",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `label` TEXT NOT NULL, `start_time` TEXT NOT NULL, `end_time` TEXT NOT NULL, `sort_order` INTEGER NOT NULL, `is_break` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "label",
+            "columnName": "label",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "startTime",
+            "columnName": "start_time",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "endTime",
+            "columnName": "end_time",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sortOrder",
+            "columnName": "sort_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isBreak",
+            "columnName": "is_break",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_timetable_periods_year_id_term_id_sort_order",
+            "unique": false,
+            "columnNames": [
+              "year_id",
+              "term_id",
+              "sort_order"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_timetable_periods_year_id_term_id_sort_order` ON `${TABLE_NAME}` (`year_id`, `term_id`, `sort_order`)"
+          },
+          {
+            "name": "index_timetable_periods_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_timetable_periods_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "timetable_entries",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `day_of_week` INTEGER NOT NULL, `period_id` TEXT NOT NULL, `grade_id` TEXT NOT NULL, `stream_id` TEXT, `subject_id` TEXT NOT NULL, `teacher_user_id` TEXT NOT NULL, `room` TEXT, `notes` TEXT, `block_length` INTEGER NOT NULL, `locked` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dayOfWeek",
+            "columnName": "day_of_week",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "periodId",
+            "columnName": "period_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "stream_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "subjectId",
+            "columnName": "subject_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "teacherUserId",
+            "columnName": "teacher_user_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "room",
+            "columnName": "room",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "blockLength",
+            "columnName": "block_length",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "locked",
+            "columnName": "locked",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_timetable_entries_year_id_term_id_day_of_week",
+            "unique": false,
+            "columnNames": [
+              "year_id",
+              "term_id",
+              "day_of_week"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_timetable_entries_year_id_term_id_day_of_week` ON `${TABLE_NAME}` (`year_id`, `term_id`, `day_of_week`)"
+          },
+          {
+            "name": "index_timetable_entries_grade_id_stream_id",
+            "unique": false,
+            "columnNames": [
+              "grade_id",
+              "stream_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_timetable_entries_grade_id_stream_id` ON `${TABLE_NAME}` (`grade_id`, `stream_id`)"
+          },
+          {
+            "name": "index_timetable_entries_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_timetable_entries_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "homework_tasks",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `instructions` TEXT, `subject_id` TEXT NOT NULL, `grade_id` TEXT NOT NULL, `stream_id` TEXT, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `due_date` TEXT, `assigned_by` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "instructions",
+            "columnName": "instructions",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "subjectId",
+            "columnName": "subject_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "stream_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "dueDate",
+            "columnName": "due_date",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "assignedBy",
+            "columnName": "assigned_by",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_homework_tasks_due_date",
+            "unique": false,
+            "columnNames": [
+              "due_date"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_homework_tasks_due_date` ON `${TABLE_NAME}` (`due_date`)"
+          },
+          {
+            "name": "index_homework_tasks_grade_id_stream_id",
+            "unique": false,
+            "columnNames": [
+              "grade_id",
+              "stream_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_homework_tasks_grade_id_stream_id` ON `${TABLE_NAME}` (`grade_id`, `stream_id`)"
+          },
+          {
+            "name": "index_homework_tasks_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_homework_tasks_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "homework_progress",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`task_id` TEXT NOT NULL, `learner_id` TEXT NOT NULL, `status` TEXT NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`task_id`, `learner_id`))",
+        "fields": [
+          {
+            "fieldPath": "taskId",
+            "columnName": "task_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "task_id",
+            "learner_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_homework_progress_learner_id",
+            "unique": false,
+            "columnNames": [
+              "learner_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_homework_progress_learner_id` ON `${TABLE_NAME}` (`learner_id`)"
+          },
+          {
+            "name": "index_homework_progress_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_homework_progress_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "school_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `title` TEXT NOT NULL, `event_date` TEXT, `audience` TEXT, `venue` TEXT, `details` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "eventDate",
+            "columnName": "event_date",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "audience",
+            "columnName": "audience",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "venue",
+            "columnName": "venue",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "details",
+            "columnName": "details",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_school_events_event_date",
+            "unique": false,
+            "columnNames": [
+              "event_date"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_school_events_event_date` ON `${TABLE_NAME}` (`event_date`)"
+          },
+          {
+            "name": "index_school_events_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_school_events_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "textbook_assignments",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `learner_id` TEXT NOT NULL, `title` TEXT NOT NULL, `author` TEXT, `subject_id` TEXT, `due_date` TEXT, `notes` TEXT, `assigned_by` TEXT, `assignment_group_id` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "author",
+            "columnName": "author",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "subjectId",
+            "columnName": "subject_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "dueDate",
+            "columnName": "due_date",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "notes",
+            "columnName": "notes",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "assignedBy",
+            "columnName": "assigned_by",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "assignmentGroupId",
+            "columnName": "assignment_group_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_textbook_assignments_learner_id",
+            "unique": false,
+            "columnNames": [
+              "learner_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_textbook_assignments_learner_id` ON `${TABLE_NAME}` (`learner_id`)"
+          },
+          {
+            "name": "index_textbook_assignments_due_date",
+            "unique": false,
+            "columnNames": [
+              "due_date"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_textbook_assignments_due_date` ON `${TABLE_NAME}` (`due_date`)"
+          },
+          {
+            "name": "index_textbook_assignments_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_textbook_assignments_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "notification_recipients",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`notification_id` TEXT NOT NULL, `user_id` TEXT NOT NULL, `read_at` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`notification_id`, `user_id`))",
+        "fields": [
+          {
+            "fieldPath": "notificationId",
+            "columnName": "notification_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userId",
+            "columnName": "user_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "readAt",
+            "columnName": "read_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "notification_id",
+            "user_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_notification_recipients_user_id",
+            "unique": false,
+            "columnNames": [
+              "user_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_notification_recipients_user_id` ON `${TABLE_NAME}` (`user_id`)"
+          },
+          {
+            "name": "index_notification_recipients_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_notification_recipients_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "parent_meeting_requests",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `learner_id` TEXT NOT NULL, `parent_user_id` TEXT NOT NULL, `topic` TEXT, `preferred_method` TEXT, `preferred_date` TEXT, `status` TEXT NOT NULL, `staff_response` TEXT, `created_at` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "parentUserId",
+            "columnName": "parent_user_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "topic",
+            "columnName": "topic",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "preferredMethod",
+            "columnName": "preferred_method",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "preferredDate",
+            "columnName": "preferred_date",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "staffResponse",
+            "columnName": "staff_response",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_parent_meeting_requests_status_preferred_date",
+            "unique": false,
+            "columnNames": [
+              "status",
+              "preferred_date"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_parent_meeting_requests_status_preferred_date` ON `${TABLE_NAME}` (`status`, `preferred_date`)"
+          },
+          {
+            "name": "index_parent_meeting_requests_learner_id",
+            "unique": false,
+            "columnNames": [
+              "learner_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_parent_meeting_requests_learner_id` ON `${TABLE_NAME}` (`learner_id`)"
+          },
+          {
+            "name": "index_parent_meeting_requests_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_parent_meeting_requests_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "qr_parent_feedback",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `learner_id` TEXT, `parent_name` TEXT, `teacher_user_id` TEXT, `teacher_user_ids_json` TEXT, `recipient_scope` TEXT, `message` TEXT, `status` TEXT NOT NULL, `staff_reply` TEXT, `created_at` TEXT, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "parentName",
+            "columnName": "parent_name",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "teacherUserId",
+            "columnName": "teacher_user_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "teacherUserIdsJson",
+            "columnName": "teacher_user_ids_json",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "recipientScope",
+            "columnName": "recipient_scope",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "message",
+            "columnName": "message",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "staffReply",
+            "columnName": "staff_reply",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_qr_parent_feedback_status_created_at",
+            "unique": false,
+            "columnNames": [
+              "status",
+              "created_at"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_qr_parent_feedback_status_created_at` ON `${TABLE_NAME}` (`status`, `created_at`)"
+          },
+          {
+            "name": "index_qr_parent_feedback_learner_id",
+            "unique": false,
+            "columnNames": [
+              "learner_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_qr_parent_feedback_learner_id` ON `${TABLE_NAME}` (`learner_id`)"
+          },
+          {
+            "name": "index_qr_parent_feedback_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_qr_parent_feedback_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ]
+      },
+      {
+        "tableName": "document_uploads",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `title` TEXT NOT NULL, `filename` TEXT NOT NULL, `mime_type` TEXT, `size_bytes` INTEGER NOT NULL, `sha256` TEXT, `visibility` TEXT NOT NULL, `learner_id` TEXT, `local_path` TEXT NOT NULL, `state` TEXT NOT NULL, `attempts` INTEGER NOT NULL, `next_attempt_at` TEXT, `last_error` TEXT, `created_at` TEXT, `updated_at` TEXT, PRIMARY KEY(`id`))",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "title",
+            "columnName": "title",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "filename",
+            "columnName": "filename",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mimeType",
+            "columnName": "mime_type",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sizeBytes",
+            "columnName": "size_bytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sha256",
+            "columnName": "sha256",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "visibility",
+            "columnName": "visibility",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localPath",
+            "columnName": "local_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "state",
+            "columnName": "state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "attempts",
+            "columnName": "attempts",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nextAttemptAt",
+            "columnName": "next_attempt_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastError",
+            "columnName": "last_error",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "createdAt",
+            "columnName": "created_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "updatedAt",
+            "columnName": "updated_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_document_uploads_account_id_state",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "state"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_document_uploads_account_id_state` ON `${TABLE_NAME}` (`account_id`, `state`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pathway_scores",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learner_id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `arts_sports` REAL, `social_sciences` REAL, `stem` REAL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `year_id`, `term_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "artsSports",
+            "columnName": "arts_sports",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "socialSciences",
+            "columnName": "social_sciences",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "stem",
+            "columnName": "stem",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "learner_id",
+            "year_id",
+            "term_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pathway_scores_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pathway_scores_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "learners",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "learner_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "term_assessments",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`year_id` TEXT NOT NULL, `term_id` TEXT NOT NULL, `exam_id` TEXT NOT NULL, `active` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`year_id`, `term_id`, `exam_id`), FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`term_id`) REFERENCES `terms`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`exam_id`) REFERENCES `exams`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "termId",
+            "columnName": "term_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "examId",
+            "columnName": "exam_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "active",
+            "columnName": "active",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "year_id",
+            "term_id",
+            "exam_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_term_assessments_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_term_assessments_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "academic_years",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "year_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "terms",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "term_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "exams",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "exam_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      },
+      {
+        "tableName": "learner_year_placements",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`learner_id` TEXT NOT NULL, `year_id` TEXT NOT NULL, `grade_id` TEXT NOT NULL, `stream_id` TEXT NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`learner_id`, `year_id`), FOREIGN KEY(`learner_id`) REFERENCES `learners`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT , FOREIGN KEY(`year_id`) REFERENCES `academic_years`(`id`) ON UPDATE NO ACTION ON DELETE RESTRICT )",
+        "fields": [
+          {
+            "fieldPath": "learnerId",
+            "columnName": "learner_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "yearId",
+            "columnName": "year_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "gradeId",
+            "columnName": "grade_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "streamId",
+            "columnName": "stream_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schoolId",
+            "columnName": "school_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountId",
+            "columnName": "account_id",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverVersion",
+            "columnName": "server_version",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverHash",
+            "columnName": "server_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "baseHash",
+            "columnName": "base_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "syncState",
+            "columnName": "sync_state",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isTombstone",
+            "columnName": "is_tombstone",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "serverUpdatedAt",
+            "columnName": "server_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "localUpdatedAt",
+            "columnName": "local_updated_at",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSyncedAt",
+            "columnName": "last_synced_at",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "learner_id",
+            "year_id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_learner_year_placements_year_id_grade_id_stream_id",
+            "unique": false,
+            "columnNames": [
+              "year_id",
+              "grade_id",
+              "stream_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_learner_year_placements_year_id_grade_id_stream_id` ON `${TABLE_NAME}` (`year_id`, `grade_id`, `stream_id`)"
+          },
+          {
+            "name": "index_learner_year_placements_account_id_is_tombstone",
+            "unique": false,
+            "columnNames": [
+              "account_id",
+              "is_tombstone"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_learner_year_placements_account_id_is_tombstone` ON `${TABLE_NAME}` (`account_id`, `is_tombstone`)"
+          }
+        ],
+        "foreignKeys": [
+          {
+            "table": "learners",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "learner_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          },
+          {
+            "table": "academic_years",
+            "onDelete": "RESTRICT",
+            "onUpdate": "NO ACTION",
+            "columns": [
+              "year_id"
+            ],
+            "referencedColumns": [
+              "id"
+            ]
+          }
+        ]
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e456442482ceb2f5ed98c4f76418724c')"
+    ]
+  }
+}

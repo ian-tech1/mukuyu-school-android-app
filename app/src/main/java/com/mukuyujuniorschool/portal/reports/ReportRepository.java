@@ -67,16 +67,45 @@ public final class ReportRepository {
         public String poBox;
         public String vision;
         public String mission;
-        public boolean showRemarks = true;
-        public boolean showPositions = true;
-        public boolean showChart = true;
-        public boolean showSubjectRank = true;
-        public boolean showSubjectTeacherInitials = true;
-        /** Legacy report cards showed available teacher initials by default. */
-        public boolean showTeacherInitials = true;
+        // Defaults are the website null-consumption defaults
+        // (audit section 4.1): Boolean(x) flags default false,
+        // !== false flags default true, exam count defaults 2.
+        public boolean showRemarks;
+        public boolean showPositions;
+        public boolean showChart;
+        public boolean showSubjectRank;
+        public boolean showSubjectTeacherInitials;
+        public boolean showTeacherInitials;
         public boolean showMarkLevels = true;
         public boolean showMarkPoints;
-        public int reportExamCount;
+        public boolean showSubjectSpotlight;
+        public boolean showPreviousTerm;
+        public boolean showAttendance;
+        public boolean showCustomRemarks;
+        public boolean underlineCatPositions = true;
+        public String catPositionLineStyle = "solid";
+        /** Stored only, never rendered (QR/link decision deferred). */
+        public boolean showQr;
+        public boolean showReportLinksOnCard = true;
+        public boolean showReportPrimaryLink = true;
+        public boolean showReportBackupLink = true;
+        public String publicBaseUrl;
+        public String reportPrimaryDomain;
+        public String reportBackupDomain;
+        public String logoData;
+        public String requirements;
+        public String greeting;
+        public String homeNote;
+        public String term1Color;
+        public String term2Color;
+        public String term3Color;
+        /** Raw reportLevelColors JSON object text, or null. */
+        public String reportLevelColors;
+        /** Selected term id, for term-colour choice. */
+        public String termId;
+        /** Term sort (1/2/3) when known, for term-colour choice. */
+        public int termSort;
+        public int reportExamCount = 2;
         public String reportMarksColor;
         public String reportTotalMarksColor;
         public String reportPointsColor;
@@ -94,7 +123,10 @@ public final class ReportRepository {
         /** Synced staff initials for the class teacher, when the
          *  assignment + staff directory identify them. */
         public String classTeacherInitials;
-        /** learnerId -> KJSEA pathway estimate (absent when no data). */
+        /** learnerId -> previous-term mean (absent when no data). */
+        public final java.util.Map<String, Double> previousMeanByLearner =
+                new java.util.LinkedHashMap<String, Double>();
+        /** learnerId -> KJSEA pathway (official overrides estimate). */
         public final java.util.Map<String, PathwayCalculator.Estimate>
                 pathwayByLearner =
                 new java.util.LinkedHashMap<String, PathwayCalculator.Estimate>();
@@ -256,6 +288,38 @@ public final class ReportRepository {
             examNames.append(exam.name);
         }
 
+        // term_assessments (registry v4): when the period has a
+        // configured CAT set, only active exams are report exams
+        // (website activeExamsForPeriod); none configured = all.
+        try {
+            java.util.List<com.mukuyujuniorschool.portal.structured
+                    .TermAssessmentEntity> configured = db.v4Dao()
+                    .termAssessments(accountId, period.yearId, period.termId);
+            if (!configured.isEmpty()) {
+                java.util.Set<String> activeIds = new HashSet<String>();
+                for (com.mukuyujuniorschool.portal.structured
+                        .TermAssessmentEntity row : configured) {
+                    if (row.active) activeIds.add(row.examId);
+                }
+                List<ReportCalculator.Exam> filtered =
+                        new ArrayList<ReportCalculator.Exam>();
+                for (ReportCalculator.Exam exam : exams) {
+                    if (activeIds.contains(exam.id)) filtered.add(exam);
+                }
+                if (filtered.isEmpty()) {
+                    throw new ReportUnavailableException(
+                            "No active CAT/exam is configured for "
+                                    + "this term. Check the term "
+                                    + "assessments online, then sync.");
+                }
+                exams = filtered;
+            }
+        } catch (ReportUnavailableException e) {
+            throw e;
+        } catch (Exception ignored) {
+            // Pre-v4 replica without the table: keep selected exams.
+        }
+
         List<SubjectEntity> subjectRows =
                 db.structureDao().subjectsPage(accountId, 500, 0);
         List<ReportCalculator.Subject> subjects =
@@ -312,29 +376,59 @@ public final class ReportRepository {
         // grade-wide); rendering is filtered by the caller.
         List<ReportCalculator.Learner> cohort = new ArrayList<ReportCalculator.Learner>();
         int streamRoster = 0;
+        // Historical cohort: learner_year_placements (registry v4)
+        // place learners in the grade/stream they were in for the
+        // selected year; learners without a placement fall back to
+        // their live class only for the active year (website
+        // learnersForYear), never leaking into other years.
+        java.util.Map<String, String[]> placements =
+                new java.util.HashMap<String, String[]>();
+        try {
+            for (com.mukuyujuniorschool.portal.structured
+                    .LearnerYearPlacementEntity row
+                    : db.v4Dao().placementsForYear(accountId, period.yearId)) {
+                placements.put(row.learnerId,
+                        new String[]{row.gradeId, row.streamId});
+            }
+        } catch (Exception ignored) { }
+        SchoolProfileEntity activeProfile =
+                db.structureDao().schoolProfile(accountId);
+        boolean activeYear = activeProfile == null
+                || activeProfile.activeYearId == null
+                || period.yearId.equals(activeProfile.activeYearId);
         Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
                 "SELECT id, full_name, admission_number, gender, grade_id, stream_id, status, roll"
                         + " FROM learners WHERE account_id = ? AND is_tombstone = 0"
-                        + " AND grade_id = ? ORDER BY full_name",
-                new Object[]{accountId, gradeId});
+                        + " ORDER BY full_name",
+                new Object[]{accountId});
         try {
             while (cursor.moveToNext()) {
                 String status = cursor.getString(6);
                 if (!isActiveStatus(status)) continue;
+                String learnerId = cursor.getString(0);
+                String[] placement = placements.get(learnerId);
+                String learnerGradeId = placement != null ? placement[0]
+                        : cursor.getString(4);
+                String learnerStreamId = placement != null ? placement[1]
+                        : cursor.getString(5);
+                if (placement == null && !activeYear
+                        && !placements.isEmpty()) {
+                    // No placement for a non-active year: not in
+                    // that year's cohort (when placements synced).
+                    continue;
+                }
+                if (!gradeId.equals(learnerGradeId)) continue;
                 ReportCalculator.Learner learner = new ReportCalculator.Learner();
-                learner.id = cursor.getString(0);
+                learner.id = learnerId;
                 learner.fullName = cursor.getString(1);
                 learner.admissionNumber = cursor.getString(2);
                 learner.gender = cursor.getString(3);
-                learner.gradeId = cursor.getString(4);
+                learner.gradeId = learnerGradeId;
                 learner.gradeName = gradeNames.get(learner.gradeId);
-                learner.streamId = cursor.getString(5);
+                learner.streamId = learnerStreamId;
                 learner.roll = cursor.getString(7);
                 learner.streamName = streamNames.get(learner.streamId);
                 if (learner.streamName == null) {
-                    // Learner in another stream of the grade whose stream
-                    // row is absent: keep them in the cohort with the id
-                    // disclosed rather than dropping them from positions.
                     learner.streamName = learner.streamId;
                 }
                 cohort.add(learner);
@@ -399,9 +493,17 @@ public final class ReportRepository {
         bundle.bands = bands;
         bundle.gradeLevel = gradeLevel;
         bundle.reportTitle = gradeReportTitle;
+        bundle.branding.termId = period.termId;
+        boolean termRowFound = false;
+        for (TermEntity term : db.structureDao().terms(accountId)) {
+            if (period.termId.equals(term.id)) {
+                bundle.branding.termSort = term.sortOrder;
+            }
+        }
         for (com.mukuyujuniorschool.portal.structured.TermDateEntity dates
                 : db.structureDao().termDates(accountId, period.yearId)) {
             if (period.termId.equals(dates.termId)) {
+                termRowFound = true;
                 bundle.closingDate = dates.endsOn == null ? "" : dates.endsOn;
                 bundle.openingDate = dates.startsOn == null
                         ? "" : dates.startsOn;
@@ -409,6 +511,11 @@ public final class ReportRepository {
                         && !dates.reportTitle.isEmpty()) {
                     bundle.reportTitle = dates.reportTitle;
                 }
+                // Term values win; no profile fallback for CAT note
+                // (website profileForPeriod: calendar ?? "").
+                bundle.branding.catNote = dates.catNote;
+                bundle.branding.requirements = dates.requirements;
+                bundle.branding.greeting = dates.greeting;
             }
         }
         // Online period label is "{year} · {term}"; exam names are in
@@ -432,28 +539,50 @@ public final class ReportRepository {
             bundle.branding.headTeacher = profile.headTeacher;
             bundle.branding.dos = profile.dos;
             bundle.branding.location = profile.location;
-            bundle.branding.catNote = profile.catNote;
+            // catNote/requirements/greeting come from term_dates
+            // above; profile copies are only a pre-v5 fallback when
+            // no term row exists at all.
+            if (bundle.branding.catNote == null && !termRowFound) {
+                bundle.branding.catNote = profile.catNote;
+            }
+            bundle.branding.homeNote = profile.homeNote;
+            bundle.branding.logoData = profile.logoData;
+            bundle.branding.publicBaseUrl = profile.publicBaseUrl;
+            bundle.branding.reportPrimaryDomain = profile.reportPrimaryDomain;
+            bundle.branding.reportBackupDomain = profile.reportBackupDomain;
+            bundle.branding.term1Color = profile.term1Color;
+            bundle.branding.term2Color = profile.term2Color;
+            bundle.branding.term3Color = profile.term3Color;
+            bundle.branding.reportLevelColors = profile.reportLevelColors;
+            bundle.branding.catPositionLineStyle =
+                    profile.catPositionLineStyle == null
+                            || profile.catPositionLineStyle.isEmpty()
+                            ? "solid" : profile.catPositionLineStyle;
             bundle.branding.reportTitle = profile.reportTitle;
             bundle.branding.closingDate = profile.closingDate;
             bundle.branding.openingDate = profile.resumptionDate;
-            bundle.branding.showRemarks = profile.showRemarks == null
-                    || profile.showRemarks;
-            bundle.branding.showPositions = profile.showPositions == null
-                    || profile.showPositions;
-            bundle.branding.showChart = profile.showChart == null
-                    || profile.showChart;
-            bundle.branding.showSubjectRank = profile.showSubjectRank == null
-                    || profile.showSubjectRank;
-            bundle.branding.showSubjectTeacherInitials = profile.showSubjectTeacherInitials == null
-                    || profile.showSubjectTeacherInitials;
-            bundle.branding.showTeacherInitials = profile.showTeacherInitials == null
-                    || profile.showTeacherInitials;
+            bundle.branding.showRemarks = Boolean.TRUE.equals(profile.showRemarks);
+            bundle.branding.showPositions = Boolean.TRUE.equals(profile.showPositions);
+            bundle.branding.showChart = Boolean.TRUE.equals(profile.showChart);
+            bundle.branding.showSubjectRank = Boolean.TRUE.equals(profile.showSubjectRank);
+            bundle.branding.showSubjectTeacherInitials = Boolean.TRUE.equals(profile.showSubjectTeacherInitials);
+            bundle.branding.showTeacherInitials = Boolean.TRUE.equals(profile.showTeacherInitials);
+            bundle.branding.showSubjectSpotlight = Boolean.TRUE.equals(profile.showSubjectSpotlight);
+            bundle.branding.showPreviousTerm = Boolean.TRUE.equals(profile.showPreviousTerm);
+            bundle.branding.showAttendance = Boolean.TRUE.equals(profile.showAttendance);
+            bundle.branding.showCustomRemarks = Boolean.TRUE.equals(profile.showCustomRemarks);
+            bundle.branding.showQr = Boolean.TRUE.equals(profile.showQr);
+            bundle.branding.underlineCatPositions = !Boolean.FALSE.equals(profile.underlineCatPositions);
+            bundle.branding.showReportLinksOnCard = !Boolean.FALSE.equals(profile.showReportLinksOnCard);
+            bundle.branding.showReportPrimaryLink = !Boolean.FALSE.equals(profile.showReportPrimaryLink);
+            bundle.branding.showReportBackupLink = !Boolean.FALSE.equals(profile.showReportBackupLink);
             bundle.branding.showMarkLevels = profile.showMarkLevels == null
                     || profile.showMarkLevels;
             bundle.branding.showMarkPoints = Boolean.TRUE.equals(
                     profile.showMarkPoints);
             bundle.branding.reportExamCount = profile.reportExamCount == null
-                    ? 0 : profile.reportExamCount;
+                    || profile.reportExamCount.intValue() == 0
+                    ? 2 : Math.max(1, profile.reportExamCount.intValue());
             bundle.branding.reportMarksColor = profile.reportMarksColor;
             bundle.branding.reportTotalMarksColor = profile.reportTotalMarksColor;
             bundle.branding.reportPointsColor = profile.reportPointsColor;
@@ -464,21 +593,17 @@ public final class ReportRepository {
                     && profile.reportTitle != null) {
                 bundle.reportTitle = profile.reportTitle;
             }
-            if (bundle.closingDate.isEmpty() && profile.closingDate != null) {
-                bundle.closingDate = profile.closingDate;
-            }
-            if (bundle.openingDate.isEmpty()
-                    && profile.resumptionDate != null) {
-                bundle.openingDate = profile.resumptionDate;
-            }
+            // No profile closing/resumption fallback: website
+            // prints term-calendar dates only, blank stays blank.
         }
-        enrichBundle(bundle, gradeId, streamId);
+        enrichBundle(bundle, gradeId, streamId, period);
         return bundle;
     }
 
     /** KJSEA estimates from synced marks, class-teacher label and
      *  subject-teacher initials when the data is on device. */
-    private void enrichBundle(Bundle bundle, String gradeId, String streamId) {
+    private void enrichBundle(Bundle bundle, String gradeId, String streamId,
+                              ReportPeriod period) {
         for (StreamEntity stream
                 : db.structureDao().streamsForGrade(accountId, gradeId)) {
             if (stream.id.equals(streamId)) {
@@ -594,9 +719,134 @@ public final class ReportRepository {
                     bundle.branding.pathwayByLearner.put(learnerId, estimate);
                 }
             }
+            // Official pathway_scores override the estimate.
+            try {
+                for (com.mukuyujuniorschool.portal.structured
+                        .PathwayScoreEntity row : db.v4Dao().pathwayScores(
+                                accountId, period.yearId, period.termId)) {
+                    if (!learnerIds.contains(row.learnerId)) continue;
+                    if (row.artsSports == null && row.socialSciences == null
+                            && row.stem == null) continue;
+                    PathwayCalculator.Estimate official =
+                            new PathwayCalculator.Estimate();
+                    official.estimate = false;
+                    official.artsSports = row.artsSports;
+                    official.socialSciences = row.socialSciences;
+                    official.stem = row.stem;
+                    java.util.List<String[]> ranked =
+                            new java.util.ArrayList<String[]>();
+                    if (row.artsSports != null) ranked.add(new String[]{
+                            "artsSports", String.valueOf(row.artsSports)});
+                    if (row.socialSciences != null) ranked.add(new String[]{
+                            "socialSciences",
+                            String.valueOf(row.socialSciences)});
+                    if (row.stem != null) ranked.add(new String[]{
+                            "stem", String.valueOf(row.stem)});
+                    java.util.Collections.sort(ranked,
+                            new java.util.Comparator<String[]>() {
+                                @Override public int compare(String[] a,
+                                                             String[] b) {
+                                    return Double.compare(
+                                            Double.parseDouble(b[1]),
+                                            Double.parseDouble(a[1]));
+                                }
+                            });
+                    for (String[] entry : ranked) {
+                        official.ranking.add(entry[0]);
+                    }
+                    bundle.branding.pathwayByLearner.put(
+                            row.learnerId, official);
+                }
+            } catch (Exception ignored) { }
+            // Previous-term mean per learner (website extras).
+            try {
+                String[] prev = previousPeriod(period);
+                if (prev != null) {
+                    java.util.Map<String, java.util.Map<String,
+                            java.util.List<Double>>> byLearner =
+                            new java.util.HashMap<String, java.util.Map<
+                                    String, java.util.List<Double>>>();
+                    for (MarkEntity mark : db.marksDao().marks(accountId)) {
+                        if (!learnerIds.contains(mark.learnerId)
+                                || mark.score == null
+                                || !prev[0].equals(mark.yearId)
+                                || !prev[1].equals(mark.termId)) continue;
+                        java.util.Map<String, java.util.List<Double>> bySubject =
+                                byLearner.get(mark.learnerId);
+                        if (bySubject == null) {
+                            bySubject = new java.util.HashMap<String,
+                                    java.util.List<Double>>();
+                            byLearner.put(mark.learnerId, bySubject);
+                        }
+                        java.util.List<Double> scores =
+                                bySubject.get(mark.subjectId);
+                        if (scores == null) {
+                            scores = new java.util.ArrayList<Double>();
+                            bySubject.put(mark.subjectId, scores);
+                        }
+                        scores.add(mark.score);
+                    }
+                    for (java.util.Map.Entry<String, java.util.Map<String,
+                            java.util.List<Double>>> entry
+                            : byLearner.entrySet()) {
+                        double sum = 0;
+                        int count = 0;
+                        for (java.util.List<Double> scores
+                                : entry.getValue().values()) {
+                            double subjectSum = 0;
+                            for (Double score : scores) subjectSum += score;
+                            sum += subjectSum / scores.size();
+                            count++;
+                        }
+                        if (count > 0) {
+                            bundle.branding.previousMeanByLearner.put(
+                                    entry.getKey(), sum / count);
+                        }
+                    }
+                }
+            } catch (Exception ignored) { }
         } catch (Exception ignored) {
             // Pathway box is omitted when data is unavailable.
         }
+    }
+
+    /** Website previousPeriod: earlier term, else last term of the
+     *  previous year (by synced sort; years sort now stored). */
+    private String[] previousPeriod(ReportPeriod period) {
+        java.util.List<TermEntity> terms = db.structureDao().terms(accountId);
+        TermEntity currentTerm = null;
+        for (TermEntity term : terms) {
+            if (period.termId.equals(term.id)) currentTerm = term;
+        }
+        if (currentTerm == null) return null;
+        TermEntity earlier = null;
+        TermEntity last = null;
+        for (TermEntity term : terms) {
+            if (term.sortOrder < currentTerm.sortOrder
+                    && (earlier == null
+                            || term.sortOrder > earlier.sortOrder)) {
+                earlier = term;
+            }
+            if (last == null || term.sortOrder > last.sortOrder) last = term;
+        }
+        if (earlier != null) return new String[]{period.yearId, earlier.id};
+        AcademicYearEntity currentYear = null;
+        java.util.List<AcademicYearEntity> years =
+                db.structureDao().years(accountId);
+        for (AcademicYearEntity year : years) {
+            if (period.yearId.equals(year.id)) currentYear = year;
+        }
+        if (currentYear == null || last == null) return null;
+        AcademicYearEntity prevYear = null;
+        for (AcademicYearEntity year : years) {
+            if (year.sortOrder < currentYear.sortOrder
+                    && (prevYear == null
+                            || year.sortOrder > prevYear.sortOrder)) {
+                prevYear = year;
+            }
+        }
+        return prevYear == null ? null
+                : new String[]{prevYear.id, last.id};
     }
 
     private List<ReportCalculator.Mark> marksFor(ReportPeriod period, String gradeId) {
@@ -614,11 +864,11 @@ public final class ReportRepository {
         List<ReportCalculator.Mark> marks = new ArrayList<ReportCalculator.Mark>();
         Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
                 "SELECT m.learner_id, m.subject_id, m.exam_id, m.score, m.status"
-                        + " FROM marks m JOIN learners l ON l.id = m.learner_id"
-                        + " AND l.account_id = m.account_id"
+                        + " FROM marks m"
                         + " WHERE m.account_id = ? AND m.is_tombstone = 0"
-                        + " AND m.year_id = ? AND m.term_id = ? AND l.grade_id = ?"
-                        + " AND l.is_tombstone = 0 AND m.exam_id IN ("
+                        + " AND m.year_id = ? AND m.term_id = ?"
+                        + " AND (m.grade_id = ? OR m.grade_id IS NULL)"
+                        + " AND m.exam_id IN ("
                         + placeholders + ")",
                 args.toArray());
         try {
@@ -756,10 +1006,12 @@ public final class ReportRepository {
                             ? org.json.JSONObject.NULL : daysPresent);
                     data.put("daysExpected", daysExpected == null
                             ? org.json.JSONObject.NULL : daysExpected);
+                    // Server declares conduct/comment non-nullable
+                    // strings: send "" for blank, never null.
                     data.put("conduct", cleanConduct == null
-                            ? org.json.JSONObject.NULL : cleanConduct);
+                            ? "" : cleanConduct);
                     data.put("comment", cleanComment == null
-                            ? org.json.JSONObject.NULL : cleanComment);
+                            ? "" : cleanComment);
                 } catch (Exception e) {
                     throw new IllegalStateException(
                             "Could not queue attendance and conduct.", e);
