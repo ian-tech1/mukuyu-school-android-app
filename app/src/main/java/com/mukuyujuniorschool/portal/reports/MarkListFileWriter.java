@@ -37,6 +37,14 @@ public final class MarkListFileWriter {
         /** Extra blank ruled rows appended after the roster (portal). */
         public int blankRows;
         public boolean landscape = true;
+        /** Workbook sheet name (.xlsx); PDF/CSV ignore it. */
+        public String sheetName = "Mark list";
+        /**
+         * Summary lines after the table (Analysis analytics,
+         * timetable validation): drawn under the PDF table,
+         * appended as rows in .xlsx/CSV. Never invented here.
+         */
+        public List<String> footerLines;
     }
 
     // ---------------------------------------------------------------- PDF
@@ -65,8 +73,12 @@ public final class MarkListFileWriter {
             int rowIndex = 0;
             int totalRows = (sheet.rows == null ? 0 : sheet.rows.size())
                     + Math.max(0, sheet.blankRows);
+            int footerIndex = 0;
+            int footerTotal = sheet.footerLines == null ? 0
+                    : sheet.footerLines.size();
             int pageNumber = 0;
-            while (rowIndex < totalRows || pageNumber == 0) {
+            while (rowIndex < totalRows || footerIndex < footerTotal
+                    || pageNumber == 0) {
                 pageNumber++;
                 PdfDocument.Page page = document.startPage(
                         new PdfDocument.PageInfo.Builder(
@@ -106,32 +118,67 @@ public final class MarkListFileWriter {
                 y = headerTop + 20;
                 paint.setColor(0xFF1C1915);
                 paint.setTextSize(9);
-                while (rowIndex < totalRows
-                        && y + 18 <= pageHeight - margin) {
+                while (rowIndex < totalRows) {
                     String[] row = sheet.rows != null
                             && rowIndex < sheet.rows.size()
                             ? sheet.rows.get(rowIndex) : null;
+                    // Multi-line cells (timetable grid) grow the row;
+                    // single-line rows keep the original 18pt pitch.
+                    int lines = 1;
+                    if (row != null) {
+                        for (int i = 0; i < columns; i++) {
+                            lines = Math.max(lines,
+                                    cell(row, i).split("\n", -1).length);
+                        }
+                    }
+                    float rowHeight = Math.max(18, lines * 11 + 7);
+                    if (y + rowHeight > pageHeight - margin
+                            && y > headerTop + 20) {
+                        break;
+                    }
                     paint.setColor(0xFFE3DAC8);
                     canvas.drawLine(margin, y, pageWidth - margin, y, paint);
                     paint.setColor(0xFF1C1915);
                     x = margin;
                     for (int i = 0; i < columns; i++) {
-                        drawCell(canvas, paint,
-                                row == null ? "" : cell(row, i), x, y + 13,
-                                widths[i]);
+                        String[] cellLines = (row == null ? ""
+                                : cell(row, i)).split("\n", -1);
+                        for (int line = 0; line < cellLines.length;
+                                line++) {
+                            drawCell(canvas, paint, cellLines[line], x,
+                                    y + 13 + line * 11, widths[i]);
+                        }
                         x += widths[i];
                     }
-                    y += 18;
+                    y += rowHeight;
                     rowIndex++;
                 }
                 paint.setColor(0xFFE3DAC8);
                 canvas.drawLine(margin, y, pageWidth - margin, y, paint);
+                // Footer summary lines under the finished table,
+                // continuing on a fresh page when they do not fit.
+                if (rowIndex >= totalRows && footerIndex < footerTotal) {
+                    y += 22;
+                    paint.setColor(0xFF1C1915);
+                    paint.setTextSize(9);
+                    while (footerIndex < footerTotal
+                            && y + 14 <= pageHeight - margin) {
+                        String line = text(sheet.footerLines
+                                .get(footerIndex));
+                        paint.setFakeBoldText(footerIndex == 0);
+                        drawCell(canvas, paint, line, margin, y,
+                                pageWidth - margin * 2);
+                        paint.setFakeBoldText(false);
+                        y += 14;
+                        footerIndex++;
+                    }
+                }
                 paint.setColor(0xFF6B6258);
                 paint.setTextSize(8);
                 canvas.drawText("Page " + pageNumber, margin,
                         pageHeight - margin + 16, paint);
                 document.finishPage(page);
-                if (totalRows == 0) break;
+                if (totalRows == 0 && footerIndex >= footerTotal) break;
             }
             document.writeTo(out);
         } finally {
@@ -153,9 +200,11 @@ public final class MarkListFileWriter {
                     java.util.Locale.US);
             if (header.contains("name") || header.contains("student")
                     || header.contains("learner")) {
-                widths[i] = 150;
+                // Wide tables (Analysis, timetable) trade name width
+                // so subject/period cells are not truncated away.
+                widths[i] = columns > 10 ? 104 : 150;
             } else if (header.contains("admission")) {
-                widths[i] = 92;
+                widths[i] = columns > 10 ? 62 : 92;
             } else if (header.equals("roll") || header.equals("no.")) {
                 widths[i] = 36;
             } else if (header.contains("gender")) {
@@ -218,6 +267,13 @@ public final class MarkListFileWriter {
             rowNumber = appendRow(rowsXml, rowNumber,
                     new String[sheet.headers.length]);
         }
+        if (sheet.footerLines != null && !sheet.footerLines.isEmpty()) {
+            rowNumber = appendRow(rowsXml, rowNumber, new String[0]);
+            for (String line : sheet.footerLines) {
+                rowNumber = appendRow(rowsXml, rowNumber,
+                        new String[]{line});
+            }
+        }
         String sheetXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" "
                 + "standalone=\"yes\"?>\n"
                 + "<worksheet xmlns=\"http://schemas.openxmlformats.org/"
@@ -253,7 +309,8 @@ public final class MarkListFileWriter {
                     + "openxmlformats.org/spreadsheetml/2006/main\" "
                     + "xmlns:r=\"http://schemas.openxmlformats.org/"
                     + "officeDocument/2006/relationships\"><sheets>"
-                    + "<sheet name=\"Mark list\" sheetId=\"1\" r:id=\"rId1\"/>"
+                    + "<sheet name=\"" + escapeXml(sheetName(sheet))
+                    + "\" sheetId=\"1\" r:id=\"rId1\"/>"
                     + "</sheets></workbook>");
             addEntry(zip, "xl/_rels/workbook.xml.rels",
                     "<?xml version=\"1.0\" encoding=\"UTF-8\" "
@@ -320,7 +377,21 @@ public final class MarkListFileWriter {
         if (sheet.rows != null) {
             for (String[] row : sheet.rows) appendCsvRow(out, row);
         }
+        if (sheet.footerLines != null && !sheet.footerLines.isEmpty()) {
+            appendCsvRow(out, new String[0]);
+            for (String line : sheet.footerLines) {
+                appendCsvRow(out, new String[]{line});
+            }
+        }
         return out.toString();
+    }
+
+    /** Excel sheet names: max 31 chars, no []:*?/\\ characters. */
+    private static String sheetName(Sheet sheet) {
+        String name = text(sheet.sheetName)
+                .replaceAll("[\\[\\]:*?/\\\\]", " ").trim();
+        if (name.isEmpty()) name = "Mark list";
+        return name.length() > 31 ? name.substring(0, 31).trim() : name;
     }
 
     private static void appendCsvRow(StringBuilder out, String[] cells) {

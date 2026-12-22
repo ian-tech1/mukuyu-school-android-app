@@ -46,6 +46,14 @@ public final class OfflineAuthManager {
 
     private static final String RECORD_KEY = "offline_auth_record_v1";
     private static final String SESSION_KEY = "offline_auth_session_v1";
+    /**
+     * Cached-session lifetime after a PIN unlock or an authenticated
+     * online sign-in. Within it, re-entering the offline app must not
+     * demand the PIN/password again; after it (or on logout) the PIN is
+     * required again. Never extends past the offline authorisation
+     * window (30d staff / 14d parent-student from last server contact).
+     */
+    public static final long SESSION_TTL_MILLIS = 12L * 60L * 60L * 1000L;
     private static final int RECORD_VERSION = 1;
     private static final int SALT_BYTES = 16; // 128-bit salt
     private static final int DEK_BYTES = 32; // AES-256
@@ -325,7 +333,10 @@ public final class OfflineAuthManager {
             Arrays.fill(dek, (byte) 0);
             return new UnlockResult(UnlockStatus.EXPIRED_REQUIRES_ONLINE, 0L, expiresAt, null);
         }
-        storage.put(SESSION_KEY, record.accountId);
+        // PIN verified: cache a scoped, expiring session so moving
+        // online<->offline or re-entering the app does not demand the
+        // PIN again until the session lapses or the user signs out.
+        establishSessionLocked(record, null, null);
         return new UnlockResult(UnlockStatus.SUCCESS, 0L, expiresAt, dek);
     }
 
@@ -348,6 +359,16 @@ public final class OfflineAuthManager {
         if (roleOrNull != null) record.role = roleOrNull;
         record.lastObservedWallMillis = Math.max(record.lastObservedWallMillis, wallMillis);
         storage.put(RECORD_KEY, record.encode());
+        // Authenticated server contact renews a live cached session
+        // (still capped by the renewed authorisation window); it never
+        // creates one for a signed-out device.
+        if (validateSessionLocked(record, null, null, null)
+                == SessionStatus.VALID) {
+            CachedSession live = readSessionLocked();
+            establishSessionLocked(record,
+                    live == null ? null : live.schoolId,
+                    live == null ? null : live.roleName);
+        }
         return true;
     }
 
@@ -367,8 +388,236 @@ public final class OfflineAuthManager {
         storage.remove(SESSION_KEY);
     }
 
+    /** True only for a live, unexpired cached session (never mere presence). */
     public synchronized boolean hasSession() {
-        return storage.get(SESSION_KEY) != null;
+        return validateSession(null, null, null) == SessionStatus.VALID;
+    }
+
+    /** Why a cached session may or may not skip the PIN prompt. */
+    public enum SessionStatus {
+        VALID,
+        /** No cached session (signed out / never unlocked): PIN required. */
+        NONE,
+        /** Session TTL lapsed: PIN required again. */
+        EXPIRED,
+        /** Offline authorisation window lapsed: online sign-in required. */
+        AUTHORISATION_EXPIRED,
+        /** Session belongs to a different account than expected/enrolled. */
+        ACCOUNT_MISMATCH,
+        /** Session school/role scope differs from the expected scope. */
+        SCOPE_MISMATCH,
+        /** Stored session unreadable/tampered/legacy plaintext: fail closed. */
+        CORRUPT
+    }
+
+    /** Decoded cached session. Scope fields may be empty when unknown. */
+    public static final class CachedSession {
+        public final String accountId;
+        public final String schoolId;
+        public final String roleName;
+        public final long issuedAtMillis;
+        public final long expiresAtMillis;
+
+        CachedSession(String accountId, String schoolId, String roleName,
+                      long issuedAtMillis, long expiresAtMillis) {
+            this.accountId = accountId;
+            this.schoolId = schoolId;
+            this.roleName = roleName;
+            this.issuedAtMillis = issuedAtMillis;
+            this.expiresAtMillis = expiresAtMillis;
+        }
+    }
+
+    /**
+     * Cache a session for an already-authenticated user (online sign-in
+     * or PIN just chosen at enrolment), so no separate offline password
+     * is demanded when connectivity drops. Fails closed: returns false
+     * unless the account matches the enrolled PIN record and the
+     * offline authorisation window is still open. The session blob is
+     * {@link OuterWrap}-wrapped (AndroidKeyStore on device), so it
+     * cannot be forged or copied to another device; it contains no
+     * password, PIN or token.
+     */
+    public synchronized boolean establishSession(String accountId,
+                                                 String schoolId,
+                                                 String roleName) {
+        Record record = readRecordOrNull();
+        if (record == null || accountId == null
+                || !record.accountId.equals(accountId)) {
+            return false;
+        }
+        long authorisationExpiresAt =
+                record.lastServerContactMillis + record.role.windowMillis();
+        if (clock.wallMillis() >= authorisationExpiresAt) return false;
+        return establishSessionLocked(record, schoolId, roleName);
+    }
+
+    /**
+     * Validate the cached session against the expected scope. Account
+     * must match the enrolled record exactly and, when supplied, the
+     * expected account; school/role are enforced whenever both the
+     * session and the expectation carry a value (provisioning does not
+     * always know the school id). Expired/corrupt sessions are cleared
+     * (locked) as a side effect; enrolment and data are never touched.
+     */
+    public synchronized SessionStatus validateSession(String expectedAccountId,
+                                                      String expectedSchoolId,
+                                                      String expectedRoleName) {
+        Record record = readRecordOrNull();
+        if (record == null) {
+            // No enrolled account: a session can never be valid.
+            if (storage.get(SESSION_KEY) != null) storage.remove(SESSION_KEY);
+            return SessionStatus.NONE;
+        }
+        return validateSessionLocked(record, expectedAccountId,
+                expectedSchoolId, expectedRoleName);
+    }
+
+    /** The live cached session, or null unless {@link SessionStatus#VALID}. */
+    public synchronized CachedSession currentSessionOrNull() {
+        if (validateSession(null, null, null) != SessionStatus.VALID) {
+            return null;
+        }
+        return readSessionLocked();
+    }
+
+    private SessionStatus validateSessionLocked(Record record,
+                                                String expectedAccountId,
+                                                String expectedSchoolId,
+                                                String expectedRoleName) {
+        String encoded = storage.get(SESSION_KEY);
+        if (encoded == null) return SessionStatus.NONE;
+        CachedSession session = readSessionLocked();
+        if (session == null) {
+            storage.remove(SESSION_KEY);
+            return SessionStatus.CORRUPT;
+        }
+        if (!record.accountId.equals(session.accountId)
+                || (expectedAccountId != null && !expectedAccountId.isEmpty()
+                        && !expectedAccountId.equals(session.accountId))) {
+            return SessionStatus.ACCOUNT_MISMATCH;
+        }
+        if (scopeDiffers(session.schoolId, expectedSchoolId)
+                || scopeDiffers(session.roleName, expectedRoleName)) {
+            return SessionStatus.SCOPE_MISMATCH;
+        }
+        long now = clock.wallMillis();
+        long authorisationExpiresAt =
+                record.lastServerContactMillis + record.role.windowMillis();
+        if (now >= authorisationExpiresAt) {
+            storage.remove(SESSION_KEY);
+            return SessionStatus.AUTHORISATION_EXPIRED;
+        }
+        if (now >= session.expiresAtMillis
+                || session.issuedAtMillis > now + SESSION_TTL_MILLIS) {
+            storage.remove(SESSION_KEY);
+            return SessionStatus.EXPIRED;
+        }
+        return SessionStatus.VALID;
+    }
+
+    private static boolean scopeDiffers(String sessionValue, String expected) {
+        return sessionValue != null && !sessionValue.isEmpty()
+                && expected != null && !expected.isEmpty()
+                && !sessionValue.equals(expected);
+    }
+
+    private boolean establishSessionLocked(Record record, String schoolId,
+                                           String roleName) {
+        long now = clock.wallMillis();
+        long authorisationExpiresAt =
+                record.lastServerContactMillis + record.role.windowMillis();
+        long expiresAt = Math.min(now + SESSION_TTL_MILLIS,
+                authorisationExpiresAt);
+        if (expiresAt <= now) return false;
+        // Preserve known scope across renewals (e.g. PIN unlock knows
+        // neither school nor portal role name).
+        CachedSession previous = readSessionLocked();
+        String school = firstNonEmpty(schoolId,
+                previous != null && record.accountId.equals(previous.accountId)
+                        ? previous.schoolId : null);
+        String role = firstNonEmpty(roleName,
+                previous != null && record.accountId.equals(previous.accountId)
+                        ? previous.roleName : null);
+        String plain = "v2\n"
+                + "accountId=" + hex(record.accountId) + "\n"
+                + "schoolId=" + hex(school) + "\n"
+                + "roleName=" + hex(role) + "\n"
+                + "issuedAtMillis=" + now + "\n"
+                + "expiresAtMillis=" + expiresAt + "\n";
+        try {
+            byte[] wrapped = outerWrap.wrap(
+                    plain.getBytes(StandardCharsets.UTF_8));
+            storage.put(SESSION_KEY, HexCodec.encode(wrapped));
+            return true;
+        } catch (GeneralSecurityException failure) {
+            // Fail closed: no session rather than a plaintext one.
+            storage.remove(SESSION_KEY);
+            return false;
+        }
+    }
+
+    private CachedSession readSessionLocked() {
+        String encoded = storage.get(SESSION_KEY);
+        if (encoded == null) return null;
+        try {
+            byte[] plain = outerWrap.unwrap(HexCodec.decode(encoded));
+            Map<String, String> fields = new HashMap<>();
+            String text = new String(plain, StandardCharsets.UTF_8);
+            String[] lines = text.split("\n");
+            if (lines.length == 0 || !"v2".equals(lines[0].trim())) return null;
+            for (String line : lines) {
+                int eq = line.indexOf('=');
+                if (eq > 0) {
+                    fields.put(line.substring(0, eq),
+                            line.substring(eq + 1).trim());
+                }
+            }
+            return new CachedSession(
+                    unhex(fields.get("accountId")),
+                    unhex(fields.get("schoolId")),
+                    unhex(fields.get("roleName")),
+                    Long.parseLong(requiredSessionField(fields,
+                            "issuedAtMillis")),
+                    Long.parseLong(requiredSessionField(fields,
+                            "expiresAtMillis")));
+        } catch (RuntimeException | GeneralSecurityException failure) {
+            return null;
+        }
+    }
+
+    private Record readRecordOrNull() {
+        String encoded = storage.get(RECORD_KEY);
+        if (encoded == null) return null;
+        try {
+            return Record.decode(encoded);
+        } catch (RuntimeException corrupt) {
+            return null;
+        }
+    }
+
+    private static String firstNonEmpty(String first, String second) {
+        if (first != null && !first.isEmpty()) return first;
+        return second == null ? "" : second;
+    }
+
+    private static String hex(String value) {
+        return HexCodec.encode((value == null ? "" : value)
+                .getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String unhex(String value) {
+        if (value == null || value.isEmpty()) return "";
+        return new String(HexCodec.decode(value), StandardCharsets.UTF_8);
+    }
+
+    private static String requiredSessionField(Map<String, String> fields,
+                                               String key) {
+        String value = fields.get(key);
+        if (value == null || value.isEmpty()) {
+            throw new IllegalArgumentException("Missing session field: " + key);
+        }
+        return value;
     }
 
     private UnlockResult registerFailure(Record record, long expiresAt) {

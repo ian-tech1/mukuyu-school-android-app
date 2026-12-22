@@ -67,8 +67,14 @@ public final class OverviewView {
             LinearLayout container, OverviewAnalytics.Result result) {
         container.removeAllViews();
         container.setVisibility(View.VISIBLE);
+        // Generic fallback label ("Term" when no term is scoped)
+        // would read as a truncated heading; omit it then.
+        boolean scopedTerm = result.termLabel != null
+                && !result.termLabel.trim().isEmpty()
+                && !"Term".equals(result.termLabel.trim());
         container.addView(PortalUi.cardTitle(context,
-                "School mean by year \u00b7 " + result.termLabel));
+                scopedTerm ? "School mean by year \u00b7 "
+                        + result.termLabel : "School mean by year"));
         TextView sub = PortalUi.muted(context,
                 "Compare the same term and grade/stream scope across "
                         + "years. Select a year above to open its "
@@ -104,9 +110,12 @@ public final class OverviewView {
                 PortalUi.RADIUS_XL, context));
         int pad = PortalUi.dp(context, 12);
         view.setPadding(pad, pad, pad, pad);
-        TextView label = PortalUi.muted(context, tile.label + " \u00b7 "
-                + result.termLabel + (tile.selected ? " \u00b7 selected"
-                        : ""));
+        boolean scopedTerm = result.termLabel != null
+                && !result.termLabel.trim().isEmpty()
+                && !"Term".equals(result.termLabel.trim());
+        TextView label = PortalUi.muted(context, tile.label
+                + (scopedTerm ? " \u00b7 " + result.termLabel : "")
+                + (tile.selected ? " \u00b7 selected" : ""));
         label.setTextSize(12);
         label.setAllCaps(true);
         if (tile.selected) label.setTextColor(BrandTokens.PAPER);

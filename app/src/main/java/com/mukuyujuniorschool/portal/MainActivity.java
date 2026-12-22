@@ -14,9 +14,6 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
-import android.net.ConnectivityManager;
-import android.net.Network;
-import android.net.NetworkRequest;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -142,7 +139,9 @@ public class MainActivity extends Activity {
     private long dataDownloadGeneration;
     private volatile long portalDocumentGeneration;
     private boolean fullscreen;
-    private boolean networkCallbackRegistered;
+    private com.mukuyujuniorschool.portal.sync.ConnectivityWatcher connectivityWatcher;
+    /** Last successfully loaded trusted portal URL: the route to restore on reconnect. */
+    private volatile String lastTrustedPortalUrl;
     private boolean offlineFallbackOpened;
     /** One automatic retry per portal load failure (PortalFallbackPolicy). */
     private boolean portalMainFrameRetried;
@@ -157,7 +156,6 @@ public class MainActivity extends Activity {
     private File pendingCameraFile;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
-    private ConnectivityManager.NetworkCallback networkCallback;
     private BroadcastReceiver downloadReceiver;
     private String pendingDownloadUrl;
     private String pendingDownloadUserAgent;
@@ -762,6 +760,7 @@ public class MainActivity extends Activity {
                 applyResponsiveViewport(view);
             }
             if (view == portalWebView && isTrustedUrl(url) && isTrustedUrl(view.getUrl())) {
+                lastTrustedPortalUrl = url;
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
                 portalWebView.setVisibility(View.VISIBLE);
@@ -780,8 +779,8 @@ public class MainActivity extends Activity {
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (view == portalWebView && request.isForMainFrame()) {
                 handlePortalLoadFailure(
-                        PortalFallbackPolicy.unreachableMessage(
-                                isNetworkAvailable(), isEnrolledReady()),
+                        distinctFailureMessage(error == null ? 0
+                                : error.getErrorCode(), 0),
                         request.getUrl() == null ? null
                                 : request.getUrl().toString(),
                         true);
@@ -792,9 +791,15 @@ public class MainActivity extends Activity {
         public void onReceivedHttpError(WebView view, WebResourceRequest request, android.webkit.WebResourceResponse response) {
             if (view == portalWebView && request.isForMainFrame() && response.getStatusCode() >= 400) {
                 handlePortalLoadFailure(
-                        PortalFallbackPolicy.httpErrorMessage(
-                                response.getStatusCode(), isNetworkAvailable(),
-                                isEnrolledReady()),
+                        response.getStatusCode() == 401
+                                        || response.getStatusCode() == 403
+                                        || response.getStatusCode() >= 500
+                                ? distinctFailureMessage(0,
+                                        response.getStatusCode())
+                                : PortalFallbackPolicy.httpErrorMessage(
+                                        response.getStatusCode(),
+                                        isNetworkAvailable(),
+                                        isEnrolledReady()),
                         request.getUrl() == null ? null
                                 : request.getUrl().toString(),
                         true);
@@ -2457,62 +2462,103 @@ public class MainActivity extends Activity {
     }
 
     private boolean isNetworkAvailable() {
-        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        if (manager == null) return false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Network network = manager.getActiveNetwork();
-            if (network == null) return false;
-            android.net.NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
-            return capabilities != null
-                && capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                && capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-        }
-        android.net.NetworkInfo info = manager.getActiveNetworkInfo();
-        return info != null && info.isConnected();
+        return com.mukuyujuniorschool.portal.sync.ConnectivityWatcher
+                .hasValidatedInternet(this);
     }
 
+    /**
+     * Cause-specific failure text (no internet vs server unreachable vs
+     * timeout vs sign-in expired), instead of one generic "offline"
+     * message for every failure. WebView error codes: -8 timeout,
+     * -2 host lookup, -6 connect.
+     */
+    private String distinctFailureMessage(int webViewErrorCode,
+                                          int httpStatus) {
+        com.mukuyujuniorschool.portal.sync.ConnectivityStateMachine
+                .FailureKind kind;
+        if (httpStatus != 0) {
+            kind = com.mukuyujuniorschool.portal.sync
+                    .ConnectivityStateMachine.classify(null, httpStatus,
+                            isNetworkAvailable());
+        } else if (!isNetworkAvailable()) {
+            kind = com.mukuyujuniorschool.portal.sync
+                    .ConnectivityStateMachine.FailureKind.NO_INTERNET;
+        } else if (webViewErrorCode == -8) {
+            kind = com.mukuyujuniorschool.portal.sync
+                    .ConnectivityStateMachine.FailureKind.TIMEOUT;
+        } else {
+            kind = com.mukuyujuniorschool.portal.sync
+                    .ConnectivityStateMachine.FailureKind
+                    .SERVER_UNREACHABLE;
+        }
+        String message = com.mukuyujuniorschool.portal.sync
+                .ConnectivityStateMachine.userMessage(kind);
+        if (isEnrolledReady()) {
+            message += " Tap Open offline app to use the records on "
+                    + "this phone.";
+        }
+        return message;
+    }
+
+    /**
+     * Automatic online/offline switching: debounced connectivity +
+     * API-health transitions (ConnectivityWatcher). Reconnect restores
+     * the exact portal route the user was on (never home) and syncs
+     * once through the existing worker/scheduler; going offline keeps
+     * the current page on screen and says why, distinctly.
+     */
     private void registerNetworkCallback() {
-        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        if (manager == null || networkCallbackRegistered) return;
-        networkCallback = new ConnectivityManager.NetworkCallback() {
-            @Override
-            public void onAvailable(Network network) {
-                runOnUiThread(() -> {
-                    refreshConnectionStatus();
-                    if (offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
-                    OfflineSyncWorker.schedule(MainActivity.this);
-                    maybeAutoRefreshSnapshot();
-                });
-            }
-
-            @Override
-            public void onLost(Network network) {
-                runOnUiThread(MainActivity.this::refreshConnectionStatus);
-            }
-
-            @Override
-            public void onCapabilitiesChanged(Network network, android.net.NetworkCapabilities capabilities) {
-                runOnUiThread(() -> {
-                    refreshConnectionStatus();
-                    if (isNetworkAvailable() && offlinePanel.getVisibility() == View.VISIBLE) retryPortal();
-                    if (isNetworkAvailable()) OfflineSyncWorker.schedule(MainActivity.this);
-                    maybeAutoRefreshSnapshot();
-                });
-            }
-        };
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) manager.registerDefaultNetworkCallback(networkCallback);
-            else manager.registerNetworkCallback(new NetworkRequest.Builder().addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), networkCallback);
-            networkCallbackRegistered = true;
-        } catch (Exception ignored) { }
+        if (connectivityWatcher == null) {
+            connectivityWatcher =
+                    new com.mukuyujuniorschool.portal.sync
+                            .ConnectivityWatcher(this,
+                                    this::onLinkTransition);
+        }
+        connectivityWatcher.start();
     }
 
     private void unregisterNetworkCallback() {
-        if (!networkCallbackRegistered) return;
-        ConnectivityManager manager = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
-        try { if (manager != null && networkCallback != null) manager.unregisterNetworkCallback(networkCallback); }
-        catch (Exception ignored) { }
-        networkCallbackRegistered = false;
+        if (connectivityWatcher != null) connectivityWatcher.stop();
+    }
+
+    private void onLinkTransition(
+            com.mukuyujuniorschool.portal.sync.ConnectivityStateMachine
+                    .Transition transition) {
+        refreshConnectionStatus();
+        boolean online = transition.to
+                == com.mukuyujuniorschool.portal.sync
+                        .ConnectivityStateMachine.LinkState.ONLINE;
+        if (online) {
+            if (transition.syncNow()) {
+                OfflineSyncWorker.schedule(this);
+                if (com.mukuyujuniorschool.portal.sync.NativeSyncFlags
+                        .fromContext(this).engineEnabled()) {
+                    com.mukuyujuniorschool.portal.sync.SyncScheduler
+                            .scheduleSyncSoon(this);
+                }
+                maybeAutoRefreshSnapshot();
+            }
+            if (offlinePanel != null
+                    && offlinePanel.getVisibility() == View.VISIBLE) {
+                // Restore the preserved route, not the portal home.
+                String restore = isTrustedUrl(lastTrustedPortalUrl)
+                        ? lastTrustedPortalUrl : PORTAL_URL;
+                portalMainFrameRetried = false;
+                nativeOfflineRouteOpened = false;
+                offlinePanel.setVisibility(View.GONE);
+                portalWebView.setVisibility(View.VISIBLE);
+                portalWebView.loadUrl(restore);
+            }
+        } else {
+            // Keep the current page/route visible; only report the
+            // distinct cause. A failed navigation still routes to the
+            // native offline app via handlePortalLoadFailure.
+            Toast.makeText(this,
+                    com.mukuyujuniorschool.portal.sync
+                            .ConnectivityStateMachine.userMessage(
+                                    transition.failure),
+                    Toast.LENGTH_LONG).show();
+        }
     }
 
     private void refreshConnectionStatus() {

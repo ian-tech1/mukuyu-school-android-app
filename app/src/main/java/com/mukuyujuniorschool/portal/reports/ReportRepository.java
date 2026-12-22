@@ -70,8 +70,8 @@ public final class ReportRepository {
         public boolean showRemarks = true;
         public boolean showPositions = true;
         public boolean showChart = true;
-        public boolean showSubjectRank;
-        public boolean showSubjectTeacherInitials;
+        public boolean showSubjectRank = true;
+        public boolean showSubjectTeacherInitials = true;
         /** Legacy report cards showed available teacher initials by default. */
         public boolean showTeacherInitials = true;
         public boolean showMarkLevels = true;
@@ -442,10 +442,10 @@ public final class ReportRepository {
                     || profile.showPositions;
             bundle.branding.showChart = profile.showChart == null
                     || profile.showChart;
-            bundle.branding.showSubjectRank = Boolean.TRUE.equals(
-                    profile.showSubjectRank);
-            bundle.branding.showSubjectTeacherInitials = Boolean.TRUE.equals(
-                    profile.showSubjectTeacherInitials);
+            bundle.branding.showSubjectRank = profile.showSubjectRank == null
+                    || profile.showSubjectRank;
+            bundle.branding.showSubjectTeacherInitials = profile.showSubjectTeacherInitials == null
+                    || profile.showSubjectTeacherInitials;
             bundle.branding.showTeacherInitials = profile.showTeacherInitials == null
                     || profile.showTeacherInitials;
             bundle.branding.showMarkLevels = profile.showMarkLevels == null

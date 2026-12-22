@@ -6,8 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Typeface;
-import android.net.ConnectivityManager;
-import android.net.NetworkInfo;
 import android.os.Bundle;
 import android.view.Gravity;
 import android.view.View;
@@ -100,6 +98,11 @@ public final class NativeShellActivity extends Activity {
     private TextView headerTerm;
     private TextView headerModule;
     private TextView headerNotifBadge;
+    private LinearLayout headerNetworkPill;
+    private View headerNetworkDot;
+    private TextView headerNetworkLabel;
+    private com.mukuyujuniorschool.portal.sync.ConnectivityWatcher
+            connectivityWatcher;
     private TextView headerNewsBadge;
     private int unreadNotifications;
     private int unreadNewsletters;
@@ -175,6 +178,33 @@ public final class NativeShellActivity extends Activity {
             gateway = new StructuredShellDataGateway(this, accountId, schoolId);
         }
 
+        // Saved Colour palette first, so every view below (and
+        // the window bars) builds in the rethemed tokens.
+        PortalPalette.ensureApplied(this);
+        setContentView(buildShellChrome());
+        buildBottomBar();
+        if (!ShellRoutes.isInternalRoute(selectedRouteKey)) {
+            ShellTabs.Tab initial = ShellTabs.byRouteKey(selectedRouteKey);
+            if (initial == null || !initial.visibleFor(role)) {
+                List<ShellTabs.Tab> visible = ShellTabs.visibleFor(role);
+                selectedRouteKey = visible.isEmpty() ? "settings"
+                        : visible.get(0).routeKey;
+            }
+        }
+        selectRoute(selectedRouteKey, false);
+        refreshSyncStatus();
+    }
+
+    /**
+     * Shell chrome (header, sync banner, backdrop + content,
+     * bottom bar) built from the live BrandTokens. Extracted so
+     * a Colour palette change can rebuild it in place — header,
+     * drawer, cards, buttons and background retheme immediately
+     * without losing the route, selection or offline session.
+     */
+    private LinearLayout buildShellChrome() {
+        getWindow().setStatusBarColor(BrandTokens.NAVY);
+        getWindow().setNavigationBarColor(BrandTokens.NAVY);
         LinearLayout root = new LinearLayout(this);
         // targetSdk 35 draws edge-to-edge: pad by the system-bar
         // insets so the header never sits under the clock.
@@ -214,19 +244,26 @@ public final class NativeShellActivity extends Activity {
         bottomBar.setPadding(dp(3), dp(4), dp(3), dp(4));
         root.addView(bottomBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        return root;
+    }
 
-        setContentView(root);
+    /**
+     * Apply a Colour palette live: persist it, rewrite the
+     * themed tokens, rebuild the chrome and current route in
+     * place. Route, selection, back stack and gateway survive;
+     * only view colours change, exactly like the portal swapping
+     * its CSS variables.
+     */
+    void applyPalette(PortalPalette palette) {
+        palette.saveAndApply(this);
+        if (backdrop != null) backdrop.stop();
+        setContentView(buildShellChrome());
         buildBottomBar();
-        if (!ShellRoutes.isInternalRoute(selectedRouteKey)) {
-            ShellTabs.Tab initial = ShellTabs.byRouteKey(selectedRouteKey);
-            if (initial == null || !initial.visibleFor(role)) {
-                List<ShellTabs.Tab> visible = ShellTabs.visibleFor(role);
-                selectedRouteKey = visible.isEmpty() ? "settings"
-                        : visible.get(0).routeKey;
-            }
-        }
         selectRoute(selectedRouteKey, false);
         refreshSyncStatus();
+        if (backdrop != null) {
+            backdrop.setMotionEnabled(PortalUi.motionEnabled(this));
+        }
     }
 
     @Override
@@ -246,12 +283,76 @@ public final class NativeShellActivity extends Activity {
         if (backdrop != null) {
             backdrop.setMotionEnabled(PortalUi.motionEnabled(this));
         }
+        // Automatic online/offline switching while the shell is open:
+        // debounced connectivity + API-health transitions update the
+        // header pill/banner in place and auto-sync on reconnect,
+        // preserving the current route, selection and unsaved input.
+        if (connectivityWatcher == null) {
+            connectivityWatcher =
+                    new com.mukuyujuniorschool.portal.sync
+                            .ConnectivityWatcher(this,
+                                    this::onLinkTransition);
+        }
+        connectivityWatcher.start();
     }
 
     @Override
     protected void onPause() {
+        if (connectivityWatcher != null) connectivityWatcher.stop();
         if (backdrop != null) backdrop.stop();
         super.onPause();
+    }
+
+    /**
+     * Stable connectivity transition (already debounced + health-
+     * checked by ConnectivityWatcher). The current screen is NOT
+     * rebuilt: route, selection, scroll and any unsaved input survive
+     * the switch; only the network pill, sync banner and (on the sync
+     * centre itself) the diagnostics refresh. Reconnect schedules one
+     * sync through the existing SyncScheduler/outbox path.
+     */
+    private void onLinkTransition(
+            com.mukuyujuniorschool.portal.sync.ConnectivityStateMachine
+                    .Transition transition) {
+        online = transition.to == com.mukuyujuniorschool.portal.sync
+                .ConnectivityStateMachine.LinkState.ONLINE;
+        updateNetworkPill();
+        if (transition.syncNow()) {
+            com.mukuyujuniorschool.portal.sync.SyncScheduler
+                    .scheduleSyncSoon(this);
+        }
+        refreshSyncStatus();
+        if (isSyncRoute(selectedRouteKey)) {
+            selectRoute(selectedRouteKey, false);
+        }
+        showMessage(com.mukuyujuniorschool.portal.sync
+                .ConnectivityStateMachine.userMessage(
+                        transition.to == com.mukuyujuniorschool.portal.sync
+                                .ConnectivityStateMachine.LinkState.ONLINE
+                                ? com.mukuyujuniorschool.portal.sync
+                                        .ConnectivityStateMachine
+                                        .FailureKind.NONE
+                                : transition.failure));
+    }
+
+    /** Repaint the retained header network pill for the live state. */
+    private void updateNetworkPill() {
+        if (headerNetworkPill == null) return;
+        int colour = online ? BrandTokens.GOOD : BrandTokens.WARN;
+        headerNetworkPill.setBackground(PortalUi.rounded(
+                BrandTokens.withAlpha(colour, online ? 13 : 26),
+                BrandTokens.withAlpha(colour, online ? 64 : 77),
+                999, this));
+        headerNetworkPill.setContentDescription(
+                online ? "Network online" : "Offline");
+        if (headerNetworkDot != null) {
+            headerNetworkDot.setBackground(
+                    PortalUi.rounded(colour, 0, 999, this));
+        }
+        if (headerNetworkLabel != null) {
+            headerNetworkLabel.setText(online ? "Network" : "Offline");
+            headerNetworkLabel.setTextColor(colour);
+        }
     }
 
     @Override
@@ -715,7 +816,12 @@ public final class NativeShellActivity extends Activity {
                 "OVERVIEW WORKSPACE", BrandTokens.BRASS));
         TextView commandTitle = PortalUi.serifHeading(this,
                 "Work faster with your school data", 24);
-        commandTexts.addView(commandTitle);
+        // Match-parent so the heading wraps inside the weighted
+        // column instead of clipping at the card edge (360dp).
+        commandTexts.addView(commandTitle,
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
         java.text.SimpleDateFormat timeFormat =
                 new java.text.SimpleDateFormat("HH:mm", Locale.UK);
         timeFormat.setTimeZone(
@@ -725,7 +831,10 @@ public final class NativeShellActivity extends Activity {
                         + timeFormat.format(new java.util.Date())
                         + " · Press / to search or R to refresh.");
         PortalUi.topMargin(commandSub, 4);
-        commandTexts.addView(commandSub);
+        commandTexts.addView(commandSub,
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
         commandHeader.addView(commandTexts, PortalUi.weighted());
         final LinearLayout tools = new LinearLayout(this);
         tools.setOrientation(LinearLayout.VERTICAL);
@@ -736,6 +845,11 @@ public final class NativeShellActivity extends Activity {
         toolsToggle.setBackground(PortalUi.rounded(0, BrandTokens.LINE,
                 999, this));
         toolsToggle.setPadding(dp(12), dp(8), dp(12), dp(8));
+        // baseButton defaults to MATCH_PARENT; in the header row
+        // that starves the weighted title column and clips it.
+        toolsToggle.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT));
         toolsToggle.setOnClickListener(v -> {
             boolean show = tools.getVisibility() != View.VISIBLE;
             tools.setVisibility(show ? View.VISIBLE : View.GONE);
@@ -1196,7 +1310,12 @@ public final class NativeShellActivity extends Activity {
         card.setMinimumHeight(dp(96));
         card.setPadding(dp(16), dp(16), dp(16), dp(16));
         PortalUi.topMargin(card, topMarginDp);
-        card.addView(PortalUi.cardTitle(this, title));
+        TextView cardTitle = PortalUi.cardTitle(this, title);
+        // Half-width comms cards at 360dp: 20sp serif wraps
+        // "Notifications" mid-word; 17sp keeps it on one line.
+        cardTitle.setTextSize(17);
+        cardTitle.setSingleLine(true);
+        card.addView(cardTitle);
         TextView body = PortalUi.muted(this, subtitle);
         PortalUi.topMargin(body, 4);
         card.addView(body);
@@ -1287,13 +1406,20 @@ public final class NativeShellActivity extends Activity {
         tab.setAllCaps(false);
         tab.setTextSize(14);
         tab.setTypeface(PortalUi.sans(this, 600));
-        tab.setSingleLine(true);
+        // maxLines, not setSingleLine: same one-line tab, and the
+        // label stays drawable (setSingleLine hid it in renders).
         // Full label, never ellipsised/clipped: callers size the tab
         // wrap-content inside a horizontally scrolling bar.
+        tab.setMaxLines(1);
         tab.setEllipsize(null);
         tab.setMinWidth(0);
         tab.setMinimumWidth(0);
         tab.setMinHeight(dp(40));
+        tab.setElevation(0);
+        tab.setStateListAnimator(null);
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            tab.setBackgroundTintList(null);
+        }
         tab.setPadding(dp(16), dp(10), dp(16), dp(10));
         styleSegmentTab(tab, selected);
         if (action != null) tab.setOnClickListener(view -> action.run());
@@ -1353,6 +1479,11 @@ public final class NativeShellActivity extends Activity {
         PortalUi.topMargin(displayTitle, 6);
         displayCard.addView(displayTitle);
         column.addView(displayCard);
+        // Colour palette entry mirrors the header Colour pill:
+        // same dialog, current palette named on the button.
+        displayCard.addView(actionButton("Colour palette: "
+                + PortalPalette.current().label + " (tap to change)",
+                () -> showQuickDisplay()));
         final Button density = actionButton(densityLabel(), null);
         density.setOnClickListener(view -> {
             boolean compact = !ShellFlags.fromContext(this).compactDensity();
@@ -2007,6 +2138,18 @@ public final class NativeShellActivity extends Activity {
                         ShellSyncStatusMapper.blockedCount(data.status));
                 String detail = SyncStatusFormatter.lastSyncLine(
                         ShellSyncStatusMapper.lastSyncEpochMs(data.status))
+                        + (data.status == null ? ""
+                                : "\nPending " + data.status.pending
+                                        + " \u00b7 Failed " + data.status.failed
+                                        + " \u00b7 Conflicts "
+                                        + data.status.conflicts
+                                        + " \u00b7 Blocked "
+                                        + data.status.blocked
+                                        + (data.status.lastAttemptAt == null
+                                                ? ""
+                                                : "\nLast attempt "
+                                                        + data.status
+                                                                .lastAttemptAt))
                         + (online ? "" : "\nOffline: changes stay safely on "
                                 + "this device until you reconnect.");
                 // Surface the real reason, never silent waiting.
@@ -2180,6 +2323,7 @@ public final class NativeShellActivity extends Activity {
         // semibold, 8dp dot, good/25 border + good/5 bg online,
         // warn/30 + warn/10 offline. Label always shown.
         LinearLayout network = PortalUi.row(this);
+        headerNetworkPill = network;
         network.setGravity(Gravity.CENTER);
         network.setBackground(PortalUi.rounded(
                 BrandTokens.withAlpha(online ? BrandTokens.GOOD
@@ -2192,11 +2336,13 @@ public final class NativeShellActivity extends Activity {
         network.setContentDescription(online ? "Network online"
                 : "Offline");
         View dot = new View(this);
+        headerNetworkDot = dot;
         dot.setBackground(PortalUi.rounded(
                 online ? BrandTokens.GOOD : BrandTokens.WARN, 0, 999, this));
         network.addView(dot, new LinearLayout.LayoutParams(dp(8), dp(8)));
         if (!compactNetwork) {
             TextView networkLabel = new TextView(this);
+            headerNetworkLabel = networkLabel;
             networkLabel.setText(online ? "Network" : "Offline");
             networkLabel.setTextSize(11);
             networkLabel.setTypeface(PortalUi.sans(this, 600));
@@ -2264,25 +2410,34 @@ public final class NativeShellActivity extends Activity {
     }
 
     /**
-     * Portal quick-display popover (rounded-2xl, p-16): the real
-     * native display controls — animated/original background
-     * colours, table density, reset. Palette cycling is not
-     * faked; the animated/original colour choice is the native
-     * equivalent the shell actually applies.
+     * Portal Colour / Display popover (rounded-2xl, p-16): the
+     * Colour palette choices (Original / Forest / Royal /
+     * Burgundy, each with primary/accent/paper swatches and a
+     * check on the live one), animated/original background
+     * colours, table density and reset. Palette taps retheme
+     * the shell behind the dialog immediately and persist on
+     * this device; the dialog itself is rebuilt in the new
+     * palette so its chrome matches too.
      */
     private void showQuickDisplay() {
         LinearLayout column = new LinearLayout(this);
         column.setOrientation(LinearLayout.VERTICAL);
-        column.setBackground(PortalUi.rounded(BrandTokens.CARD,
-                BrandTokens.LINE, PortalUi.RADIUS_2XL, this));
-        column.setPadding(dp(16), dp(16), dp(16), dp(16));
-        TextView title = PortalUi.bodySemibold(this, "Quick display");
-        title.setTextColor(BrandTokens.NAVY);
-        column.addView(title);
         TextView sub = PortalUi.muted(this,
                 "Changes apply immediately and are saved on this device.");
         sub.setTextSize(12);
         column.addView(sub);
+        TextView paletteLabel = PortalUi.filterLabel(this,
+                "Colour palette");
+        PortalUi.topMargin(paletteLabel, 12);
+        column.addView(paletteLabel);
+        final AlertDialog[] holder = new AlertDialog[1];
+        for (final PortalPalette palette : PortalPalette.ALL) {
+            column.addView(paletteRow(palette, () -> {
+                if (holder[0] != null) holder[0].dismiss();
+                applyPalette(palette);
+                showQuickDisplay();
+            }));
+        }
         TextView coloursLabel = PortalUi.filterLabel(this,
                 "Large background colours");
         PortalUi.topMargin(coloursLabel, 12);
@@ -2291,12 +2446,11 @@ public final class NativeShellActivity extends Activity {
                 "Animated Colours");
         final Button original = PortalUi.smallGhostButton(this,
                 "Original Colours");
-        final AlertDialog[] holder = new AlertDialog[1];
         Runnable refresh = () -> {
             boolean on = ShellFlags.fromContext(this).animatedBackground();
-            animated.setText(on ? "Animated Colours ✓" : "Animated Colours");
+            animated.setText(on ? "Animated Colours \u2713" : "Animated Colours");
             original.setText(on ? "Original Colours"
-                    : "Original Colours ✓");
+                    : "Original Colours \u2713");
             if (backdrop != null) {
                 backdrop.setMotionEnabled(PortalUi.motionEnabled(this));
             }
@@ -2326,33 +2480,80 @@ public final class NativeShellActivity extends Activity {
             ShellFlags.saveAnimatedBackground(this, true);
             ShellFlags.saveCompactDensity(this, false);
             flags = ShellFlags.fromContext(this);
-            refresh.run();
-            density.setText(densityLabel());
-            selectRoute(selectedRouteKey, false);
+            if (holder[0] != null) holder[0].dismiss();
+            applyPalette(PortalPalette.DEFAULT);
+            showQuickDisplay();
         });
         column.addView(reset);
         refresh.run();
-        holder[0] = new AlertDialog.Builder(this)
-                .setView(column)
-                .setNegativeButton("Close", null)
-                .create();
-        holder[0].show();
-        styleDialogButtons(holder[0]);
+        // Long content (4 palettes + display controls) scrolls
+        // inside the dialog instead of overflowing small screens
+        // or pushing the Close button off-screen: cap the scroll
+        // area at 55% of the screen height (max 520dp).
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(column);
+        int screenHeightPx = getResources().getDisplayMetrics()
+                .heightPixels;
+        scroll.setLayoutParams(new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                Math.min(dp(520), screenHeightPx * 55 / 100)));
+        holder[0] = PortalUi.showPortalDialog(PortalUi.portalDialog(
+                this, "Quick display", null, scroll)
+                .setNegativeButton("Close", null));
+    }
+
+    /**
+     * One Colour palette choice: primary/accent/paper swatch
+     * dots, name, and a check when live. 48dp touch row, whole
+     * row tappable; selected row gets the accent-soft fill and
+     * accent border, unselected the card/line treatment.
+     */
+    private View paletteRow(final PortalPalette palette,
+            final Runnable action) {
+        boolean selected = PortalPalette.current() == palette;
+        LinearLayout row = PortalUi.row(this);
+        row.setBackground(PortalUi.rounded(
+                selected ? BrandTokens.BRASS_SOFT : BrandTokens.CARD,
+                selected ? BrandTokens.BRASS : BrandTokens.LINE,
+                PortalUi.RADIUS_MD, this));
+        row.setPadding(dp(12), dp(8), dp(12), dp(8));
+        row.setMinimumHeight(dp(48));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setContentDescription(palette.label + " colour palette"
+                + (selected ? ", selected" : ""));
+        int[] swatches = {palette.primary, palette.accent,
+                palette.paper};
+        for (int swatch : swatches) {
+            View dot = new View(this);
+            dot.setBackground(PortalUi.rounded(swatch,
+                    BrandTokens.LINE, 999, this));
+            LinearLayout.LayoutParams dotParams =
+                    new LinearLayout.LayoutParams(dp(20), dp(20));
+            dotParams.rightMargin = dp(6);
+            row.addView(dot, dotParams);
+        }
+        TextView name = PortalUi.bodySemibold(this, palette.label);
+        name.setTextColor(BrandTokens.NAVY);
+        row.addView(name, PortalUi.weighted());
+        if (selected) {
+            TextView check = PortalUi.bodySemibold(this, "\u2713");
+            check.setTextColor(BrandTokens.BRASS);
+            check.setTextSize(18);
+            row.addView(check);
+        }
+        row.setOnClickListener(view -> action.run());
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        params.topMargin = dp(8);
+        row.setLayoutParams(params);
+        return row;
     }
 
     /** Portal-coloured AlertDialog buttons (info, semibold). */
     public static void styleDialogButtons(AlertDialog dialog) {
-        int[] ids = {AlertDialog.BUTTON_POSITIVE,
-                AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL};
-        for (int id : ids) {
-            Button button = dialog.getButton(id);
-            if (button != null) {
-                button.setTextColor(BrandTokens.INFO);
-                button.setTypeface(PortalUi.sans(
-                        button.getContext(), 600));
-                button.setAllCaps(false);
-            }
-        }
+        PortalUi.stylePortalDialogButtons(dialog);
     }
 
     /**
@@ -2504,15 +2705,11 @@ public final class NativeShellActivity extends Activity {
     }
 
     private boolean isOnlineNow() {
-        try {
-            ConnectivityManager manager =
-                    (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (manager == null) return false;
-            NetworkInfo info = manager.getActiveNetworkInfo();
-            return info != null && info.isConnected();
-        } catch (RuntimeException failure) {
-            return false;
-        }
+        // Validated internet only: a captive portal / dead Wi-Fi must
+        // read as offline, not "Network" (shared check with
+        // MainActivity via ConnectivityWatcher).
+        return com.mukuyujuniorschool.portal.sync.ConnectivityWatcher
+                .hasValidatedInternet(this);
     }
 
     private void buildBottomBar() {
@@ -2550,7 +2747,8 @@ public final class NativeShellActivity extends Activity {
         // ellipsize "Downloads" away, so step the size down.
         button.setTextSize(getResources().getConfiguration().fontScale
                 > 1.1f ? 8 : 9);
-        button.setSingleLine(true);
+        // maxLines, not setSingleLine (hid labels in renders).
+        button.setMaxLines(1);
         button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         button.setTypeface(PortalUi.sans(this, 600));
         button.setMinHeight(dp(44));
@@ -2610,11 +2808,17 @@ public final class NativeShellActivity extends Activity {
         // Portal order: MKJ chip above the serif title.
         TextView mkj = new TextView(this);
         mkj.setText("MKJ");
-        mkj.setTextColor(0xFFFFF4C4);
+        boolean originalPalette = PortalPalette.current().isDefault();
+        mkj.setTextColor(originalPalette ? 0xFFFFF4C4
+                : BrandTokens.BRASS_SOFT);
         mkj.setTextSize(11);
         mkj.setTypeface(PortalUi.serif(this, 700));
         mkj.setLetterSpacing(0.18f);
-        mkj.setBackground(PortalUi.rounded(0x33FFFFFF, 0x6B8FEAFF, 6, this));
+        mkj.setBackground(PortalUi.rounded(0x33FFFFFF,
+                originalPalette ? 0x6B8FEAFF
+                        : BrandTokens.withAlpha(BrandTokens.BRASS_SOFT,
+                                107),
+                6, this));
         mkj.setPadding(dp(5), dp(1), dp(5), dp(1));
         LinearLayout.LayoutParams mkjParams =
                 new LinearLayout.LayoutParams(
@@ -2741,11 +2945,18 @@ public final class NativeShellActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         if (selected) {
+            // Teal-to-amber under Original; palette info-to-accent
+            // under Forest/Royal/Burgundy so the active row
+            // rethemes with the drawer.
+            int[] activeStops = PortalPalette.current().isDefault()
+                    ? new int[]{0x402DD4BF, 0x33FBBF24}
+                    : new int[]{BrandTokens.withAlpha(BrandTokens.INFO, 64),
+                            BrandTokens.withAlpha(BrandTokens.BRASS, 51)};
             android.graphics.drawable.GradientDrawable gradient =
                     new android.graphics.drawable.GradientDrawable(
                             android.graphics.drawable.GradientDrawable
                                     .Orientation.LEFT_RIGHT,
-                            new int[]{0x402DD4BF, 0x33FBBF24});
+                            activeStops);
             gradient.setCornerRadius(
                     PortalUi.dpFloat(this, PortalUi.RADIUS_XL));
             gradient.setStroke(dp(1), BrandTokens.DRAWER_ACTIVE_BORDER);
