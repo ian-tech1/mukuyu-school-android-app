@@ -65,7 +65,7 @@ jobs:
             .head.repo.full_name == $repo and
             .head.sha == $sha and
             (.draft | not) and
-            any(.labels[]?; .name == "offline-acceptance-passed")
+            any(.labels[]?; .name == "offline-acceptance-passed") and .reviewDecision == "APPROVED"
           ' <<< "$pr_json" >/dev/null; then
             echo "PR #$PR_NUMBER is draft, stale, not based on main, from another repository, or lacks the offline-acceptance-passed label; leaving it untouched."
             exit 0
@@ -92,7 +92,7 @@ jobs:
               .head.repo.full_name == $repo and
               .head.sha == $sha and
               (.draft | not) and
-              any(.labels[]?; .name == "offline-acceptance-passed")
+              any(.labels[]?; .name == "offline-acceptance-passed") and .reviewDecision == "APPROVED"
             ' <<< "$pr_json" >/dev/null; then
               echo "PR #$PR_NUMBER changed while the merge gate was running; refusing to merge."
               exit 1
