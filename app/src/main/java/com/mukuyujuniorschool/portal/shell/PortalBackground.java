@@ -98,21 +98,57 @@ public final class PortalBackground extends View {
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
-    /** Beam colours per portal section (home = spec example). */
+    /**
+     * Beam colours per portal section (home = spec example).
+     * Every one of the 17 staff drawer sections has its own
+     * palette (2026-12-22 parity clone; previously only six
+     * routes differed and the other eleven silently fell back
+     * to the home beams, so the backdrop never shifted per
+     * module as it does online), plus the family My results
+     * route and the internal attendance route. Colours stay in
+     * the portal beam family (cyan/magenta/blue, teal/gold/
+     * purple turns); each triple is distinct, pinned by test
+     * over ShellTabs.ALL. Unknown/null routes keep home.
+     */
     public static int[] paletteFor(String routeKey) {
         if (routeKey == null) routeKey = "home";
         switch (routeKey) {
+            case "textbooks":
+                return new int[]{0xFF2E7182, 0xFFF4C96B, 0xFF2FBF9B};
             case "learners":
                 return new int[]{0xFF2FBF9B, 0xFF19C4E7, 0xFF416CE5};
             case "marks":
                 return new int[]{0xFFF4C96B, 0xFFD852CF, 0xFF416CE5};
+            case "timetable":
+                return new int[]{0xFF416CE5, 0xFF19C4E7, 0xFF2FBF9B};
+            case "services":
+                return new int[]{0xFF2E7182, 0xFF2FBF9B, 0xFF19C4E7};
+            case "attendance":
+                return new int[]{0xFF2FBF9B, 0xFF2E7182, 0xFFF4C96B};
+            case "parent-feedback":
+                return new int[]{0xFFD852CF, 0xFFF4C96B, 0xFF7C5CD6};
+            case "notifications":
+                return new int[]{0xFF19C4E7, 0xFFF4C96B, 0xFFD852CF};
+            case "newsletters":
+                return new int[]{0xFF9A7430, 0xFFD852CF, 0xFF19C4E7};
+            case "documents":
+                return new int[]{0xFF416CE5, 0xFF2E7182, 0xFF9A7430};
+            case "analysis":
+                return new int[]{0xFF7C5CD6, 0xFF19C4E7, 0xFF2FBF9B};
             case "reports":
                 return new int[]{0xFF9A7430, 0xFF19C4E7, 0xFF2E7182};
-            case "services":
-            case "attendance":
-                return new int[]{0xFF2E7182, 0xFF2FBF9B, 0xFF19C4E7};
+            case "marklists":
+                return new int[]{0xFFF4C96B, 0xFF2FBF9B, 0xFFD852CF};
+            case "students-progress":
+                return new int[]{0xFF2FBF9B, 0xFF7C5CD6, 0xFFF4C96B};
+            case "staff":
+                return new int[]{0xFF416CE5, 0xFF9A7430, 0xFF7C5CD6};
+            case "mail":
+                return new int[]{0xFF2E7182, 0xFF416CE5, 0xFFD852CF};
             case "settings":
                 return new int[]{0xFF416CE5, 0xFF7C5CD6, 0xFF19C4E7};
+            case "results":
+                return new int[]{0xFF19C4E7, 0xFF2FBF9B, 0xFFF4C96B};
             case "home":
             default:
                 return new int[]{0xFF19C4E7, 0xFFD852CF, 0xFF416CE5};
