@@ -23,4 +23,38 @@ public final class ShellAuthGateTest {
         assertFalse(NativeShellActivity.sessionAllowsShell(SessionStatus.CORRUPT));
         assertFalse(NativeShellActivity.sessionAllowsShell(null));
     }
+
+    @Test
+    public void resumeRecheckGatesExpiredOrSignedOutSession() {
+        // Still live while backgrounded: resume normally.
+        assertFalse(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, SessionStatus.VALID));
+        // Expired / signed out / lapsed / mismatched / corrupt
+        // while backgrounded: back through PIN setup, no resume
+        // onto rendered cached data.
+        assertTrue(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, SessionStatus.EXPIRED));
+        assertTrue(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, SessionStatus.NONE));
+        assertTrue(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, SessionStatus.AUTHORISATION_EXPIRED));
+        assertTrue(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, SessionStatus.ACCOUNT_MISMATCH));
+        assertTrue(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, SessionStatus.SCOPE_MISMATCH));
+        assertTrue(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, SessionStatus.CORRUPT));
+        assertTrue(NativeShellActivity.resumeRequiresSessionGate(
+                true, false, null));
+    }
+
+    @Test
+    public void resumeRecheckKeepsNoAccountAndTestGatewayBehaviour() {
+        // No account-bound gateway: no cached data surface to gate
+        // (same as onCreate). Instrumentation gateway likewise.
+        assertFalse(NativeShellActivity.resumeRequiresSessionGate(
+                false, false, SessionStatus.NONE));
+        assertFalse(NativeShellActivity.resumeRequiresSessionGate(
+                true, true, SessionStatus.EXPIRED));
+    }
 }
