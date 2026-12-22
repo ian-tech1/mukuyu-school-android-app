@@ -687,7 +687,9 @@ public final class BootstrapResumeInstrumentedTest {
         assertEquals(12, cursorBefore);
         server.pullNextSeqOverride = 3;
         SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
-        assertNull(outcome.errorMessage, outcome.errorCode);
+        // Strict cursor validation rejects a regressed nextSeq
+        // before applying rows or moving the persisted cursor.
+        assertEquals("SYNC_CURSOR_INVALID", outcome.errorCode);
         assertEquals(cursorBefore, db.syncDao().syncState(ACCOUNT).cursorSeq);
     }
 

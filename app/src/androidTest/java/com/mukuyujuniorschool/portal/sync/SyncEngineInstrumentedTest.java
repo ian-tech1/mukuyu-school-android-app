@@ -753,9 +753,10 @@ public final class SyncEngineInstrumentedTest {
         // It is still owed work, so status/success stamp must not
         // read Synced over it.
         execSql("INSERT INTO document_uploads (id, account_id, title,"
-                + " filename, visibility, local_path, state, attempts)"
-                + " VALUES ('doc-up-1', ?, 'Report', 'report.pdf',"
-                + " 'staff', '/tmp/report.pdf', 'queued', 0)", ACCOUNT);
+                + " filename, visibility, local_path, size_bytes, state,"
+                + " attempts) VALUES ('doc-up-1', ?, 'Report',"
+                + " 'report.pdf', 'staff', '/tmp/report.pdf', 123,"
+                + " 'queued', 0)", ACCOUNT);
         SyncStatus status = engine(true).status(true);
         assertEquals(1, status.pending);
         assertEquals(SyncStatus.Phase.PENDING, status.phase);
