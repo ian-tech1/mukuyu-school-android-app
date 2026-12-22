@@ -669,4 +669,94 @@ public final class SyncEngineInstrumentedTest {
         assertEquals(SyncStatus.Phase.PENDING, status.phase);
         assertFalse(status.isFullySynced());
     }
+
+    @Test
+    public void batchAuthForbiddenRebootstrapUpgradePreserveQueue()
+            throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult enqueued = enqueueMark(writer, 90);
+        String stampBefore =
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt;
+
+        server.pushHttpStatus = 401;
+        SyncEngine.SyncOutcome auth = engine(true).syncNow("token");
+        assertTrue(auth.authRequired);
+        assertEquals("pending", db.syncDao()
+                .outboxOperation(ACCOUNT, enqueued.operationId).state);
+
+        server.pushHttpStatus = 403;
+        SyncEngine.SyncOutcome forbidden = engine(true).syncNow("token");
+        assertTrue(forbidden.push.pushUnavailable);
+        assertEquals("pending", db.syncDao()
+                .outboxOperation(ACCOUNT, enqueued.operationId).state);
+
+        server.pushHttpStatus = 426;
+        SyncEngine.SyncOutcome upgrade = engine(true).syncNow("token");
+        assertTrue(upgrade.upgradeRequired);
+        assertEquals("pending", db.syncDao()
+                .outboxOperation(ACCOUNT, enqueued.operationId).state);
+        assertEquals(stampBefore,
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
+        assertNotNull(db.syncDao().syncState(ACCOUNT).lastErrorCode);
+
+        server.pushHttpStatus = 409;
+        SyncEngine.SyncOutcome rebootstrap = engine(true).syncNow("token");
+        assertTrue(rebootstrap.needsRebootstrap);
+        assertEquals("pending", db.syncDao()
+                .outboxOperation(ACCOUNT, enqueued.operationId).state);
+        assertFalse(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertEquals(stampBefore,
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
+    }
+
+    @Test
+    public void outstandingUnknownWorkBlocksSuccessStamp()
+            throws Exception {
+        engine(false).syncNow("token");
+        String stampBefore =
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult enqueued = enqueueMark(writer, 90);
+        execSql("UPDATE outbox_operations SET state = 'mystery_state'"
+                + " WHERE operation_id = ?", enqueued.operationId);
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertEquals("WORK_OUTSTANDING", outcome.errorCode);
+        assertEquals(stampBefore,
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
+        assertEquals("WORK_OUTSTANDING",
+                db.syncDao().syncState(ACCOUNT).lastErrorCode);
+    }
+
+    @Test
+    public void drainBoundReportsMoreDueWorkTransient() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        String stampBefore =
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt;
+        // 1001 due operations: 20 batches x 50 drain 1000, one remains.
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
+                for (int i = 0; i < 1001; i++) {
+                    execSql("INSERT INTO outbox_operations"
+                            + " (operation_id, account_id, school_id, seq,"
+                            + " entity, kind, entity_key, payload_json,"
+                            + " state, attempts, origin, client_created_at,"
+                            + " updated_at) VALUES (?, ?, '', ?, 'marks',"
+                            + " 'upsert', ?, '{\"score\":1}', 'pending', 0,"
+                            + " 'test', '2026-12-22T00:00:00.000Z',"
+                            + " '2026-12-22T00:00:00.000Z')",
+                            "op-drain-" + i, ACCOUNT, i + 1,
+                            "lrn_" + i + "|sub_1|exm_1|yr_1|trm_1");
+                }
+            }
+        });
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertTrue(outcome.push.moreDueWork);
+        assertTrue(outcome.transientFailure);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        assertEquals(stampBefore,
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
+    }
 }
