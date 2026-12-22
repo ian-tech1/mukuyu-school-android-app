@@ -252,4 +252,83 @@ public final class ConflictResolverInstrumentedTest {
         assertEquals(1, db.syncDao().dueOutbox(ACCOUNT,
                 "2026-12-21T00:00:00.000Z", 10).size());
     }
+
+    private ConflictEntity pullConflict() {
+        ConflictEntity conflict = new ConflictEntity();
+        conflict.id = "conflict-pull-1";
+        conflict.accountId = ACCOUNT;
+        conflict.entity = "marks";
+        conflict.entityKey = SyncEntityRegistry.entityKey(
+                new String[]{"l1", "s1", "e1", "y1", "t1"});
+        conflict.operationId = "";
+        conflict.serverVersion = 6L;
+        conflict.serverHash = SERVER_HASH;
+        conflict.serverJson = "{\"learnerId\":\"l1\",\"subjectId\":\"s1\","
+                + "\"examId\":\"e1\",\"yearId\":\"y1\",\"termId\":\"t1\","
+                + "\"score\":85,\"status\":\"recorded\",\"gradeId\":\"g1\","
+                + "\"streamId\":\"st1\"}";
+        conflict.state = "open";
+        conflict.createdAt = "2026-12-22T00:00:00.000Z";
+        db.syncDao().upsertConflict(conflict);
+        return conflict;
+    }
+
+    @Test
+    public void pullKeepMineRebasesEarliestQueuedDelete()
+            throws Exception {
+        String opId = queueMark(74);
+        // Turn the queued op into a delete (kind must survive).
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "UPDATE outbox_operations SET kind = 'delete'"
+                        + " WHERE operation_id = ?",
+                new Object[]{opId});
+        ConflictEntity conflict = pullConflict();
+        resolver.keepMine(conflict);
+        assertEquals(0, resolver.counts().conflicts);
+        assertEquals(1, resolver.counts().pending);
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .OutboxOperationEntity> due = db.syncDao().dueOutbox(
+                        ACCOUNT, "2999-01-01T00:00:00.000Z", 10);
+        assertEquals(1, due.size());
+        assertFalse(opId.equals(due.get(0).operationId));
+        assertEquals("delete", due.get(0).kind);
+        assertEquals(Long.valueOf(6L), due.get(0).baseVersion);
+        assertEquals(SERVER_HASH, due.get(0).baseHash);
+    }
+
+    @Test
+    public void pullUseServerDeletesQueuedOps() throws Exception {
+        queueMark(74);
+        ConflictEntity conflict = pullConflict();
+        resolver.useServer(conflict);
+        assertEquals(0, resolver.counts().conflicts);
+        assertEquals(0, resolver.counts().pending);
+        MarkEntity mark = db.marksDao().mark(ACCOUNT, "l1", "s1", "e1",
+                "y1", "t1");
+        assertEquals(85.0, mark.score, 0.001);
+    }
+
+    @Test
+    public void inFlightQueuedOpRefusesBothResolutions()
+            throws Exception {
+        String opId = queueMark(74);
+        db.syncDao().updateOutboxState(ACCOUNT, opId,
+                OutboxWriter.STATE_IN_FLIGHT, 1, null,
+                "2026-12-22T00:00:00.000Z", null, null,
+                "2026-12-22T00:00:00.000Z");
+        ConflictEntity conflict = pullConflict();
+        try {
+            resolver.keepMine(conflict);
+            org.junit.Assert.fail("in-flight keepMine must throw");
+        } catch (IllegalStateException expected) {
+            // Expected.
+        }
+        try {
+            resolver.useServer(conflict);
+            org.junit.Assert.fail("in-flight useServer must throw");
+        } catch (IllegalStateException expected) {
+            // Expected.
+        }
+        assertEquals(1, resolver.counts().conflicts);
+    }
 }
