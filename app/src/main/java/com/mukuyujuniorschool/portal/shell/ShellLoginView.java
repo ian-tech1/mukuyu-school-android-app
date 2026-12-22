@@ -27,6 +27,16 @@ public final class ShellLoginView extends FrameLayout {
     private final EditText passwordField;
     private final TextView noticeLine;
     private final TextView errorLine;
+    private LinearLayout card;
+    private Button signInButton;
+    private boolean submitting;
+    private final Runnable reenableSignIn = () -> {
+        submitting = false;
+        if (signInButton != null) {
+            signInButton.setEnabled(true);
+            signInButton.setText("Sign in");
+        }
+    };
 
     public ShellLoginView(Context context, final Listener listener) {
         super(context);
@@ -79,7 +89,7 @@ public final class ShellLoginView extends FrameLayout {
         taglineParams.topMargin = dp(8);
         column.addView(tagline, taglineParams);
 
-        LinearLayout card = new LinearLayout(context);
+        card = new LinearLayout(context);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(PortalUi.rounded(BrandTokens.CARD,
                 BrandTokens.LINE, PortalUi.RADIUS_2XL, context));
@@ -90,8 +100,14 @@ public final class ShellLoginView extends FrameLayout {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT);
         cardParams.topMargin = dp(24);
-        cardParams.width = Math.min(dp(512),
-                getResources().getDisplayMetrics().widthPixels - dp(32));
+        // Width follows the current window (see onSizeChanged):
+        // rotation is handled in place, so freezing the width here
+        // clipped the card after landscape -> portrait.
+        cardParams.width = dp(com.mukuyujuniorschool.portal
+                .PortalDesktopPolicy.loginCardWidthDp(Math.round(
+                        getResources().getDisplayMetrics().widthPixels
+                                / getResources().getDisplayMetrics()
+                                        .density)));
         cardParams.gravity = Gravity.CENTER_HORIZONTAL;
         card.setLayoutParams(cardParams);
 
@@ -161,11 +177,17 @@ public final class ShellLoginView extends FrameLayout {
         card.addView(errorLine);
 
         Button signIn = PortalUi.primaryButton(context, "Sign in");
+        signInButton = signIn;
         signIn.setContentDescription("Sign in to Mukuyu Junior School");
         signIn.setOnClickListener(view -> {
+            // Guard in the handler itself: IME Done reaches here via
+            // performClick(), which ignores the disabled state, so
+            // setEnabled(false) alone allowed double submits.
+            if (submitting) return;
             String email = emailField.getText().toString().trim();
             String password = passwordField.getText().toString();
-            if (!email.contains("@") || !email.contains(".")) {
+            if (!com.mukuyujuniorschool.portal.PortalDesktopPolicy
+                    .isPlausibleLoginEmail(email)) {
                 showError("Enter a valid school email address.");
                 emailField.requestFocus(); return;
             }
@@ -174,11 +196,13 @@ public final class ShellLoginView extends FrameLayout {
                 passwordField.requestFocus(); return;
             }
             showError("");
+            submitting = true;
             signIn.setEnabled(false);
             signIn.setText("Signing in…");
-            signIn.postDelayed(() -> {
-                signIn.setEnabled(true); signIn.setText("Sign in");
-            }, 15000);
+            // Safety net only; showError() re-enables immediately so
+            // a failed attempt can be retried without a 15s lockout.
+            signIn.removeCallbacks(reenableSignIn);
+            signIn.postDelayed(reenableSignIn, 15000);
             if (listener != null) listener.onSignIn(email, password);
         });
         passwordField.setOnEditorActionListener((v, actionId, event) -> {
@@ -212,7 +236,39 @@ public final class ShellLoginView extends FrameLayout {
         }
     }
 
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (card == null || w <= 0 || w == oldw) return;
+        float density = getResources().getDisplayMetrics().density;
+        int widthDp = density > 0 ? Math.round(w / density) : w;
+        LinearLayout.LayoutParams params =
+                (LinearLayout.LayoutParams) card.getLayoutParams();
+        int target = dp(com.mukuyujuniorschool.portal
+                .PortalDesktopPolicy.loginCardWidthDp(widthDp));
+        if (params != null && params.width != target) {
+            params.width = target;
+            card.setLayoutParams(params);
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (signInButton != null) {
+            signInButton.removeCallbacks(reenableSignIn);
+        }
+        super.onDetachedFromWindow();
+    }
+
     public void showError(String message) {
+        if (message != null && !message.isEmpty() && submitting) {
+            // Attempt finished with an error: allow retry now, not
+            // after the 15s safety timeout.
+            if (signInButton != null) {
+                signInButton.removeCallbacks(reenableSignIn);
+            }
+            reenableSignIn.run();
+        }
         errorLine.setText(message);
         errorLine.setVisibility(message == null || message.isEmpty() ? GONE : VISIBLE);
         if (message != null && !message.isEmpty()) {
