@@ -8,6 +8,7 @@ import androidx.test.runner.AndroidJUnit4;
 import com.mukuyujuniorschool.portal.offlineauth.KeystoreOuterWrap;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.Callable;
@@ -255,6 +256,130 @@ public final class EncryptedDatabaseInstrumentedTest {
         } finally {
             opened.close();
         }
+    }
+
+
+    private File createPlaintextWithOutbox() throws Exception {
+        final MukuyuNativeDatabase plain = Room.databaseBuilder(
+                        context, MukuyuNativeDatabase.class,
+                        MukuyuNativeDatabase.DATABASE_NAME)
+                .allowMainThreadQueries()
+                .build();
+        insertOutbox(plain, "op-crash", 1L);
+        plain.close();
+        File dbFile = context.getDatabasePath(MukuyuNativeDatabase.DATABASE_NAME);
+        assertTrue(DatabaseKeyManager.isPlaintextDatabaseFile(dbFile));
+        return dbFile;
+    }
+
+    private static void writeBytes(File file, byte[] bytes) throws Exception {
+        FileOutputStream out = new FileOutputStream(file);
+        try {
+            out.write(bytes);
+        } finally {
+            out.close();
+        }
+    }
+
+    private static File sibling(File dbFile, String suffix) {
+        return new File(dbFile.getParentFile(), dbFile.getName() + suffix);
+    }
+
+    @Test
+    public void interruptedSwapPromotesVerifiedTmpAndDeletesPlaintext()
+            throws Exception {
+        // Crash between the two conversion renames: no db, plaintext
+        // .bak, verified encrypted .tmp. Recovery must promote the
+        // tmp (never create an empty database) and delete the
+        // plaintext copy.
+        File dbFile = createPlaintextWithOutbox();
+        byte[] plaintextBytes = readFile(dbFile);
+        byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
+        Arrays.fill(dek, (byte) 0);
+        byte[] encryptedBytes = readFile(dbFile);
+        assertTrue(dbFile.delete());
+        writeBytes(sibling(dbFile, ".plaintext.bak"), plaintextBytes);
+        writeBytes(sibling(dbFile, ".encrypted.tmp"), encryptedBytes);
+
+        DatabaseKeyManager.OpenedDatabase opened =
+                DatabaseKeyManager.openEncryptedDatabase(context);
+        try {
+            assertEquals(1, pendingCount(opened.db));
+        } finally {
+            opened.close();
+        }
+        assertFalse(DatabaseKeyManager.isPlaintextDatabaseFile(dbFile));
+        assertFalse(sibling(dbFile, ".plaintext.bak").exists());
+        assertFalse(sibling(dbFile, ".encrypted.tmp").exists());
+    }
+
+    @Test
+    public void interruptedSwapWithCorruptTmpRestoresPlaintextAndConverts()
+            throws Exception {
+        // No db, plaintext .bak, unusable .tmp (partial export or
+        // another key): the backup is restored and converted, rows
+        // and pending outbox preserved.
+        File dbFile = createPlaintextWithOutbox();
+        byte[] plaintextBytes = readFile(dbFile);
+        assertTrue(dbFile.delete());
+        writeBytes(sibling(dbFile, ".plaintext.bak"), plaintextBytes);
+        writeBytes(sibling(dbFile, ".encrypted.tmp"),
+                "partial-export-garbage-not-a-database".getBytes(StandardCharsets.US_ASCII));
+
+        byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
+        DatabaseKeyManager.OpenedDatabase opened =
+                DatabaseKeyManager.openEncryptedDatabase(context, dek);
+        Arrays.fill(dek, (byte) 0);
+        try {
+            assertEquals(1, pendingCount(opened.db));
+        } finally {
+            opened.close();
+        }
+        assertFalse(DatabaseKeyManager.isPlaintextDatabaseFile(dbFile));
+        assertFalse(sibling(dbFile, ".plaintext.bak").exists());
+        assertFalse(sibling(dbFile, ".encrypted.tmp").exists());
+    }
+
+    @Test
+    public void encryptedDbWithLeftoverPlaintextBackupCleansUpOnOpen()
+            throws Exception {
+        // Crash after the swap, before the plaintext delete: the next
+        // open verifies the encrypted file and removes the plaintext
+        // copy instead of leaving it indefinitely.
+        File dbFile = createPlaintextWithOutbox();
+        byte[] plaintextBytes = readFile(dbFile);
+        byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
+        Arrays.fill(dek, (byte) 0);
+        writeBytes(sibling(dbFile, ".plaintext.bak"), plaintextBytes);
+
+        DatabaseKeyManager.OpenedDatabase opened =
+                DatabaseKeyManager.openEncryptedDatabase(context);
+        try {
+            assertEquals(1, pendingCount(opened.db));
+        } finally {
+            opened.close();
+        }
+        assertFalse(sibling(dbFile, ".plaintext.bak").exists());
+    }
+
+    @Test
+    public void tmpOnlyFailsClosedAndPreservesTmp() throws Exception {
+        // Only a partial tmp survives: completeness cannot be proven,
+        // so open fails closed and creates no empty database over it.
+        byte[] dek = DatabaseKeyManager.ensureKeyForEnrolment(context);
+        Arrays.fill(dek, (byte) 0);
+        File dbFile = context.getDatabasePath(MukuyuNativeDatabase.DATABASE_NAME);
+        File tmpFile = sibling(dbFile, ".encrypted.tmp");
+        writeBytes(tmpFile,
+                "partial-export-garbage-not-a-database".getBytes(StandardCharsets.US_ASCII));
+        try {
+            DatabaseKeyManager.openEncryptedDatabase(context);
+            fail("tmp-only state must fail closed");
+        } catch (DatabaseKeyManager.KeyUnavailableException expected) {
+            // expected
+        }
+        assertFalse(dbFile.exists());
+        assertTrue(tmpFile.exists());
     }
 
     @Test
