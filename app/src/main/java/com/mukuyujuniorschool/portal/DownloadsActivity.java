@@ -89,6 +89,7 @@ public final class DownloadsActivity extends Activity {
                 int statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
                 int sizeIndex = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
                 int doneIndex = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR);
+                int modifiedIndex = cursor.getColumnIndex(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP);
                 while (cursor.moveToNext()) {
                     count++;
                     long id = cursor.getLong(idIndex);
@@ -96,7 +97,8 @@ public final class DownloadsActivity extends Activity {
                     int status = statusIndex >= 0 ? cursor.getInt(statusIndex) : -1;
                     long total = sizeIndex >= 0 ? cursor.getLong(sizeIndex) : -1;
                     long done = doneIndex >= 0 ? cursor.getLong(doneIndex) : -1;
-                    addDownloadRow(id, name, status, done, total);
+                    long modified = modifiedIndex >= 0 ? cursor.getLong(modifiedIndex) : 0;
+                    addDownloadRow(id, name, status, done, total, modified);
                 }
             }
         } catch (Exception exception) {
@@ -107,7 +109,7 @@ public final class DownloadsActivity extends Activity {
         if (count == 0) addMessage("No downloads yet. Files saved from the school portal will appear here.");
     }
 
-    private void addDownloadRow(long id, String name, int status, long done, long total) {
+    private void addDownloadRow(long id, String name, int status, long done, long total, long modified) {
         LinearLayout card = PortalUi.card(this);
         PortalUi.topMargin(card, 12);
         TextView nameView = PortalUi.bodySemibold(this,
@@ -115,7 +117,8 @@ public final class DownloadsActivity extends Activity {
                         ? "Mukuyu download" : name);
         nameView.setTextColor(BrandTokens.NAVY_HEADING);
         card.addView(nameView);
-        String state = statusLabel(status, done, total);
+        String state = statusLabel(status, done, total)
+                + detailSuffix(total, modified);
         TextView stateView = PortalUi.muted(this, state);
         stateView.setTextSize(12);
         PortalUi.topMargin(stateView, 4);
@@ -190,6 +193,25 @@ public final class DownloadsActivity extends Activity {
         } finally {
             if (cursor != null) cursor.close();
         }
+    }
+
+    /** " · 1.2 MB · 21 Dec 2026" when Android knows them. */
+    static String detailSuffix(long total, long modified) {
+        StringBuilder out = new StringBuilder();
+        if (total > 0) {
+            out.append(" · ");
+            if (total < 1024) out.append(total).append(" B");
+            else if (total < 1024 * 1024)
+                out.append(String.format(Locale.ROOT, "%.0f KB", total / 1024.0));
+            else out.append(String.format(Locale.ROOT, "%.1f MB",
+                    total / (1024.0 * 1024.0)));
+        }
+        if (modified > 0) {
+            out.append(" · ").append(new java.text.SimpleDateFormat(
+                    "d MMM yyyy", Locale.ROOT)
+                    .format(new java.util.Date(modified)));
+        }
+        return out.toString();
     }
 
     private String statusLabel(int status, long done, long total) {

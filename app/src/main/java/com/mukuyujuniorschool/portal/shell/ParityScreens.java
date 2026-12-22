@@ -276,12 +276,16 @@ final class ParityScreens {
         fullParams.leftMargin = host.dp(8);
         quick.addView(fullWeek, fullParams);
         strip.addView(quick);
-        strip.addView(host.actionButton("Clear filters", () -> {
-            query[0] = "";
-            dayFilter[0] = 0;
-            search.setText("");
-            renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
-        }));
+        strip.addView(actionRow(
+                smallAction("Clear filters", "Clear filters", false,
+                        () -> {
+                            query[0] = "";
+                            dayFilter[0] = 0;
+                            search.setText("");
+                            renderTimetableGrid(dynamic, data,
+                                    query[0], dayFilter[0]);
+                        }),
+                refreshButton("timetable")));
         search.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s,
                     int start, int count, int after) { }
@@ -315,11 +319,19 @@ final class ParityScreens {
                             + "weekdays down, breaks highlighted, rooms "
                             + "and class details included.",
                     "timetable"));
+            body.addView(onlineOnlyCard(null, "Publish and export",
+                    "Publishing the timetable and exporting it for "
+                            + "print are done in the school portal; "
+                            + "this device shows the published copy "
+                            + "from the last sync.",
+                    "timetable"));
         } else {
-            TextView note = PortalUi.muted(host,
-                    "Timetable editing stays in the school portal.");
-            PortalUi.topMargin(note, 12);
-            body.addView(note);
+            body.addView(onlineOnlyCard(null, "Timetable editing",
+                    "Timetable changes are made by the school office "
+                            + "in the school portal. This device shows "
+                            + "the published timetable from the last "
+                            + "sync and works without internet.",
+                    "timetable"));
         }
     }
 
@@ -387,7 +399,12 @@ final class ParityScreens {
         PortalUi.topMargin(kpiRow2, 8);
         kpiTile(kpiRow2, "Rooms in use", Integer.toString(rooms.size()),
                 "unique rooms in view");
-        kpiTile(kpiRow2, "Today", dayNames[today],
+        int calendarDay = java.util.Calendar.getInstance()
+                .get(java.util.Calendar.DAY_OF_WEEK);
+        boolean weekend = calendarDay == java.util.Calendar.SATURDAY
+                || calendarDay == java.util.Calendar.SUNDAY;
+        kpiTile(kpiRow2, weekend ? "Next school day" : "Today",
+                dayNames[today],
                 todayCovered + " covered periods");
         dynamic.addView(kpiRow2);
 
@@ -403,10 +420,17 @@ final class ParityScreens {
         card.addView(sub);
         if (data.periods.isEmpty()) {
             TextView empty = PortalUi.muted(host,
-                    "Nothing is scheduled for this filter yet. No bell "
-                            + "periods have synced to this device yet; "
-                            + "sync online, then the timetable is "
-                            + "available without internet.");
+                    "Nothing is scheduled yet. No bell periods have "
+                            + "synced to this device yet; sync online, "
+                            + "then the timetable is available without "
+                            + "internet.");
+            PortalUi.topMargin(empty, 12);
+            card.addView(empty);
+        } else if (data.entries.isEmpty()) {
+            TextView empty = PortalUi.muted(host,
+                    "No lessons are scheduled yet. Bell periods are "
+                            + "on this device; lessons appear here "
+                            + "after they are published and synced.");
             PortalUi.topMargin(empty, 12);
             card.addView(empty);
         } else if (visible.isEmpty()) {
@@ -418,12 +442,19 @@ final class ParityScreens {
             // Weekly grid: days down, bell periods across (portal
             // sheet). Breaks are their own labelled columns.
             String[] headers = new String[data.periods.size() + 1];
-            headers[0] = "";
+            headers[0] = "Day";
+            java.util.Map<String, Integer> periodIndex =
+                    new java.util.LinkedHashMap<String, Integer>();
             for (int i = 0; i < data.periods.size(); i++) {
                 com.mukuyujuniorschool.portal.structured
                         .TimetablePeriodEntity p = data.periods.get(i);
-                headers[i + 1] = p.label + "\n" + p.startTime
-                        + "\u2013" + p.endTime;
+                periodIndex.put(p.id, i);
+                String label = p.label == null || p.label.trim().isEmpty()
+                        ? "Period " + (i + 1) : p.label.trim();
+                String times = joinMeta(p.startTime, p.endTime)
+                        .replace(" \u00b7 ", "\u2013");
+                headers[i + 1] = times.isEmpty()
+                        ? label : label + "\n" + times;
             }
             String[] shortDays = {"Mo", "Tu", "We", "Th", "Fr"};
             List<String[]> rows = new ArrayList<String[]>();
@@ -435,17 +466,33 @@ final class ParityScreens {
                     com.mukuyujuniorschool.portal.structured
                             .TimetablePeriodEntity p = data.periods.get(i);
                     if (p.isBreak) {
-                        row[i + 1] = p.label;
+                        row[i + 1] = p.label == null
+                                || p.label.trim().isEmpty()
+                                ? "Break" : p.label.trim();
                         continue;
                     }
                     StringBuilder cell = new StringBuilder();
                     for (com.mukuyujuniorschool.portal.structured
                             .TimetableEntryEntity e : visible) {
-                        if (e.dayOfWeek != day
-                                || !p.id.equals(e.periodId)) continue;
+                        if (e.dayOfWeek != day) continue;
+                        Integer startBox = periodIndex.get(e.periodId);
+                        if (startBox == null) continue;
+                        int start = startBox;
+                        int span = Math.max(1, e.blockLength);
+                        // A double/triple lesson covers every period
+                        // it spans: later cells say so instead of
+                        // looking free (portal linked blocks).
+                        boolean startsHere = start == i;
+                        boolean continuesHere = i > start
+                                && i < start + span;
+                        if (!startsHere && !continuesHere) continue;
                         if (cell.length() > 0) cell.append("\n\u2014\n");
                         String subject = data.subjects.get(e.subjectId);
                         cell.append(subject == null ? "Lesson" : subject);
+                        if (continuesHere) {
+                            cell.append("\n(continues)");
+                            continue;
+                        }
                         String who = joinMeta(data.classes.get(e.id),
                                 initials(data.teachers.get(
                                         e.teacherUserId)),
@@ -465,19 +512,92 @@ final class ParityScreens {
                 }
                 rows.add(row);
             }
+            // Height follows the tallest cell per day so empty
+            // days do not leave a tall blank box under the grid.
+            int tableHeight = 48;
+            for (String[] row : rows) {
+                int lines = 1;
+                for (String cellText : row) {
+                    if (cellText != null) {
+                        lines = Math.max(lines,
+                                cellText.split("\n").length);
+                    }
+                }
+                tableHeight += Math.max(40, lines * 20 + 16);
+            }
             card.addView(table(headers, rows),
                     new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
-                            host.dp(Math.min(460,
-                                    96 + rows.size() * 72))));
+                            host.dp(Math.min(520, tableHeight))));
             TextView hint = PortalUi.muted(host,
                     "Scroll sideways for the full week. Breaks are "
                             + "their own columns, not lessons.");
             hint.setTextSize(12);
             PortalUi.topMargin(hint, 8);
             card.addView(hint);
+            // Portal conflict/validation, computed from the synced
+            // replica: overlapping blocks sharing a teacher, class
+            // or room. Read-only here; fixing stays in the portal.
+            int conflicts = timetableConflicts(visible, periodIndex);
+            TextView validation = PortalUi.muted(host, conflicts == 0
+                    ? "No teacher, class or room conflicts in this "
+                            + "view."
+                    : conflicts + (conflicts == 1
+                            ? " possible conflict" : " possible conflicts")
+                            + " in this view (same teacher, class or "
+                            + "room overlapping). Check in the school "
+                            + "portal.");
+            validation.setTextSize(12);
+            validation.setTextColor(conflicts == 0
+                    ? BrandTokens.GOOD : BrandTokens.WARN_IN_CARD);
+            PortalUi.topMargin(validation, 6);
+            card.addView(validation);
         }
         dynamic.addView(card);
+    }
+
+    /**
+     * Overlapping timetable blocks sharing a teacher, class
+     * (grade + stream) or room. Span-aware via blockLength;
+     * entries whose period is not synced are skipped, not guessed.
+     */
+    private static int timetableConflicts(
+            java.util.List<com.mukuyujuniorschool.portal.structured
+                    .TimetableEntryEntity> entries,
+            java.util.Map<String, Integer> periodIndex) {
+        int conflicts = 0;
+        for (int a = 0; a < entries.size(); a++) {
+            com.mukuyujuniorschool.portal.structured
+                    .TimetableEntryEntity first = entries.get(a);
+            Integer firstStart = periodIndex.get(first.periodId);
+            if (firstStart == null) continue;
+            int firstEnd = firstStart + Math.max(1, first.blockLength);
+            for (int b = a + 1; b < entries.size(); b++) {
+                com.mukuyujuniorschool.portal.structured
+                        .TimetableEntryEntity second = entries.get(b);
+                if (second.dayOfWeek != first.dayOfWeek) continue;
+                Integer secondStart = periodIndex.get(second.periodId);
+                if (secondStart == null) continue;
+                int secondEnd = secondStart
+                        + Math.max(1, second.blockLength);
+                if (firstStart >= secondEnd
+                        || secondStart >= firstEnd) continue;
+                boolean sameTeacher = first.teacherUserId != null
+                        && first.teacherUserId.equals(
+                                second.teacherUserId);
+                boolean sameClass = first.gradeId != null
+                        && first.gradeId.equals(second.gradeId)
+                        && java.util.Objects.equals(first.streamId,
+                                second.streamId);
+                boolean sameRoom = first.room != null
+                        && !first.room.trim().isEmpty()
+                        && second.room != null
+                        && first.room.trim().equalsIgnoreCase(
+                                second.room.trim());
+                if (sameTeacher || sameClass || sameRoom) conflicts++;
+            }
+        }
+        return conflicts;
     }
 
     private static int todayTimetableDay() {
@@ -1418,17 +1538,30 @@ final class ParityScreens {
         PortalUi.topMargin(card, 24);
         List<AnalysisAnalytics.LearnerRowOut> previewRows =
                 previewRows(state, result);
+        // Wrap-content tabs in a horizontal scroller: equal thirds
+        // wrapped "Download Merit List" / "Preview & analytics"
+        // onto two clipped lines at 360dp.
         LinearLayout tabs = PortalUi.row(host);
-        PortalUi.topMargin(tabs, 16);
         tabs.addView(analysisTab(state, "selections", "Selections",
-                0xFF4338CA, rerender), PortalUi.weighted());
+                0xFF4338CA, rerender), tabParams(false));
         tabs.addView(analysisTab(state, "download",
                 "Download Merit List", 0xFF047857, rerender),
-                PortalUi.weighted());
+                tabParams(true));
         tabs.addView(analysisTab(state, "preview",
                 "Preview & analytics (" + previewRows.size() + ")",
-                0xFFD97706, rerender), PortalUi.weighted());
-        card.addView(tabs);
+                0xFFD97706, rerender), tabParams(true));
+        android.widget.HorizontalScrollView tabsScroll =
+                new android.widget.HorizontalScrollView(host);
+        tabsScroll.setHorizontalScrollBarEnabled(false);
+        tabsScroll.setFillViewport(true);
+        tabsScroll.addView(tabs,
+                new android.widget.HorizontalScrollView.LayoutParams(
+                        android.widget.HorizontalScrollView
+                                .LayoutParams.WRAP_CONTENT,
+                        android.widget.HorizontalScrollView
+                                .LayoutParams.WRAP_CONTENT));
+        PortalUi.topMargin(tabsScroll, 16);
+        card.addView(tabsScroll);
         if ("download".equals(state.tab)) {
             card.addView(analysisDownloadPanel(state, result,
                     previewRows, rerender));
@@ -1442,12 +1575,26 @@ final class ParityScreens {
         return card;
     }
 
+    private LinearLayout.LayoutParams tabParams(boolean spaced) {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        if (spaced) params.leftMargin = host.dp(8);
+        return params;
+    }
+
     private Button analysisTab(final AnalysisState state, String tab,
             String label, int colour, final Runnable rerender) {
         boolean selected = tab.equals(state.tab);
         Button button = new Button(host);
         button.setText(label);
         button.setAllCaps(false);
+        // maxLines, not setSingleLine: same one-line tab, and the
+        // label stays drawable in screenshot tests.
+        button.setMaxLines(1);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(host.dp(PortalUi.CONTROL_HEIGHT_DP));
         button.setTextSize(14);
         button.setTypeface(PortalUi.sans(host, 600));
         button.setTextColor(colour);
@@ -2440,8 +2587,15 @@ final class ParityScreens {
                 + "first selected exam with the latest selected exam."));
         final TextView pill = PortalUi.chip(host, "0 students",
                 0xFFD1FAE5, 0xFF065F46);
-        PortalUi.topMargin(pill, 8);
-        column.addView(pill);
+        // Portal pill hugs its text; a column child stretched it
+        // full-width across the page.
+        LinearLayout.LayoutParams pillParams =
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT);
+        pillParams.topMargin = host.dp(8);
+        pillParams.gravity = android.view.Gravity.START;
+        column.addView(pill, pillParams);
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
@@ -3293,6 +3447,13 @@ final class ParityScreens {
                                 + "offline."));
                 body.addView(create);
             }
+            if (!rows.isEmpty()) {
+                TextView count = PortalUi.cardTitle(host,
+                        rows.size() + (rows.size() == 1
+                                ? " person" : " people"));
+                PortalUi.topMargin(count, 16);
+                body.addView(count);
+            }
             if (rows.isEmpty()) {
                 LinearLayout empty = portalCard(
                         rows.size() + " people", null);
@@ -3355,9 +3516,11 @@ final class ParityScreens {
                         + "receipts."));
         final LinearLayout body = new LinearLayout(host);
         body.setOrientation(LinearLayout.VERTICAL);
-        column.addView(body);
+        // Status above the list: loading/error text below a long
+        // inbox was effectively invisible (blank-looking page).
         final TextView status = host.bodyText("");
         column.addView(status);
+        column.addView(body);
         load(status, repository -> repository.notifications(), rows -> {
             // Compose card first, like the portal. Class-targeted and
             // one-person audiences and email copies stay online-only;
@@ -3553,7 +3716,7 @@ final class ParityScreens {
         LinearLayout heroTiles2 = PortalUi.row(host);
         PortalUi.topMargin(heroTiles2, 8);
         final TextView eventsTile = heroTile(heroTiles2, "Events");
-        final TextView meetingsTile = heroTile(heroTiles2, "Meeting requests");
+        final TextView meetingsTile = heroTile(heroTiles2, "Meetings");
         hero.addView(heroTiles2);
         column.addView(hero);
 
@@ -3564,107 +3727,130 @@ final class ParityScreens {
         column.addView(body);
         final boolean admin = "admin".equals(host.role)
                 || "super_admin".equals(host.role);
+        // Sections render immediately in portal order (01-10) so
+        // the hub is never blank while Room loads or if a count
+        // fails; only the hero tiles and the two count lines are
+        // filled in when the replica answers.
+        final TextView[] attendanceSub = new TextView[1];
+        final TextView[] guardiansSub = new TextView[1];
+        if (host.isStaff()) {
+            LinearLayout section = serviceSection("01 \u00b7 DAILY ROLL",
+                    "Learner attendance",
+                    "Separate from end-of-term attendance notes. "
+                            + "Individual daily records stay "
+                            + "staff-only.",
+                    "Open attendance register",
+                    () -> host.selectRoute(
+                            ShellRoutes.ATTENDANCE, true));
+            attendanceSub[0] = PortalUi.muted(host,
+                    "Loading today\u2019s register count\u2026");
+            attendanceSub[0].setTextSize(12);
+            PortalUi.topMargin(attendanceSub[0], 6);
+            section.addView(attendanceSub[0],
+                    section.getChildCount() - 1);
+            body.addView(section);
+        }
+        body.addView(serviceSection("02 \u00b7 ASSIGN AND FOLLOW UP",
+                "Homework tracker",
+                "Work is tracked separately from CAT marks; "
+                        + "completion is a learner/parent self-report.",
+                "Open homework",
+                () -> host.selectRoute(ShellRoutes.HOMEWORK, true)));
+        body.addView(serviceSection("03 \u00b7 LEARNING HISTORY",
+                "Longitudinal progress transcript",
+                "Download a period-by-period CSV from saved "
+                        + "assessment marks. Missing subject results "
+                        + "are labeled, not treated as zero.",
+                host.isStaff() ? "Open students progress" : null,
+                host.isStaff() ? () -> host.selectRoute(
+                        "students-progress", true) : null));
+        body.addView(serviceSection(
+                "04 \u00b7 TERM DATES ARE UNCHANGED",
+                "School events calendar",
+                "Standalone events; no email or portal message is "
+                        + "sent automatically.",
+                "Open events",
+                () -> host.selectRoute(ShellRoutes.EVENTS, true)));
+        if (admin) {
+            LinearLayout section = unavailableSection(
+                    "05 \u00b7 RESTRICTED STAFF RECORDS",
+                    "Guardian contacts and communication log",
+                    "Contact details are limited to administrators "
+                            + "and assigned class teachers; not "
+                            + "included in family portals or reports. "
+                            + "Contact details and the communication "
+                            + "log stay in the school portal.");
+            guardiansSub[0] = PortalUi.muted(host, "");
+            guardiansSub[0].setTextSize(12);
+            PortalUi.topMargin(guardiansSub[0], 6);
+            section.addView(guardiansSub[0], 3);
+            body.addView(section);
+        }
+        body.addView(serviceSection("06 \u00b7 FAMILY ENGAGEMENT",
+                "Parent\u2013teacher meeting requests",
+                "Requests are linked-child scoped; this does not "
+                        + "book a timetable slot or send an automatic "
+                        + "message.",
+                "Open meeting requests",
+                () -> host.selectRoute(ShellRoutes.MEETINGS, true)));
+        if (host.isStaff()) {
+            body.addView(unavailableSection("07 \u00b7 STAFF SUPPORT",
+                    "Staff absence requests",
+                    "Requests are separate from timetable "
+                            + "availability; approval does not "
+                            + "automatically arrange cover or alter a "
+                            + "published schedule. Absence requests "
+                            + "are not part of offline sync yet."));
+        }
+        if (admin) {
+            body.addView(unavailableSection(
+                    "08 \u00b7 RESTRICTED LEARNER SUPPORT",
+                    "Internal follow-up log",
+                    "Confidential notes are currently visible only "
+                            + "to super admin/deputy super admin; they "
+                            + "are not shared to families or report "
+                            + "cards. They stay in the school portal."));
+            body.addView(unavailableSection(
+                    "09 \u00b7 EMERGENCY READINESS",
+                    "Emergency contact & critical health note",
+                    "Optional and short; restricted to "
+                            + "administrators and the learner\u2019s "
+                            + "assigned class teacher. Not part of "
+                            + "the general learner record. Emergency "
+                            + "and health records stay in the school "
+                            + "portal and are never shown from a stale "
+                            + "offline copy."));
+            body.addView(unavailableSection("10 \u00b7 GOVERNANCE",
+                    "Privileged admin activity history",
+                    "Read-only history of the new services\u2019 key "
+                            + "updates. No credentials, scores, email "
+                            + "bodies, or case text are stored in audit "
+                            + "summaries. It stays in the school "
+                            + "portal."));
+        }
         load(status, repository -> repository.services(), data -> {
             attendanceTile.setText(Integer.toString(data.markedToday));
-            body.removeAllViews();
-            if (host.isStaff()) {
-                body.addView(serviceSection("01 \u00b7 DAILY ROLL",
-                        "Learner attendance",
-                        "Separate from end-of-term attendance notes. "
-                                + "Individual daily records stay "
-                                + "staff-only. " + data.presentToday
-                                + " present or late of " + data.markedToday
-                                + " marked today on this device.",
-                        "Open attendance register",
-                        () -> host.selectRoute(
-                                ShellRoutes.ATTENDANCE, true)));
+            if (attendanceSub[0] != null) {
+                attendanceSub[0].setText(data.presentToday
+                        + " present or late of " + data.markedToday
+                        + " marked today on this device.");
             }
-            body.addView(serviceSection("02 \u00b7 ASSIGN AND FOLLOW UP",
-                    "Homework tracker",
-                    "Work is tracked separately from CAT marks; "
-                            + "completion is a learner/parent self-report.",
-                    "Open homework",
-                    () -> host.selectRoute(ShellRoutes.HOMEWORK, true)));
-            body.addView(serviceSection("03 \u00b7 LEARNING HISTORY",
-                    "Longitudinal progress transcript",
-                    "Download a period-by-period CSV from saved "
-                            + "assessment marks. Missing subject results "
-                            + "are labeled, not treated as zero.",
-                    host.isStaff() ? "Open students progress" : null,
-                    host.isStaff() ? () -> host.selectRoute(
-                            "students-progress", true) : null));
-            body.addView(serviceSection(
-                    "04 \u00b7 TERM DATES ARE UNCHANGED",
-                    "School events calendar",
-                    "Standalone events; no email or portal message is "
-                            + "sent automatically.",
-                    "Open events",
-                    () -> host.selectRoute(ShellRoutes.EVENTS, true)));
-            if (admin) {
-                body.addView(unavailableSection(
-                        "05 \u00b7 RESTRICTED STAFF RECORDS",
-                        "Guardian contacts and communication log",
-                        "Contact details are limited to administrators "
-                                + "and assigned class teachers; not "
-                                + "included in family portals or reports. "
-                                + data.guardians + " guardian records "
-                                + "are on this device; contact details "
-                                + "and the communication log stay in the "
-                                + "school portal."));
-            }
-            body.addView(serviceSection("06 \u00b7 FAMILY ENGAGEMENT",
-                    "Parent\u2013teacher meeting requests",
-                    "Requests are linked-child scoped; this does not "
-                            + "book a timetable slot or send an automatic "
-                            + "message.",
-                    "Open meeting requests",
-                    () -> host.selectRoute(ShellRoutes.MEETINGS, true)));
-            if (host.isStaff()) {
-                body.addView(unavailableSection("07 \u00b7 STAFF SUPPORT",
-                        "Staff absence requests",
-                        "Requests are separate from timetable "
-                                + "availability; approval does not "
-                                + "automatically arrange cover or alter a "
-                                + "published schedule. Absence requests "
-                                + "are not part of offline sync yet."));
-            }
-            if (admin) {
-                body.addView(unavailableSection(
-                        "08 \u00b7 RESTRICTED LEARNER SUPPORT",
-                        "Internal follow-up log",
-                        "Confidential notes are currently visible only "
-                                + "to super admin/deputy super admin; they "
-                                + "are not shared to families or report "
-                                + "cards. They stay in the school portal."));
-                body.addView(unavailableSection(
-                        "09 \u00b7 EMERGENCY READINESS",
-                        "Emergency contact & critical health note",
-                        "Optional and short; restricted to "
-                                + "administrators and the learner\u2019s "
-                                + "assigned class teacher. Not part of "
-                                + "the general learner record. Emergency "
-                                + "and health records stay in the school "
-                                + "portal and are never shown from a stale "
-                                + "offline copy."));
-                body.addView(unavailableSection("10 \u00b7 GOVERNANCE",
-                        "Privileged admin activity history",
-                        "Read-only history of the new services\u2019 key "
-                                + "updates. No credentials, scores, email "
-                                + "bodies, or case text are stored in audit "
-                                + "summaries. It stays in the school "
-                                + "portal."));
-            }
-            if (host.online) {
-                body.addView(host.actionButton(
-                        "Open School Services in school portal",
-                        () -> host.openPortal("services")));
+            if (guardiansSub[0] != null) {
+                guardiansSub[0].setText(data.guardians
+                        + " guardian records are on this device.");
             }
         });
-        loadV2(status, repository -> repository.counts(), counts -> {
-            homeworkTile.setText(Integer.toString(counts.homework));
-            eventsTile.setText(Integer.toString(counts.events));
-            meetingsTile.setText(Integer.toString(counts.meetings));
-        });
+        // Separate status sink: tile counts must not clobber the
+        // services status line (or blank it on success).
+        loadV2(new TextView(host), repository -> repository.counts(),
+                counts -> {
+                    homeworkTile.setText(
+                            Integer.toString(counts.homework));
+                    eventsTile.setText(
+                            Integer.toString(counts.events));
+                    meetingsTile.setText(
+                            Integer.toString(counts.meetings));
+                });
         return host.scroll(column);
     }
 
@@ -3811,10 +3997,34 @@ final class ParityScreens {
                     "Parent WhatsApp group invitation",
                     "Advanced report layout",
                     "Lock or allow marks by year, term and CAT"};
+            // One grouped card, portal section order preserved:
+            // fifteen identical full cards buried the school
+            // setup sections below them.
+            LinearLayout portalSections = portalCard(
+                    "School portal settings",
+                    "These sections are managed in the school "
+                            + "portal.");
             for (String heading : superSections) {
-                body.addView(onlineOnlyCard(null, heading, null,
-                        "settings"));
+                LinearLayout row = PortalUi.row(host);
+                PortalUi.topMargin(row, 12);
+                TextView title = PortalUi.bodySemibold(host, heading);
+                title.setTextColor(BrandTokens.NAVY);
+                row.addView(title, PortalUi.weighted());
+                TextView pill = PortalUi.chip(host, "Online only");
+                LinearLayout.LayoutParams pillParams =
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT);
+                pillParams.leftMargin = host.dp(8);
+                row.addView(pill, pillParams);
+                portalSections.addView(row);
             }
+            if (host.online) {
+                portalSections.addView(host.actionButton(
+                        "Open in school portal",
+                        () -> host.openPortal("settings")));
+            }
+            body.addView(portalSections);
         }
         if (!admin) {
             // Portal shows school setup only with the settings
@@ -4106,6 +4316,7 @@ final class ParityScreens {
                 "Tasks and learner progress from records on this device. "
                         + "Changes save offline and sync when online.",
                 body, status);
+        column.addView(backToServices(), 3);
         if (host.isStaff()) {
             // New-task needs grade/subject/period: choose them here
             // instead of sending staff to another tab first.
@@ -4114,7 +4325,7 @@ final class ParityScreens {
                     ShellSelectionView.Field.TERM,
                     ShellSelectionView.Field.GRADE,
                     ShellSelectionView.Field.STREAM,
-                    ShellSelectionView.Field.SUBJECT), 3);
+                    ShellSelectionView.Field.SUBJECT), 4);
         }
         loadV2(status, repository -> repository.homework(), rows -> {
             LinearLayout card = sectionCard("HOMEWORK TRACKER",
@@ -4126,17 +4337,27 @@ final class ParityScreens {
             }
             for (final V2Repository.Row row : rows) {
                 card.addView(listRow(row.title, row.detail, row.value));
-                card.addView(host.actionButton("Learner progress", () ->
-                        homeworkProgressDialog(status, row)));
+                Button progress = smallAction("Learner progress",
+                        "Learner progress for " + row.title, false,
+                        () -> homeworkProgressDialog(status, row));
                 if (host.isStaff()) {
-                    card.addView(host.actionButton("Delete task", () ->
-                            confirmDialog("Delete homework?",
-                                    "The task and its progress are removed "
-                                            + "when this syncs.",
+                    Button delete = smallAction("Delete task",
+                            "Delete homework task " + row.title, false,
+                            () -> confirmDialog("Delete homework?",
+                                    "The task and its progress are "
+                                            + "removed when this syncs.",
                                     () -> writeV2(status, repository ->
-                                                    repository.deleteHomeworkTask(row.id),
-                                            "Homework deleted. It will sync when online.",
-                                            () -> host.selectRoute(ShellRoutes.HOMEWORK, false)))));
+                                                    repository
+                                                            .deleteHomeworkTask(
+                                                                    row.id),
+                                            "Homework deleted. It will "
+                                                    + "sync when online.",
+                                            () -> host.selectRoute(
+                                                    ShellRoutes.HOMEWORK,
+                                                    false))));
+                    card.addView(actionRow(progress, delete));
+                } else {
+                    card.addView(actionRow(progress));
                 }
             }
             body.addView(card);
@@ -4221,19 +4442,27 @@ final class ParityScreens {
         LinearLayout column = v2Page("SCHOOL EVENTS", "School events",
                 "Events calendar from records on this device.",
                 body, status);
+        column.addView(backToServices(), 3);
         loadV2(status, repository -> repository.events(), rows -> {
             LinearLayout card = sectionCard("EVENTS CALENDAR",
                     rows.size() + (rows.size() == 1 ? " event" : " events"), "");
             addRows(card, rows, "No school events are on this device yet.");
             for (final V2Repository.Row row : rows) {
                 if (host.isStaff()) {
-                    card.addView(rowAction("Delete", "Delete " + row.title, () ->
-                            confirmDialog("Delete event?",
-                                    "The event is removed when this syncs.",
+                    card.addView(actionRow(smallAction("Delete",
+                            "Delete " + row.title, false,
+                            () -> confirmDialog("Delete event?",
+                                    "The event is removed when this "
+                                            + "syncs.",
                                     () -> writeV2(status, repository ->
-                                                    repository.deleteEvent(row.id),
-                                            "Event deleted. It will sync when online.",
-                                            () -> host.selectRoute(ShellRoutes.EVENTS, false)))));
+                                                    repository
+                                                            .deleteEvent(
+                                                                    row.id),
+                                            "Event deleted. It will sync "
+                                                    + "when online.",
+                                            () -> host.selectRoute(
+                                                    ShellRoutes.EVENTS,
+                                                    false))))));
                 }
             }
             body.addView(card);
@@ -4314,6 +4543,10 @@ final class ParityScreens {
         column.addView(host.bodyText("Teachers can share a textbook with "
                 + "several learners. Each learner sees only books "
                 + "linked to their own account."));
+        LinearLayout refreshRow = PortalUi.row(host);
+        PortalUi.topMargin(refreshRow, 10);
+        refreshRow.addView(refreshButton(ShellRoutes.TEXTBOOKS));
+        column.addView(refreshRow);
         column.addView(body);
         column.addView(status);
         loadDb(status, database -> {
@@ -4377,20 +4610,18 @@ final class ParityScreens {
         }
         LinearLayout kpiRow = PortalUi.row(host);
         PortalUi.topMargin(kpiRow, 12);
-        kpiTile(kpiRow, "Titles", Integer.toString(titles.size()),
+        kpiTile(kpiRow, "TITLES", Integer.toString(titles.size()),
                 "Distinct books in view");
-        kpiTile(kpiRow, "Assignments",
+        kpiTile(kpiRow, "ASSIGNMENTS",
                 Integer.toString(data.books.size()), "Learner copies");
         body.addView(kpiRow);
         LinearLayout kpiRow2 = PortalUi.row(host);
         PortalUi.topMargin(kpiRow2, 8);
-        kpiTile(kpiRow2, "Shared", Integer.toString(sharedCopies),
+        // Third KPI spans the phone width instead of leaving a
+        // blank half-row beside it (portal shows all three in a
+        // row on desktop).
+        kpiTile(kpiRow2, "SHARED", Integer.toString(sharedCopies),
                 "Copies from shared books");
-        // Spacer keeps Shared at half width like the tiles above.
-        View spacer = new View(host);
-        LinearLayout.LayoutParams spacerParams = PortalUi.weighted();
-        spacerParams.leftMargin = host.dp(8);
-        kpiRow2.addView(spacer, spacerParams);
         body.addView(kpiRow2);
 
         if (host.isStaff()) {
@@ -4410,8 +4641,24 @@ final class ParityScreens {
                             ? 0 : 1) + " selected)");
             PortalUi.topMargin(learnersLabel, 12);
             assign.addView(learnersLabel);
-            assign.addView(picker(ShellRoutes.TEXTBOOKS, () ->
-                    host.selectRoute(ShellRoutes.TEXTBOOKS, false),
+            // The picker notifies on load as well as on change;
+            // reloading the route unconditionally looped forever
+            // (new picker -> notify -> reload). Only a real change
+            // from the selection this render started with reloads,
+            // so the Share button/label refresh exactly once.
+            final String initialSelection = host.selection.gradeId
+                    + "|" + host.selection.streamId + "|"
+                    + host.selection.learnerId + "|"
+                    + host.selection.subjectId;
+            assign.addView(picker(ShellRoutes.TEXTBOOKS, () -> {
+                String current = host.selection.gradeId + "|"
+                        + host.selection.streamId + "|"
+                        + host.selection.learnerId + "|"
+                        + host.selection.subjectId;
+                if (!current.equals(initialSelection)) {
+                    host.selectRoute(ShellRoutes.TEXTBOOKS, false);
+                }
+            },
                     ShellSelectionView.Field.GRADE,
                     ShellSelectionView.Field.STREAM,
                     ShellSelectionView.Field.LEARNER,
@@ -4424,21 +4671,22 @@ final class ParityScreens {
             scopeNote.setTextSize(12);
             PortalUi.topMargin(scopeNote, 8);
             assign.addView(scopeNote);
+            // Portal field order: title, author, subject, return
+            // date, note. Subject is chosen in the picker above.
             final EditText title = labelledField(assign, "Textbook title",
                     "e.g. Integrated Science Learner\u2019s Book");
             final EditText author = labelledField(assign,
                     "Author (optional)", "Author or publisher");
-            final EditText due = labelledField(assign,
-                    "Return / completion date (optional)",
-                    "yyyy-MM-dd");
-            final EditText note = labelledField(assign,
-                    "Note for the learner (optional)",
-                    "Page range or reading instruction");
             TextView subjectNote = PortalUi.muted(host,
                     "Subject (optional): choose it in the picker above.");
             subjectNote.setTextSize(12);
-            PortalUi.topMargin(subjectNote, 8);
+            PortalUi.topMargin(subjectNote, 12);
             assign.addView(subjectNote);
+            final EditText due = labelledField(assign,
+                    "Return date (optional)", "yyyy-MM-dd");
+            final EditText note = labelledField(assign,
+                    "Note (optional)",
+                    "Page range or reading instruction");
             Button share = host.primaryButton(host.selection.learnerId
                     == null ? "Share with 0 learners"
                     : "Share with 1 learner", () -> {
@@ -4491,46 +4739,56 @@ final class ParityScreens {
                         + "who received the same title.");
         PortalUi.topMargin(assignedSub, 6);
         assigned.addView(assignedSub);
-        if (!student && !data.books.isEmpty()) {
-            TextView findLabel = PortalUi.filterLabel(host,
-                    "Find an assignment");
-            PortalUi.topMargin(findLabel, 12);
-            assigned.addView(findLabel);
-            final EditText find = new EditText(host);
-            find.setHint("Book, learner, subject, or class");
-            find.setSingleLine(true);
-            PortalUi.styleInput(find);
-            assigned.addView(find);
-            LinearLayout pills = chipRow();
-            final Button[] pillButtons = new Button[3];
-            String[][] options = {{"all", "All"}, {"shared", "Shared"},
-                    {"individual", "Individual"}};
-            for (int i = 0; i < options.length; i++) {
-                final String value = options[i][0];
-                final int index = i;
-                pillButtons[i] = filterChip(options[i][1],
-                        value.equals(shareFilter[0]), () -> {
-                            shareFilter[0] = value;
-                            for (int j = 0; j < pillButtons.length; j++) {
-                                setChipSelected(pillButtons[j],
-                                        options[j][1], j == index);
-                            }
-                            renderTextbookList(listHolder, status, data,
-                                    shareFilter[0], query[0], countPill);
-                        });
-                pills.addView(pillButtons[i]);
-            }
-            assigned.addView(scrollRow(pills));
-            assigned.addView(host.actionButton("Search", () -> {
-                query[0] = find.getText().toString();
-                renderTextbookList(listHolder, status, data,
-                        shareFilter[0], query[0], countPill);
-            }));
-            assigned.addView(host.actionButton(
-                    "Download allocation list (CSV)", () ->
+        // Portal order: count, Download allocation CSV, search,
+        // All/Shared/Individual pills, then the cards. Search is
+        // live; controls stay visible when the list is empty so
+        // the arrangement never collapses to a plain card.
+        if (!student) {
+            Button csv = host.actionButton(
+                    "Download allocation CSV", () ->
                             shareTextbookCsv(data, shareFilter[0],
-                                    query[0])));
+                                    query[0]));
+            if (data.books.isEmpty()) {
+                csv.setEnabled(false);
+                csv.setAlpha(0.5f);
+            }
+            assigned.addView(csv);
         }
+        TextView findLabel = PortalUi.filterLabel(host,
+                "Find an assignment");
+        PortalUi.topMargin(findLabel, 12);
+        assigned.addView(findLabel);
+        final EditText find = new EditText(host);
+        find.setHint("Book, learner, subject, or class");
+        find.setContentDescription("Search assigned textbooks");
+        find.setSingleLine(true);
+        PortalUi.styleInput(find);
+        assigned.addView(find);
+        LinearLayout pills = chipRow();
+        final Button[] pillButtons = new Button[3];
+        String[][] options = {{"all", "All"}, {"shared", "Shared"},
+                {"individual", "Individual"}};
+        for (int i = 0; i < options.length; i++) {
+            final String value = options[i][0];
+            final int index = i;
+            pillButtons[i] = filterChip(options[i][1],
+                    value.equals(shareFilter[0]), () -> {
+                        shareFilter[0] = value;
+                        for (int j = 0; j < pillButtons.length; j++) {
+                            setChipSelected(pillButtons[j],
+                                    options[j][1], j == index);
+                        }
+                        renderTextbookList(listHolder, status, data,
+                                shareFilter[0], query[0], countPill);
+                    });
+            pills.addView(pillButtons[i]);
+        }
+        assigned.addView(scrollRow(pills));
+        liveSearch(find, () -> {
+            query[0] = find.getText().toString();
+            renderTextbookList(listHolder, status, data,
+                    shareFilter[0], query[0], countPill);
+        });
         assigned.addView(listHolder);
         body.addView(assigned);
         renderTextbookList(listHolder, status, data, shareFilter[0],
@@ -4657,34 +4915,36 @@ final class ParityScreens {
                 card.addView(pending);
             }
             if (host.isStaff()) {
-                card.addView(rowAction("Remove this copy",
-                        "Remove this copy of " + book.title, () ->
-                                confirmDialog("Remove textbook "
-                                                + "assignment?",
-                                        "To change it, remove and "
-                                                + "reassign.",
-                                        () -> writeV2(status,
-                                                repository -> repository
-                                                        .deleteTextbook(
-                                                                book.id),
-                                                "Removed. It will sync "
-                                                        + "when online.",
-                                                () -> host.selectRoute(
-                                                        ShellRoutes
-                                                                .TEXTBOOKS,
-                                                        false)))));
+                Button removeCopy = smallAction("Remove",
+                        "Remove this copy of " + book.title, false,
+                        () -> confirmDialog("Remove textbook "
+                                        + "assignment?",
+                                "To change it, remove and reassign.",
+                                () -> writeV2(status,
+                                        repository -> repository
+                                                .deleteTextbook(book.id),
+                                        "Removed. It will sync when "
+                                                + "online.",
+                                        () -> host.selectRoute(
+                                                ShellRoutes.TEXTBOOKS,
+                                                false))));
                 if (shared) {
-                    card.addView(rowAction("Remove all " + groupSize,
-                            "Remove all " + groupSize + " copies", () ->
-                                    confirmDialog("Remove shared "
-                                                    + "textbook?",
-                                            "Remove \u201c" + book.title
-                                                    + "\u201d from all "
-                                                    + groupSize
-                                                    + " learners in this "
-                                                    + "shared assignment?",
-                                            () -> removeTextbookGroup(
-                                                    status, data, book))));
+                    Button removeAll = smallAction(
+                            "Remove all " + groupSize,
+                            "Remove all " + groupSize + " copies",
+                            false,
+                            () -> confirmDialog("Remove shared "
+                                            + "textbook?",
+                                    "Remove \u201c" + book.title
+                                            + "\u201d from all "
+                                            + groupSize
+                                            + " learners in this shared "
+                                            + "assignment?",
+                                    () -> removeTextbookGroup(
+                                            status, data, book)));
+                    card.addView(actionRow(removeCopy, removeAll));
+                } else {
+                    card.addView(actionRow(removeCopy));
                 }
             }
             holder.addView(card);
@@ -4749,11 +5009,12 @@ final class ParityScreens {
         LinearLayout column = v2Page("MEETINGS", "Meeting requests",
                 "Parent–teacher meeting requests from records on this device.",
                 body, status);
+        column.addView(backToServices(), 3);
         if ("parent".equals(host.role)) {
             column.addView(picker(ShellRoutes.MEETINGS, () -> { },
                     ShellSelectionView.Field.GRADE,
                     ShellSelectionView.Field.STREAM,
-                    ShellSelectionView.Field.LEARNER), 3);
+                    ShellSelectionView.Field.LEARNER), 4);
         }
         loadV2(status, repository -> repository.meetings(), rows -> {
             LinearLayout card = sectionCard("MEETING REQUESTS",
@@ -4761,8 +5022,9 @@ final class ParityScreens {
             addRows(card, rows, "No meeting requests are on this device yet.");
             for (final V2Repository.Row row : rows) {
                 if (host.isStaff() && "pending".equals(row.value)) {
-                    card.addView(rowAction("Respond", "Respond to " + row.title, () ->
-                            respondMeetingDialog(status, row)));
+                    card.addView(actionRow(smallAction("Respond",
+                            "Respond to " + row.title, true,
+                            () -> respondMeetingDialog(status, row))));
                 }
             }
             body.addView(card);
@@ -4843,6 +5105,10 @@ final class ParityScreens {
         column.addView(host.bodyText("The Super Admin can review all "
                 + "messages. Teachers see messages routed to them or "
                 + "their class assignment."));
+        LinearLayout refreshRow = PortalUi.row(host);
+        PortalUi.topMargin(refreshRow, 10);
+        refreshRow.addView(refreshButton("parent-feedback"));
+        column.addView(refreshRow);
         column.addView(body);
         column.addView(status);
         loadDb(status, database -> {
@@ -4925,11 +5191,11 @@ final class ParityScreens {
             pills.addView(pillButtons[i]);
         }
         body.addView(scrollRow(pills));
-        body.addView(host.actionButton("Search", () -> {
+        liveSearch(search, () -> {
             query[0] = search.getText().toString();
             renderFeedbackList(holder, status, data, filter[0],
                     query[0]);
-        }));
+        });
         TextView note = PortalUi.muted(host,
                 "Replies saved offline are recorded on sync; they do "
                         + "not email the parent (the online reply does).");
@@ -4971,9 +5237,20 @@ final class ParityScreens {
                     data.classes.get(row.learnerId)));
             title.setTextColor(BrandTokens.NAVY);
             titleRow.addView(title, PortalUi.weighted());
+            // Status pill colour carries the state (never the
+            // stretched oval seen online): New stands out, Replied
+            // is settled, Closed is muted.
+            int pillFill = "new".equals(row.status) ? 0xFFFEF3C7
+                    : "replied".equals(row.status) ? 0xFFD1FAE5
+                    : "closed".equals(row.status) ? 0xFFE7E5E4
+                    : 0xFFCFFAFE;
+            int pillText = "new".equals(row.status) ? 0xFF92400E
+                    : "replied".equals(row.status) ? 0xFF065F46
+                    : "closed".equals(row.status) ? 0xFF57534E
+                    : 0xFF164E63;
             TextView pill = PortalUi.chip(host,
                     capitalise(row.status == null ? "" : row.status),
-                    0xFFCFFAFE, 0xFF164E63);
+                    pillFill, pillText);
             LinearLayout.LayoutParams pillParams =
                     new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -4983,8 +5260,8 @@ final class ParityScreens {
             card.addView(titleRow);
             TextView from = PortalUi.muted(host, "From "
                     + (row.parentName == null ? "Parent" : row.parentName)
-                    + (fmtDate(row.createdAt).isEmpty() ? ""
-                            : " \u00b7 " + fmtDate(row.createdAt)));
+                    + (fmtDateHuman(row.createdAt).isEmpty() ? ""
+                            : " \u00b7 " + fmtDateHuman(row.createdAt)));
             from.setTextSize(12);
             PortalUi.topMargin(from, 4);
             card.addView(from);
@@ -5022,34 +5299,41 @@ final class ParityScreens {
                 PortalUi.topMargin(pending, 8);
                 card.addView(pending);
             }
+            Button reply = smallAction("Reply",
+                    "Reply to parent message", true,
+                    () -> replyFeedbackDialog(status, row));
+            Button closeOrReopen = smallAction(
+                    "closed".equals(row.status) ? "Reopen" : "Close",
+                    "closed".equals(row.status)
+                            ? "Reopen this message"
+                            : "Close this message",
+                    false,
+                    () -> writeV2(status, repository ->
+                                    repository.replyFeedback(row.id,
+                                            "closed".equals(row.status)
+                                                    ? "read" : "closed",
+                                            row.staffReply),
+                            "closed".equals(row.status)
+                                    ? "Reopened. It will sync when "
+                                            + "online."
+                                    : "Closed. It will sync when "
+                                            + "online.",
+                            () -> host.selectRoute("parent-feedback",
+                                    false)));
             if ("new".equals(row.status)) {
-                card.addView(host.actionButton("Mark read", () ->
-                        writeV2(status, repository ->
+                Button markRead = smallAction("Mark read",
+                        "Mark this message read", false,
+                        () -> writeV2(status, repository ->
                                         repository.replyFeedback(row.id,
                                                 "read", row.staffReply),
-                                "Marked read. It will sync when online.",
-                                () -> host.selectRoute("parent-feedback",
-                                        false))));
-            }
-            if (!"closed".equals(row.status)) {
-                card.addView(host.actionButton("Close", () ->
-                        writeV2(status, repository ->
-                                        repository.replyFeedback(row.id,
-                                                "closed", row.staffReply),
-                                "Closed. It will sync when online.",
-                                () -> host.selectRoute("parent-feedback",
-                                        false))));
+                                "Marked read. It will sync when "
+                                        + "online.",
+                                () -> host.selectRoute(
+                                        "parent-feedback", false)));
+                card.addView(actionRow(reply, markRead, closeOrReopen));
             } else {
-                card.addView(host.actionButton("Reopen", () ->
-                        writeV2(status, repository ->
-                                        repository.replyFeedback(row.id,
-                                                "read", row.staffReply),
-                                "Reopened. It will sync when online.",
-                                () -> host.selectRoute("parent-feedback",
-                                        false))));
+                card.addView(actionRow(reply, closeOrReopen));
             }
-            card.addView(host.primaryButton("Reply", () ->
-                    replyFeedbackDialog(status, row)));
             holder.addView(card);
         }
         if (shown == 0) {
@@ -5066,9 +5350,7 @@ final class ParityScreens {
                                      final com.mukuyujuniorschool.portal
                                              .structured
                                              .QrParentFeedbackEntity row) {
-        final EditText reply = dialogField(
-                "Write a short reply (saved locally as a draft; sending "
-                        + "may email the parent)");
+        final EditText reply = dialogField("Write a short reply");
         new android.app.AlertDialog.Builder(host)
                 .setTitle("Reply")
                 .setMessage("Saved offline and recorded on sync. This "
@@ -5098,22 +5380,23 @@ final class ParityScreens {
         body.setOrientation(LinearLayout.VERTICAL);
         final TextView status = host.bodyText("");
         LinearLayout column = host.pageColumn();
+        column.addView(host.eyebrow("SCHOOL DOCUMENTS"));
         column.addView(host.heading("Documents"));
         column.addView(host.bodyText("School documents from records on "
                 + "this device. Downloaded documents open offline; "
                 + "uploads queue and send when online."));
+        LinearLayout refreshRow = PortalUi.row(host);
+        PortalUi.topMargin(refreshRow, 10);
+        refreshRow.addView(refreshButton(ShellRoutes.DOCUMENTS));
+        column.addView(refreshRow);
         column.addView(body);
         column.addView(status);
-        loadDocuments(status, body, "", "all");
+        loadDocuments(status, body);
         return host.scroll(column);
     }
 
     private void loadDocuments(final TextView status,
-                               final LinearLayout body,
-                               final String query,
-                               final String kindFilter) {
-        final String needle = query == null ? ""
-                : query.trim().toLowerCase(java.util.Locale.UK);
+                               final LinearLayout body) {
         loadV2(status, repository -> repository.documents(), allDocs -> {
             body.removeAllViews();
             java.util.Set<String> kinds =
@@ -5125,114 +5408,159 @@ final class ParityScreens {
                 }
             }
             if (host.isStaff()) {
+                // Portal add form: title, category, file. Title is
+                // carried by the queued upload; category/file-type
+                // are not in the sync upload contract, so they are
+                // labelled honestly instead of faked.
                 LinearLayout upload = portalCard("Upload a document",
                         "PDF, Word, Excel, PowerPoint, image, text or "
                                 + "CSV, up to 10 MB. Uploads queue "
-                                + "offline. Title, category and "
-                                + "file-type are set from the file name "
+                                + "offline and send when online.");
+                final EditText docTitle = labelledField(upload,
+                        "Title (optional)",
+                        "Defaults to the file name");
+                TextView categoryNote = PortalUi.muted(host,
+                        "Category and file-type are set from the file "
                                 + "on this device and can be edited in "
-                                + "the school portal.");
-                upload.addView(host.primaryButton("Upload document", () ->
-                        host.pickDocument(uri ->
-                                queueDocumentUpload(status, uri))));
+                                + "the school portal (online only).");
+                categoryNote.setTextSize(12);
+                PortalUi.topMargin(categoryNote, 12);
+                upload.addView(categoryNote);
+                upload.addView(host.primaryButton("Upload document",
+                        () -> host.pickDocument(uri ->
+                                queueDocumentUpload(status, uri,
+                                        textOf(docTitle)))));
                 body.addView(upload);
             }
-            LinearLayout card = portalCard("Documents", null);
+            final String[] query = new String[]{""};
+            final String[] kindFilter = new String[]{"all"};
+            LinearLayout card = PortalUi.shadowCard(host);
+            LinearLayout headRow = PortalUi.row(host);
+            headRow.addView(PortalUi.cardTitle(host, "Documents"),
+                    PortalUi.weighted());
+            final TextView countPill = PortalUi.chip(host, "");
+            headRow.addView(countPill);
+            card.addView(headRow);
             final EditText search = new EditText(host);
             search.setHint("Search documents");
-            search.setText(query == null ? "" : query);
             search.setSingleLine(true);
             search.setContentDescription(
                     "Search documents by title or file name");
             PortalUi.styleInput(search);
             card.addView(search);
+            final LinearLayout listHolder = new LinearLayout(host);
+            listHolder.setOrientation(LinearLayout.VERTICAL);
             LinearLayout pills = chipRow();
-            pills.addView(filterChip("All", "all".equals(kindFilter),
-                    () -> loadDocuments(status, body,
-                            search.getText().toString(), "all")));
-            for (final String kind : kinds) {
-                pills.addView(filterChip(kind, kind.equals(kindFilter),
-                        () -> loadDocuments(status, body,
-                                search.getText().toString(), kind)));
+            final java.util.List<Button> pillButtons =
+                    new ArrayList<Button>();
+            final java.util.List<String> pillValues =
+                    new ArrayList<String>();
+            pillValues.add("all");
+            pillValues.addAll(kinds);
+            for (final String value : pillValues) {
+                Button pill = filterChip(
+                        "all".equals(value) ? "All" : value,
+                        value.equals(kindFilter[0]), () -> {
+                            kindFilter[0] = value;
+                            for (int i = 0; i < pillButtons.size(); i++) {
+                                setChipSelected(pillButtons.get(i),
+                                        "all".equals(pillValues.get(i))
+                                                ? "All"
+                                                : pillValues.get(i),
+                                        pillValues.get(i).equals(value));
+                            }
+                            renderDocumentList(listHolder, status,
+                                    allDocs, query[0], kindFilter[0],
+                                    countPill);
+                        });
+                pillButtons.add(pill);
+                pills.addView(pill);
             }
             card.addView(scrollRow(pills));
-            card.addView(host.actionButton("Search", () ->
-                    loadDocuments(status, body,
-                            search.getText().toString(), kindFilter)));
-            search.setImeOptions(android.view.inputmethod.EditorInfo
-                    .IME_ACTION_SEARCH);
-            search.setOnEditorActionListener(
-                    new TextView.OnEditorActionListener() {
-                        @Override public boolean onEditorAction(
-                                TextView view, int actionId,
-                                android.view.KeyEvent event) {
-                            loadDocuments(status, body,
-                                    search.getText().toString(),
-                                    kindFilter);
-                            return true;
-                        }
-                    });
-            int shown = 0;
-            for (final com.mukuyujuniorschool.portal.structured
-                    .DocumentEntity doc : allDocs) {
-                if (!"all".equals(kindFilter)
-                        && !kindFilter.equals(doc.kind)) continue;
-                String haystack = ((doc.title == null ? "" : doc.title)
-                        + " " + (doc.filename == null ? "" : doc.filename)
-                        + " " + (doc.kind == null ? "" : doc.kind))
-                        .toLowerCase(java.util.Locale.UK);
-                if (!needle.isEmpty() && !haystack.contains(needle)) {
-                    continue;
-                }
-                shown++;
-                boolean cached = doc.localPath != null
-                        && new java.io.File(doc.localPath).isFile();
-                card.addView(listRow(
-                        doc.title == null || doc.title.isEmpty()
-                                ? doc.filename : doc.title,
-                        joinMeta(doc.kind, doc.filename,
-                                com.mukuyujuniorschool.portal.documents
-                                        .DocumentPolicy
-                                        .formatSize(doc.sizeBytes),
-                                fmtDate(doc.createdAt)),
-                        cached ? "Downloaded" : "Not downloaded"));
-                card.addView(host.actionButton(
-                        cached ? "Open" : "Download and open",
-                        () -> openDocument(status, doc)));
-                if (host.isStaff()) {
-                    card.addView(host.actionButton("Delete document",
-                            () -> confirmDialog("Delete document?",
-                                    "The document is removed for "
-                                            + "everyone when this syncs.",
-                                    () -> writeV2(status,
-                                            repository -> repository
-                                                    .deleteDocument(doc.id),
-                                            "Document deleted. It will "
-                                                    + "sync when online.",
-                                            () -> host.selectRoute(
-                                                    ShellRoutes.DOCUMENTS,
-                                                    false)))));
-                }
-            }
-            if (shown == 0) {
-                TextView empty = PortalUi.muted(host, allDocs.isEmpty()
-                        ? "No documents yet. Documents synced to this "
-                                + "device appear here and downloaded "
-                                + "documents open offline."
-                        : "No documents on this device match that "
-                                + "search or filter.");
-                PortalUi.topMargin(empty, 12);
-                card.addView(empty);
-            }
-            TextView count = PortalUi.muted(host, shown + " of "
-                    + allDocs.size()
-                    + (allDocs.size() == 1 ? " document" : " documents"));
-            count.setTextSize(12);
-            PortalUi.topMargin(count, 12);
-            card.addView(count);
+            card.addView(listHolder);
             body.addView(card);
+            // Live, in place: typing or tapping a pill never
+            // reloads the screen or jumps the scroll position.
+            liveSearch(search, () -> {
+                query[0] = search.getText().toString();
+                renderDocumentList(listHolder, status, allDocs,
+                        query[0], kindFilter[0], countPill);
+            });
+            renderDocumentList(listHolder, status, allDocs, query[0],
+                    kindFilter[0], countPill);
             loadUploadQueue(status, body);
         });
+    }
+
+    private void renderDocumentList(
+            final LinearLayout holder, final TextView status,
+            java.util.List<com.mukuyujuniorschool.portal.structured
+                    .DocumentEntity> allDocs,
+            String query, String kindFilter, TextView countPill) {
+        holder.removeAllViews();
+        String needle = query == null ? ""
+                : query.trim().toLowerCase(java.util.Locale.UK);
+        int shown = 0;
+        for (final com.mukuyujuniorschool.portal.structured
+                .DocumentEntity doc : allDocs) {
+            if (!"all".equals(kindFilter)
+                    && !kindFilter.equals(doc.kind)) continue;
+            String haystack = ((doc.title == null ? "" : doc.title)
+                    + " " + (doc.filename == null ? "" : doc.filename)
+                    + " " + (doc.kind == null ? "" : doc.kind))
+                    .toLowerCase(java.util.Locale.UK);
+            if (!needle.isEmpty() && !haystack.contains(needle)) {
+                continue;
+            }
+            shown++;
+            boolean cached = doc.localPath != null
+                    && new java.io.File(doc.localPath).isFile();
+            holder.addView(listRow(
+                    doc.title == null || doc.title.isEmpty()
+                            ? doc.filename : doc.title,
+                    joinMeta(doc.kind, doc.filename,
+                            com.mukuyujuniorschool.portal.documents
+                                    .DocumentPolicy
+                                    .formatSize(doc.sizeBytes),
+                            fmtDateHuman(doc.createdAt)),
+                    cached ? "Downloaded" : "Not downloaded"));
+            Button open = smallAction(
+                    cached ? "Open" : "Download and open",
+                    (cached ? "Open " : "Download and open ")
+                            + (doc.title == null ? doc.filename
+                                    : doc.title),
+                    true, () -> openDocument(status, doc));
+            if (host.isStaff()) {
+                Button delete = smallAction("Delete",
+                        "Delete document " + doc.title, false,
+                        () -> confirmDialog("Delete document?",
+                                "The document is removed for everyone "
+                                        + "when this syncs.",
+                                () -> writeV2(status,
+                                        repository -> repository
+                                                .deleteDocument(doc.id),
+                                        "Document deleted. It will sync "
+                                                + "when online.",
+                                        () -> host.selectRoute(
+                                                ShellRoutes.DOCUMENTS,
+                                                false))));
+                holder.addView(actionRow(open, delete));
+            } else {
+                holder.addView(actionRow(open));
+            }
+        }
+        countPill.setText(shown + " of " + allDocs.size()
+                + (allDocs.size() == 1 ? " document" : " documents"));
+        if (shown == 0) {
+            TextView empty = PortalUi.muted(host, allDocs.isEmpty()
+                    ? "No documents yet. Documents synced to this "
+                            + "device appear here and downloaded "
+                            + "documents open offline."
+                    : "No documents on this device match that "
+                            + "search or filter.");
+            PortalUi.topMargin(empty, 12);
+            holder.addView(empty);
+        }
     }
 
     private void loadUploadQueue(final TextView status, final LinearLayout body) {
@@ -5348,7 +5676,8 @@ final class ParityScreens {
     }
 
     private void queueDocumentUpload(final TextView status,
-                                     final android.net.Uri uri) {
+                                     final android.net.Uri uri,
+                                     final String title) {
         if (host.gateway == null) return;
         host.gateway.loadDatabase(
                 new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
@@ -5374,7 +5703,9 @@ final class ParityScreens {
                                                 .documents.DocumentStore(
                                                         host, database,
                                                         host.accountId)
-                                                .queueUpload(filename, filename,
+                                                .queueUpload(title == null || title.isEmpty()
+                                                        ? filename : title,
+                                                        filename,
                                                         mime, "staff", null, in);
                                     } finally {
                                         in.close();
@@ -5645,11 +5976,21 @@ final class ParityScreens {
 
     private LinearLayout unavailableSection(String eyebrow, String title,
                                             String subtitle) {
-        return serviceSection(eyebrow, title, subtitle
+        LinearLayout card = serviceSection(eyebrow, title, subtitle
                 + (host.online
-                        ? " Open School Services in the school portal below."
+                        ? " Open it in the school portal."
                         : " It needs an internet connection for now."),
                 null, null);
+        LinearLayout pillRow = PortalUi.row(host);
+        PortalUi.topMargin(pillRow, 10);
+        pillRow.addView(PortalUi.chip(host, "Online only"));
+        card.addView(pillRow);
+        if (host.online) {
+            card.addView(host.actionButton(
+                    "Open School Services in school portal",
+                    () -> host.openPortal("services")));
+        }
+        return card;
     }
 
     /** Title + detail row with an optional right-hand value. */
@@ -5967,15 +6308,20 @@ final class ParityScreens {
     /** Portal filter pill: selected navy/paper, else card/navy. */
     private Button filterChip(String label, boolean selected,
                               final Runnable action) {
-        Button button = new Button(host);
-        button.setText(label);
-        button.setAllCaps(false);
+        // Built on the portal small-button base. Never toggle
+        // setSingleLine(true) after the base button: screenshots
+        // at 360/390/412dp showed blank ovals with no label.
+        // The platform 88dp minimum width also inflated pills.
+        Button button = PortalUi.smallGhostButton(host, label);
         button.setTextSize(12);
-        button.setTypeface(PortalUi.sans(host, 600));
-        button.setSingleLine(true);
-        button.setMinHeight(host.dp(40));
-        button.setPadding(host.dp(12), host.dp(8), host.dp(12),
-                host.dp(8));
+        button.setSingleLine(false);
+        button.setEllipsize(null);
+        button.setGravity(Gravity.CENTER);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(host.dp(36));
+        button.setPadding(host.dp(12), host.dp(4), host.dp(12),
+                host.dp(4));
         setChipSelected(button, label, selected);
         button.setOnClickListener(view -> action.run());
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
@@ -6009,6 +6355,66 @@ final class ParityScreens {
         return button;
     }
 
+    /**
+     * Small in-card action (portal row buttons are compact, not
+     * full-width bars): weighted inside an {@link #actionRow} so
+     * labels wrap instead of clipping at 360dp.
+     */
+    private Button smallAction(String label, String description,
+                               boolean primary, final Runnable action) {
+        Button button = primary
+                ? PortalUi.smallPrimaryButton(host, label)
+                : PortalUi.smallGhostButton(host, label);
+        button.setContentDescription(description == null
+                ? label : description);
+        button.setOnClickListener(view -> action.run());
+        return button;
+    }
+
+    /** Row of small actions sharing the card width evenly. */
+    private LinearLayout actionRow(Button... buttons) {
+        LinearLayout row = PortalUi.row(host);
+        PortalUi.topMargin(row, 12);
+        for (int i = 0; i < buttons.length; i++) {
+            LinearLayout.LayoutParams params = PortalUi.weighted();
+            params.topMargin = 0;
+            if (i > 0) params.leftMargin = host.dp(8);
+            row.addView(buttons[i], params);
+        }
+        return row;
+    }
+
+    /** Portal Refresh: re-read this route from the Room replica. */
+    private Button refreshButton(final String route) {
+        Button button = smallGhost("Refresh",
+                () -> host.selectRoute(route, false));
+        button.setContentDescription("Refresh from records on "
+                + "this device");
+        return button;
+    }
+
+    /** Live search: filter as the user types, no separate button. */
+    private void liveSearch(EditText field, final Runnable onChange) {
+        field.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s,
+                    int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s,
+                    int start, int before, int count) {
+                onChange.run();
+            }
+            @Override public void afterTextChanged(
+                    android.text.Editable s) { }
+        });
+    }
+
+    /** Back link for School Services panel sub-routes. */
+    private Button backToServices() {
+        Button button = smallGhost("\u2039 School Services",
+                () -> host.selectRoute("services", false));
+        button.setContentDescription("Back to School Services");
+        return button;
+    }
+
     /** Portal dl row: 12 muted term over 14 medium value. */
     private View dlRow(String label, String value) {
         if (value == null || value.trim().isEmpty()) {
@@ -6032,6 +6438,34 @@ final class ParityScreens {
         String text = iso.trim().replace('T', ' ');
         if (text.length() > 16) text = text.substring(0, 16);
         return text;
+    }
+
+    /**
+     * Human date for card meta lines ("21 Dec 2026 \u00b7 14:03")
+     * instead of the raw ISO stamp; unparseable values fall back
+     * to the trimmed ISO text, never blank when a value exists.
+     */
+    private static String fmtDateHuman(String iso) {
+        String text = fmtDate(iso);
+        if (text.length() < 10) return text;
+        String[] months = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        try {
+            int year = Integer.parseInt(text.substring(0, 4));
+            int month = Integer.parseInt(text.substring(5, 7));
+            int day = Integer.parseInt(text.substring(8, 10));
+            if (month < 1 || month > 12 || day < 1 || day > 31) {
+                return text;
+            }
+            String out = day + " " + months[month - 1] + " " + year;
+            if (text.length() >= 16
+                    && !"00:00".equals(text.substring(11, 16))) {
+                out += " \u00b7 " + text.substring(11, 16);
+            }
+            return out;
+        } catch (NumberFormatException failure) {
+            return text;
+        }
     }
 
     private static String initials(String name) {
