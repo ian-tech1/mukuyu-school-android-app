@@ -45,6 +45,12 @@ public interface OfflineCacheDao {
         + "length(payload_cipher) AS payloadLength FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
     WorkspaceMeta getAuthorizedWorkspaceMeta();
 
+    // ANR round 2: transactional guards only compare the actor hash.
+    // Reading the whole multi-MB ciphertext (chunked hex) for that
+    // comparison saturated low-end CPUs at startup/sync time.
+    @Query("SELECT actor_hash FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
+    String getAuthorizedWorkspaceActorHash();
+
     @Query("SELECT hex(substr(payload_cipher, :offset, :length)) FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
     String getAuthorizedWorkspaceChunk(int offset, int length);
 
@@ -118,9 +124,9 @@ public interface OfflineCacheDao {
 
     @Transaction
     default boolean saveWorkspaceWithoutSwitchingPendingEdits(AuthorizedWorkspaceEntity workspace) {
-        AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
-        boolean sameActor = current != null && current.actorHash != null
-            && current.actorHash.equals(workspace.actorHash);
+        String currentHash = getAuthorizedWorkspaceActorHash();
+        boolean sameActor = currentHash != null
+            && currentHash.equals(workspace.actorHash);
         if (hasQueuedOperations() && !sameActor) return false;
         saveAuthorizedWorkspace(workspace);
         return true;
@@ -128,9 +134,9 @@ public interface OfflineCacheDao {
 
     @Transaction
     default boolean saveWorkspaceForActor(String expectedActorHash, AuthorizedWorkspaceEntity workspace) {
-        AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
-        if (expectedActorHash == null || current == null || workspace == null
-            || !expectedActorHash.equals(current.actorHash)
+        String currentHash = getAuthorizedWorkspaceActorHash();
+        if (expectedActorHash == null || currentHash == null || workspace == null
+            || !expectedActorHash.equals(currentHash)
             || !expectedActorHash.equals(workspace.actorHash)) return false;
         saveAuthorizedWorkspace(workspace);
         return true;
@@ -162,9 +168,9 @@ public interface OfflineCacheDao {
     /** Save a token only after checking the actor and pending-edit guard in this transaction. */
     @Transaction
     default boolean saveTokenCipherForActor(byte[] cipher, String actorHash) {
-        AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
-        boolean sameActor = current != null && current.actorHash != null
-            && current.actorHash.equals(actorHash);
+        String currentHash = getAuthorizedWorkspaceActorHash();
+        boolean sameActor = currentHash != null
+            && currentHash.equals(actorHash);
         if (hasQueuedOperations() && !sameActor) return false;
         saveTokenCipher(cipher, actorHash);
         return true;
@@ -180,9 +186,9 @@ public interface OfflineCacheDao {
 
     @Transaction
     default boolean saveSnapshotForActor(byte[] cipher, String savedAt, String expectedActorHash) {
-        AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
-        if (expectedActorHash == null || current == null
-            || !expectedActorHash.equals(current.actorHash)) return false;
+        String currentHash = getAuthorizedWorkspaceActorHash();
+        if (expectedActorHash == null || currentHash == null
+            || !expectedActorHash.equals(currentHash)) return false;
         saveSnapshotCipher(cipher, savedAt, expectedActorHash);
         return true;
     }
@@ -291,9 +297,9 @@ public interface OfflineCacheDao {
     default boolean saveOfflineMarkForActor(byte[] snapshotCipher, String savedAt, String actorHash,
                                             OfflinePendingOperationEntity operation,
                                             AuthorizedWorkspaceEntity workspace) {
-        AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
-        if (actorHash == null || current == null || workspace == null
-            || !actorHash.equals(current.actorHash) || !actorHash.equals(workspace.actorHash)) return false;
+        String currentHash = getAuthorizedWorkspaceActorHash();
+        if (actorHash == null || currentHash == null || workspace == null
+            || !actorHash.equals(currentHash) || !actorHash.equals(workspace.actorHash)) return false;
         saveSnapshotCipher(snapshotCipher, savedAt, actorHash);
         saveOperation(operation);
         saveAuthorizedWorkspace(workspace);
@@ -332,9 +338,9 @@ public interface OfflineCacheDao {
                                            List<OfflinePendingOperationEntity> updatedOperations,
                                            List<LocalFirstOperationEntity> localFirstUpdates,
                                            AuthorizedWorkspaceEntity workspace) {
-        AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
-        if (actorHash == null || current == null || workspace == null
-            || !actorHash.equals(current.actorHash) || !actorHash.equals(workspace.actorHash)) return false;
+        String currentHash = getAuthorizedWorkspaceActorHash();
+        if (actorHash == null || currentHash == null || workspace == null
+            || !actorHash.equals(currentHash) || !actorHash.equals(workspace.actorHash)) return false;
         saveSnapshotCipher(snapshotCipher, savedAt, actorHash);
         saveAuthorizedWorkspace(workspace);
         for (Long id : deleteIds) deleteOperation(id);
@@ -367,9 +373,9 @@ public interface OfflineCacheDao {
     default boolean resolveConflictForActor(byte[] snapshotCipher, String savedAt, String actorHash,
                                             long operationId, OfflinePendingOperationEntity updatedOperation,
                                             boolean deleteOperation, AuthorizedWorkspaceEntity workspace) {
-        AuthorizedWorkspaceEntity current = getAuthorizedWorkspace();
-        if (actorHash == null || current == null || workspace == null
-            || !actorHash.equals(current.actorHash) || !actorHash.equals(workspace.actorHash)) return false;
+        String currentHash = getAuthorizedWorkspaceActorHash();
+        if (actorHash == null || currentHash == null || workspace == null
+            || !actorHash.equals(currentHash) || !actorHash.equals(workspace.actorHash)) return false;
         saveSnapshotCipher(snapshotCipher, savedAt, actorHash);
         saveAuthorizedWorkspace(workspace);
         if (deleteOperation) deleteOperation(operationId);

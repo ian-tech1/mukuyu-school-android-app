@@ -45,7 +45,6 @@ public class SplashActivity extends Activity {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(BrandTokens.NAVY);
         getWindow().setNavigationBarColor(BrandTokens.NAVY);
-        NativeSessionStore.removeLegacyPlaintextWorkspace(this);
         setContentView(R.layout.activity_splash);
         PortalUi.restyleText((TextView) findViewById(R.id.splash_monogram), 28, 700, 0xFFFFF4C4, true);
         PortalUi.restyleText((TextView) findViewById(R.id.splash_kicker), 11, 700, 0xFF8FEAFF, false);
@@ -100,11 +99,19 @@ public class SplashActivity extends Activity {
             String readyStatus = null;
             String initializationError = null;
             try {
+                // ANR round 2: legacy prefs may hold a multi-MB plaintext
+                // workspace; parsing + synchronous commit() must never
+                // run on the main thread at cold start.
+                NativeSessionStore.removeLegacyPlaintextWorkspace(getApplicationContext());
                 OfflineCacheStore store = new OfflineCacheStore(getApplicationContext());
                 readyStatus = store.getDatabaseStatus();
                 boolean online = OfflineReadiness.isNetworkAvailable(getApplicationContext());
-                if (OfflineReadiness.hasUsableSnapshot(store)) {
-                    readyStatus = OfflineReadiness.statusLine(store, online);
+                // statusLine already checks usability; calling
+                // hasUsableSnapshot first validated the whole envelope twice.
+                String line = OfflineReadiness.statusLine(store, online);
+                if (line != null && !line.contains("no saved portal data")
+                        && !line.contains("complete Sync")) {
+                    readyStatus = line;
                 }
             } catch (Exception exception) {
                 initializationError = "The local database could not be opened. Existing local data was not erased.";
