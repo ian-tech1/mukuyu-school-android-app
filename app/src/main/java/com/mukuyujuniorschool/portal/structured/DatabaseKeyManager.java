@@ -62,6 +62,8 @@ public final class DatabaseKeyManager {
     /** SharedPreferences file holding the Keystore-wrapped DEK (outside the DB). */
     public static final String PREFS_NAME = "mukuyu_native_db_key";
     private static final String WRAPPED_DEK_KEY = "wrapped_dek_v1";
+    /** Set once the encrypted database has been created/opened. */
+    private static final String DB_CREATED_KEY = "db_created_v1";
     /** Dedicated Keystore alias; never shared with offline-auth or token wraps. */
     static final String KEYSTORE_ALIAS = "mukuyu.native.db.key.v1";
     static final int DEK_BYTES = 32;
@@ -79,11 +81,29 @@ public final class DatabaseKeyManager {
 
     private DatabaseKeyManager() { }
 
-    /** The database key is missing, corrupt, or does not open the file. Fail closed. */
+    /**
+     * The database key is missing, corrupt, or does not open the
+     * file. Fail closed. {@code retryable} marks transient I/O
+     * failures (inspect/store/flush/rename/delete/checkpoint) that a
+     * capped WorkManager retry may clear; key/corruption/missing-file
+     * failures are permanent until re-enrolment/admin help.
+     */
     public static final class KeyUnavailableException extends Exception {
-        public KeyUnavailableException(String message) { super(message); }
+        public final boolean retryable;
+
+        public KeyUnavailableException(String message) {
+            this(message, null, false);
+        }
         public KeyUnavailableException(String message, Throwable cause) {
+            this(message, cause, false);
+        }
+        public KeyUnavailableException(String message, boolean retryable) {
+            this(message, null, retryable);
+        }
+        public KeyUnavailableException(String message, Throwable cause,
+                                       boolean retryable) {
             super(message, cause);
+            this.retryable = retryable;
         }
     }
 
@@ -217,6 +237,17 @@ public final class DatabaseKeyManager {
         ensureLibraryLoaded();
         convertPlaintextIfPresent(context, dek);
         File dbFile = databaseFile(context);
+        boolean createdBefore = prefs(context)
+                .getBoolean(DB_CREATED_KEY, false);
+        if (createdBefore && (!dbFile.isFile() || dbFile.length() == 0)) {
+            // Post-enrolment the database must exist: a missing or
+            // zero-length file means records were lost externally.
+            // Fail closed; never silently create an empty replacement
+            // over the enrolment/outbox state.
+            throw new KeyUnavailableException(
+                    "Offline database file is missing; records were "
+                    + "not replaced with an empty database.");
+        }
         byte[] passphrase = rawKeyPassphrase(dek);
         if (dbFile.isFile() && dbFile.length() > 0) {
             // Preflight probe: Room opens lazily, and a wrong key only
@@ -228,6 +259,20 @@ public final class DatabaseKeyManager {
         }
         MukuyuNativeDatabase db = NativeDatabaseFactory.create(
                 context, new SupportOpenHelperFactory(passphrase));
+        if (!createdBefore) {
+            // Force creation now (Room is lazy) so the created
+            // marker only ever means a real file exists.
+            try {
+                db.getOpenHelper().getWritableDatabase();
+            } catch (RuntimeException failure) {
+                db.close();
+                throw new KeyUnavailableException(
+                        "Offline database could not be created; "
+                        + "nothing was erased.", failure, true);
+            }
+            prefs(context).edit().putBoolean(DB_CREATED_KEY, true)
+                    .commit();
+        }
         return new OpenedDatabase(db, passphrase);
     }
 
@@ -278,7 +323,7 @@ public final class DatabaseKeyManager {
                     .commit();
             if (!stored) {
                 throw new KeyUnavailableException(
-                        "Offline database key could not be stored.");
+                        "Offline database key could not be stored.", true);
             }
         } catch (GeneralSecurityException failure) {
             throw new KeyUnavailableException(
@@ -330,7 +375,7 @@ public final class DatabaseKeyManager {
         } catch (IOException failure) {
             throw new KeyUnavailableException(
                     "Offline database file could not be inspected; records preserved.",
-                    failure);
+                    failure, true);
         }
         return isPlaintextHeader(header);
     }
@@ -455,9 +500,13 @@ public final class DatabaseKeyManager {
             }
             syncDirectory(dbFile.getParentFile());
             try {
-                probeEncryptedFile(dbFile, passphrase);
+                // Full verification in place (integrity, tables/row
+                // counts, user_version vs the plaintext snapshot)
+                // before the plaintext backup may be deleted.
+                verifyEncryptedCopy(dbFile, passphrase, snapshot.counts,
+                        snapshot.userVersion);
             } catch (KeyUnavailableException failure) {
-                // Encrypted copy does not open in place: restore plaintext.
+                // Encrypted copy does not verify in place: restore.
                 deleteWithSidecars(dbFile);
                 backupFile.renameTo(dbFile);
                 throw failure;
@@ -510,7 +559,20 @@ public final class DatabaseKeyManager {
             // of deleting the only readable copy.
             if (!backupFile.exists() && !tempFile.exists()) return true;
             ensureLibraryLoaded();
-            probeEncryptedFile(dbFile, passphrase);
+            if (isPlaintextDatabaseFile(backupFile)) {
+                // Delete the plaintext backup only after the
+                // encrypted database verifies against it: integrity,
+                // every table's row count and user_version.
+                PlainSnapshot snapshot = readPlainSnapshot(backupFile);
+                verifyEncryptedCopy(dbFile, passphrase, snapshot.counts,
+                        snapshot.userVersion);
+            } else if (backupFile.isFile() && backupFile.length() > 0) {
+                throw new KeyUnavailableException(
+                        "Offline database backup exists but cannot be "
+                        + "read; records preserved, nothing was erased.");
+            } else {
+                probeEncryptedFile(dbFile, passphrase);
+            }
             deleteOrThrow(backupFile,
                     "Plaintext copy of the offline database could not be deleted.");
             deleteOrThrow(tempFile,
@@ -593,8 +655,10 @@ public final class DatabaseKeyManager {
         }
         // Fresh device (or zero-length leftovers only): nothing to do,
         // and nothing is created here.
-        if (backupFile.exists()) backupFile.delete();
-        if (tempFile.exists()) tempFile.delete();
+        deleteOrThrow(backupFile,
+                "Stale offline database backup could not be removed.");
+        deleteOrThrow(tempFile,
+                "Stale encrypted conversion file could not be removed.");
         return true;
     }
 
@@ -740,8 +804,23 @@ public final class DatabaseKeyManager {
      */
     private static void deleteOrThrow(File file, String message)
             throws KeyUnavailableException {
-        deleteWithSidecars(file);
-        if (file.exists()) throw new KeyUnavailableException(message);
+        deleteSidecarsOrThrow(file, message);
+        if (file.exists() && !file.delete()) {
+            throw new KeyUnavailableException(message, true);
+        }
+        if (file.exists()) throw new KeyUnavailableException(message, true);
+    }
+
+    /** Sidecar (-wal/-shm/-journal) deletion that must not fail silently. */
+    private static void deleteSidecarsOrThrow(File file, String message)
+            throws KeyUnavailableException {
+        for (String suffix : new String[] {"-wal", "-shm", "-journal"}) {
+            File sidecar = new File(file.getParentFile(),
+                    file.getName() + suffix);
+            if (sidecar.exists() && !sidecar.delete()) {
+                throw new KeyUnavailableException(message, true);
+            }
+        }
     }
 
     /** Flush file contents to storage before a rename publishes them. */
