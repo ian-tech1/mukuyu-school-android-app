@@ -471,7 +471,14 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     private ReadinessVerifier.ReadyReport verifyReadiness() throws Exception {
-        return new ReadinessVerifier(database(), new SyncManifestStore(appContext))
+        return new ReadinessVerifier(database(), new SyncManifestStore(appContext),
+                new com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager(
+                        new com.mukuyujuniorschool.portal.offlineauth
+                                .SharedPreferencesOfflineAuthStorage(appContext),
+                        new com.mukuyujuniorschool.portal.offlineauth
+                                .KeystoreOuterWrap(),
+                        new com.mukuyujuniorschool.portal.offlineauth
+                                .AndroidAuthClock()))
                 .verify(accountId, -1, System.currentTimeMillis());
     }
 

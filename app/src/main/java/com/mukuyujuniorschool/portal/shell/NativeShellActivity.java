@@ -85,6 +85,14 @@ public final class NativeShellActivity extends Activity {
         gatewayForTest = gateway;
     }
 
+    /** Only a live validated session may open cached school data. */
+    static boolean sessionAllowsShell(
+            com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager
+                    .SessionStatus status) {
+        return status == com.mukuyujuniorschool.portal.offlineauth
+                .OfflineAuthManager.SessionStatus.VALID;
+    }
+
     String role = "teacher";
     boolean online;
     String accountId;
@@ -147,8 +155,9 @@ public final class NativeShellActivity extends Activity {
             return;
         }
         Intent intent = getIntent();
+        String intentRole = null;
         if (intent != null) {
-            String intentRole = intent.getStringExtra(EXTRA_ROLE);
+            intentRole = intent.getStringExtra(EXTRA_ROLE);
             if (intentRole != null) role = intentRole;
             accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID);
             String intentSchool = intent.getStringExtra(EXTRA_SCHOOL_ID);
@@ -160,6 +169,32 @@ public final class NativeShellActivity extends Activity {
             if (route != null) selectedRouteKey = route;
         } else {
             online = isOnlineNow();
+        }
+        // Offline-auth gate (reliability audit): cached school data
+        // opens only under a live, account/school/role-scoped offline
+        // session. READY state, a cached account id, the shell flag
+        // or a portal/network failure never bypass it. The gateway
+        // (and therefore any sensitive data load) is created only
+        // after this passes; otherwise OfflineSetupActivity asks for
+        // the PIN (or online sign-in when the window has lapsed).
+        if (gatewayForTest == null && accountId != null
+                && !accountId.isEmpty()) {
+            com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager
+                    .SessionStatus session =
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .OfflineAuthManager(
+                            new com.mukuyujuniorschool.portal.offlineauth
+                                    .SharedPreferencesOfflineAuthStorage(this),
+                            new com.mukuyujuniorschool.portal.offlineauth
+                                    .KeystoreOuterWrap(),
+                            new com.mukuyujuniorschool.portal.offlineauth
+                                    .AndroidAuthClock())
+                            .validateSession(accountId, schoolId, intentRole);
+            if (!sessionAllowsShell(session)) {
+                startActivity(new Intent(this, OfflineSetupActivity.class));
+                finish();
+                return;
+            }
         }
         SharedPreferences prefs = getSharedPreferences(ShellFlags.PREFS, MODE_PRIVATE);
         router = TabRouter.fromJson(prefs.getString(ShellFlags.KEY_TAB_ROUTES_JSON, null));
