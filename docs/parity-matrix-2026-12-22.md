@@ -174,3 +174,37 @@ Emulator/browser checks are necessary but not sufficient. On the Redmi 14C
   streams, stretched pill, disabled-looking downloads, empty
   Timetable/Documents, read-only grouping online) — fix only with Ian
   approval, as merging mukuyujs deploys production.
+
+
+## 8. Verification addendum (prioritized repair tasks)
+
+Current-state check: inspection base `e4d1153`/2.0.303.1 is superseded.
+Merged since: PR #65 `3d79f73`/2.0.306.1 and PR #66 `844eb62`/2.0.310.1
+(desktop service-worker/head/Client-Hints). This tranche is unmerged;
+no merge, release, or production-backend change is authorised here.
+
+Confirmed defects / risks (source-verified, exact files):
+- `ShellLoginView.java`: `setAutofillHints` (API 26) was called
+  unguarded with minSdk 23 — crash risk on Android 6/7 login. Fixed in
+  this tranche with an SDK guard; IME listener now only submits on Done.
+- `OfflineCacheStore.java`: legacy Room facade still uses
+  `allowMainThreadQueries()` for UI compatibility callers. This is a
+  confirmed ANR risk, not yet a proven ANR cause; removing it safely
+  requires migrating those callers to async APIs, so it is documented,
+  not blindly removed.
+- `ReadinessVerifier.java` / `DatabaseKeyManager.java`: full
+  `PRAGMA integrity_check` exists; must stay off startup/main paths and
+  be measured on device before any ANR claim.
+- Login: website browser success proves website login only. App paths
+  (WebView portal, native enrolment, PIN unlock) remain separately
+  unverified; capture exact error/HTTP code/sanitised metadata/logcat
+  on device, never passwords/tokens/learner data.
+- ANR: user report remains open. Distinguish system ANR dialog from
+  portal warning/slow load; collect steps, timestamp, version, device,
+  trace/logcat. CI/unit success is not ANR resolution.
+
+Test separation: static/source inspection done for this addendum;
+automated tests are the PR CI gate; browser website tour done read-only;
+live backend/account sync unverified; emulator only via CI
+instrumentation; physical Redmi 14C acceptance unverified. No Android
+runtime result is claimed from this environment (no device/adb/SDK/APK).
