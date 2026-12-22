@@ -363,20 +363,34 @@ public final class MarksEntryView extends ScrollView {
                     row.learnerId, row.fullName, row.admissionNumber));
         }
         // Portal table scrolls sideways on phone, but the Score
-        // input must be fully visible without scrolling at 360dp:
-        // 16 page pad + 12 row pad + 36 No. + 168 Learner + 12 gap
-        // + 96 Score = 340. Level follows on scroll (412dp total).
+        // input must be fully visible without scrolling at 360dp.
+        // Shared DesktopTableGeometry: header and body columns are
+        // identical (424dp total; the old 412dp container clipped
+        // and misaligned Level by the 12dp Score gap).
         LinearLayout tableColumn = new LinearLayout(getContext());
         tableColumn.setOrientation(LinearLayout.VERTICAL);
         tableColumn.setBackgroundColor(BrandTokens.CARD);
         // Portal table header: No. | Learner | Score | Level
         LinearLayout header = PortalUi.row(getContext());
         header.setBackgroundColor(BrandTokens.PAPER);
-        header.setPadding(dp(12), dp(8), dp(12), dp(8));
-        header.addView(headCell("No.", 36));
-        header.addView(headCell("Learner", 168));
-        header.addView(headCell("Score", 96));
-        header.addView(headCell("Level", 88));
+        header.setPadding(dp(com.mukuyujuniorschool.portal.shell
+                        .DesktopTableGeometry.MARKS_ROW_PADDING_DP),
+                dp(8), dp(com.mukuyujuniorschool.portal.shell
+                        .DesktopTableGeometry.MARKS_ROW_PADDING_DP), dp(8));
+        header.addView(headCell("No.", com.mukuyujuniorschool.portal
+                .shell.DesktopTableGeometry.MARKS_NO_DP));
+        header.addView(headCell("Learner", com.mukuyujuniorschool.portal
+                .shell.DesktopTableGeometry.MARKS_LEARNER_DP));
+        TextView scoreHead = headCell("Score", com.mukuyujuniorschool
+                .portal.shell.DesktopTableGeometry.MARKS_SCORE_COLUMN_DP);
+        scoreHead.setPadding(dp(com.mukuyujuniorschool.portal.shell
+                .DesktopTableGeometry.MARKS_SCORE_GAP_DP), 0, 0, 0);
+        header.addView(scoreHead);
+        TextView levelHead = headCell("Level", com.mukuyujuniorschool
+                .portal.shell.DesktopTableGeometry.MARKS_LEVEL_COLUMN_DP);
+        levelHead.setPadding(dp(com.mukuyujuniorschool.portal.shell
+                .DesktopTableGeometry.MARKS_LEVEL_GAP_DP), 0, 0, 0);
+        header.addView(levelHead);
         tableColumn.addView(header);
         int roll = 0;
         for (ClassSheetRow row : rows) {
@@ -386,13 +400,19 @@ public final class MarksEntryView extends ScrollView {
             line.setOrientation(LinearLayout.HORIZONTAL);
             line.setGravity(android.view.Gravity.CENTER_VERTICAL);
             line.setBackgroundColor(BrandTokens.CARD);
-            line.setPadding(dp(12), dp(8), dp(12), dp(8));
+            line.setPadding(dp(com.mukuyujuniorschool.portal.shell
+                            .DesktopTableGeometry.MARKS_ROW_PADDING_DP),
+                    dp(8), dp(com.mukuyujuniorschool.portal.shell
+                            .DesktopTableGeometry.MARKS_ROW_PADDING_DP),
+                    dp(8));
             tableColumn.addView(PortalUi.divider(getContext(),
                     BrandTokens.LINE));
             TextView rollView = PortalUi.body(getContext(),
                     Integer.toString(roll));
             rollView.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(36), LinearLayout.LayoutParams.WRAP_CONTENT));
+                    dp(com.mukuyujuniorschool.portal.shell
+                            .DesktopTableGeometry.MARKS_NO_DP),
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
             line.addView(rollView);
             LinearLayout names = new LinearLayout(getContext());
             names.setOrientation(LinearLayout.VERTICAL);
@@ -408,7 +428,9 @@ public final class MarksEntryView extends ScrollView {
                 names.addView(metaView);
             }
             names.setLayoutParams(new LinearLayout.LayoutParams(
-                    dp(168), LinearLayout.LayoutParams.WRAP_CONTENT));
+                    dp(com.mukuyujuniorschool.portal.shell
+                            .DesktopTableGeometry.MARKS_LEARNER_DP),
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
             line.addView(names);
             EditText field = new EditText(getContext());
             // Text input so the portal obtained/maximum form (30/70)
@@ -416,14 +438,19 @@ public final class MarksEntryView extends ScrollView {
             field.setInputType(InputType.TYPE_CLASS_TEXT
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
             PortalUi.styleInput(field);
-            field.setMinWidth(dp(96));
+            field.setMinWidth(dp(com.mukuyujuniorschool.portal.shell
+                    .DesktopTableGeometry.MARKS_SCORE_INPUT_DP));
             field.setMinHeight(dp(44));
             field.setGravity(android.view.Gravity.CENTER);
             LinearLayout.LayoutParams fieldParams =
-                    new LinearLayout.LayoutParams(dp(96),
+                    new LinearLayout.LayoutParams(dp(
+                            com.mukuyujuniorschool.portal.shell
+                                    .DesktopTableGeometry
+                                    .MARKS_SCORE_INPUT_DP),
                             LinearLayout.LayoutParams.WRAP_CONTENT);
             fieldParams.topMargin = 0;
-            fieldParams.leftMargin = dp(12);
+            fieldParams.leftMargin = dp(com.mukuyujuniorschool.portal
+                    .shell.DesktopTableGeometry.MARKS_SCORE_GAP_DP);
             field.setLayoutParams(fieldParams);
             field.setContentDescription("Mark for " + row.fullName
                     + ". Leave blank if missing.");
@@ -437,9 +464,13 @@ public final class MarksEntryView extends ScrollView {
             level.setTextColor(levelColour(grade));
             level.setGravity(android.view.Gravity.CENTER);
             LinearLayout.LayoutParams levelParams =
-                    new LinearLayout.LayoutParams(dp(80),
+                    new LinearLayout.LayoutParams(dp(
+                            com.mukuyujuniorschool.portal.shell
+                                    .DesktopTableGeometry
+                                    .MARKS_LEVEL_VALUE_DP),
                             LinearLayout.LayoutParams.WRAP_CONTENT);
-            levelParams.leftMargin = dp(8);
+            levelParams.leftMargin = dp(com.mukuyujuniorschool.portal
+                    .shell.DesktopTableGeometry.MARKS_LEVEL_GAP_DP);
             level.setLayoutParams(levelParams);
             level.setContentDescription(grade == null
                     ? "No level yet for " + row.fullName
@@ -472,7 +503,9 @@ public final class MarksEntryView extends ScrollView {
         tableScroll.setHorizontalScrollBarEnabled(false);
         PortalUi.topMargin(tableScroll, 12);
         tableScroll.addView(tableColumn,
-                new android.view.ViewGroup.LayoutParams(dp(412),
+                new android.view.ViewGroup.LayoutParams(dp(
+                        com.mukuyujuniorschool.portal.shell
+                                .DesktopTableGeometry.marksTableWidthDp()),
                         android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         rowsColumn.addView(tableScroll);
         refreshProgressAndMissing();
