@@ -1,12 +1,15 @@
 # Reliability audit — 2026-12-22
 
-Branch `fix-reliability-audit-2026-12-22`, based on the PR #62 local state
-(ANR round 2 + offline marks, on main `d91b151`), opened as PR #63.
-PR #63 CI run `51048079846` succeeded; the PR is **not merged** and no
-release has been published from it. The follow-up fixes in sections
-1, 6 and 7 below were committed locally after that CI run and still
-need their own CI run once pushed. Device acceptance on Ian's
-Redmi 14C has **not** passed yet; nothing below claims it has.
+Branch `fix-reliability-audit-2026-12-22`, based on main commit
+`fd126170580269d13e8f21dc4c0141cfe3f19d00` (PR #62: ANR round 2 +
+offline marks), is open as PR #63. Its current head is
+`dfd685c18fceeed023deceac6c0e988cfdbde639`. The latest observed PR CI
+run, `51054955630`, succeeded. That PR run includes unit tests,
+Android 6 (API 23) connected instrumentation tests, and a debug APK
+assembly. Release signing/publication and same-certificate upgrade
+checks are skipped for pull requests. PR #63 is **not merged**, and no
+release has been published from it. Physical-device acceptance on
+Ian's Redmi 14C and live-backend sync have **not** been verified.
 
 ## Offline scope actually supported
 
@@ -47,6 +50,27 @@ PIN unlock, 12-hour cached session inside the 30-day staff /
   and any module without a verified local model + sync contract —
   requires internet and is labelled as such. The whole website does
   **not** work offline.
+
+## App Check clarification
+
+The Android and portal repositories contain no Firebase App Check
+dependency, initialisation, enforcement middleware, or App Check token
+handling. The portal has a React state variable named
+`nativeAppCheckComplete` in `src/components/school/settings-view.tsx`;
+it only waits for desktop/Android detection before displaying the
+laptop-pairing card. It is not Firebase App Check. Do not add Firebase
+App Check as a speculative fix. No specific App Check error text or
+request ID was supplied, so the source of the reported error remains
+unconfirmed; capture the exact message, endpoint, and server-side
+source before changing the companion `ian-tech1/mukuyujs` backend.
+
+Read-only online smoke check on 2026-12-22: the portal home returned
+HTTP 200 and `/api/native/v1/capabilities` returned HTTP 200, protocol
+1, registry v4, with native auth, enrollment session, bootstrap, pull,
+and push advertised as enabled. This unauthenticated reachability
+check does not prove account login, permission-scoped bootstrap,
+real-data upload/pull, or successful synchronization for a school
+account.
 
 ## Findings and fixes
 
@@ -176,31 +200,35 @@ removed. `platforms;android-35` was dropped: targetSdk 35 is a
 manifest value, not a compile platform, build-tools 35.0.0 is
 independent of the platform package, and the Android 6 emulator
 image (`system-images;android-23;…`) is installed by its own
-separate step. PR #63 CI run `51048079846` succeeded with the
-previous (duplicated) install; this dedupe still needs its own CI
-run once pushed.
+separate step. PR #63 run `51054955630` succeeded with this updated
+SDK setup.
 
 ## Verification gates still open
 
-- PR CI (unit + Android 6 instrumented + debug/release assembly):
-  PR #63 run `51048079846` succeeded for the head at that time.
-  The local follow-up commit (sections 1/6/7) has not been pushed,
-  so it has no CI run yet; local SDK has platform 35 only, so
-  Gradle cannot compile `compileSdk 36` here. PR #63 is not merged
-  and no release has been published from it.
+- Automated PR CI: latest observed head `dfd685c18fceeed023deceac6c0e988cfdbde639`
+  passed in run `51054955630`, including `testDebugUnitTest`,
+  `connectedDebugAndroidTest` on the Android 6 / API 23 emulator, and
+  `assembleDebug`. See
+  https://github.com/ian-tech1/mukuyu-school-android-app/actions/runs/51054955630.
+  This is CI evidence, not evidence from Ian's physical device.
+- Pull-request CI skips release signing/publication and the clean
+  install/same-certificate upgrade sequence, which are restricted to
+  main-branch release workflows. No release has been published from
+  PR #63.
 - Physical device: install-over keeping data, cold start airplane
   mode, wrong/correct PIN, offline edit → reconnect exactly-once,
   upgrade with pending operations. **Not passed** — awaiting Ian's
   Redmi 14C evidence.
-- Fake-transport tests do not prove live backend sync.
+- Fake-transport tests and emulator CI do not prove live backend sync
+  or real-network recovery; those remain unverified.
 
-### 8. Second reliability tranche (local, unpushed)
+### 8. Second reliability tranche (included in PR #63)
 
-Implemented locally on top of `a8677b7`; not pushed, not merged, no
-release. Screenshots were **not available** for this tranche and no
-visual comparison was performed; Redmi 14C device acceptance is
-still **pending**. Nothing here claims purely-offline operation or
-exact online parity.
+Implemented in the PR #63 branch; it is pushed but not merged and no
+release has been published. Screenshots were **not available** for
+this tranche and no visual comparison was performed; Redmi 14C device
+acceptance is still **pending**. Nothing here claims purely-offline
+operation or exact online parity.
 
 - Portal/legacy: the legacy cached workspace never auto-opens under
   any network state or failure kind. It opens only from an explicit
@@ -277,11 +305,10 @@ exact online parity.
   360/390/412dp widths only — no screenshots exist for this
   tranche, so visual parity at phone width is unverified.
 
-Local verification for this tranche: all 332 main/test/androidTest
-sources compile-checked with `javac` (JDK 17, android-35 stub jar,
-stub `R`/`BuildConfig`); the full unit suite (447 tests, 82
-classes) passes under JUnitCore. Gradle itself could not run here
-(daemon dies in this environment; local SDK has platform 35 only
-while the project compiles against SDK 36), and instrumented tests
-were compile-checked only, not executed. CI and device gates above
-remain open.
+The Manus sandbox used for this follow-up has no configured Android
+SDK (`ANDROID_HOME`/`sdk.dir` absent), so a local Gradle test attempt
+stops before compilation with “SDK location not found.” This is an
+environment limitation, not a project test result. The latest PR CI
+run above is the verified build/test evidence. Instrumented tests ran
+on the CI API 23 emulator; handset-specific UI, airplane-mode,
+upgrade-with-pending-work, and live-backend acceptance remain open.
