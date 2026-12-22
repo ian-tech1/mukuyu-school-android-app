@@ -24,9 +24,10 @@ public final class PortalDesktopPolicyTest {
                 PortalDesktopPolicy.VIEWPORT_CONTENT);
         String script = PortalDesktopPolicy.viewportScript();
         assertTrue(script.contains("width=1280"));
-        // Subtree observer: a replaced head / mutated meta is seen.
-        assertTrue(script.contains("document.documentElement"));
-        assertTrue(script.contains("subtree:true"));
+        // Head-only observer: a replaced meta is seen without
+        // watching every portal DOM mutation (ANR regression).
+        assertTrue(script.contains("document.head,{childList:true}"));
+        assertTrue(!script.contains("subtree:true"));
         assertTrue(script.contains("__mukuyuViewportGuard"));
     }
 
