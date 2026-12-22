@@ -107,11 +107,37 @@ public final class RowApplier {
         }
         return applyUpsert(change.entity, change.key,
                 change.version == null ? 0 : change.version,
-                change.hash, change.data, change.changedAt);
+                change.hash, change.data, change.changedAt, false, true);
+    }
+
+    /**
+     * Apply the server row the user explicitly chose in conflict
+     * resolution ("use school system"). Unlike a pull, this must
+     * overwrite the locally dirty row — that overwrite is the user's
+     * decision, not a silent sync. The conflict's server data may be
+     * partial, so the row hash is stored as the new base identity
+     * without hash-verifying the merged row; the next full pull
+     * verifies it. Callers must first ensure no newer queued edit
+     * for the same row would be discarded.
+     */
+    public ApplyResult applyServerResolution(NativeSyncClient.PullChange change,
+                                             String trustedServerHash)
+            throws IntegrityException {
+        return applyUpsert(change.entity, change.key,
+                change.version == null ? 0 : change.version,
+                trustedServerHash, change.data, change.changedAt, true, false);
     }
 
     private ApplyResult applyUpsert(String entity, String key, long version, String hash,
                                     JSONObject data, String serverUpdatedAt)
+            throws IntegrityException {
+        return applyUpsert(entity, key, version, hash, data, serverUpdatedAt,
+                false, true);
+    }
+
+    private ApplyResult applyUpsert(String entity, String key, long version, String hash,
+                                    JSONObject data, String serverUpdatedAt,
+                                    boolean forceOverwriteDirty, boolean verifyHash)
             throws IntegrityException {
         ApplyResult result = new ApplyResult();
         SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(entity);
@@ -123,7 +149,7 @@ public final class RowApplier {
             throw new IntegrityException("Missing row data for " + entity + ".");
         }
         validateFields(def, data);
-        verifyRowHash(def, hash, data);
+        if (verifyHash) verifyRowHash(def, hash, data);
         data = stripUnknownFields(def, data);
         if (!def.isMapped()) {
             result.skippedUnmapped++;
@@ -132,7 +158,8 @@ public final class RowApplier {
         String[] keyParts = SyncEntityRegistry.parseEntityKey(key);
         try {
             ExistingRow existing = existingRow(def, keyParts);
-            if (existing != null && isLocallyDirty(existing.syncState)) {
+            if (!forceOverwriteDirty && existing != null
+                    && isLocallyDirty(existing.syncState)) {
                 // A pull never overwrites a locally dirty row. A
                 // genuinely newer server version becomes a conflict;
                 // an echo of the base/server version is skipped so
