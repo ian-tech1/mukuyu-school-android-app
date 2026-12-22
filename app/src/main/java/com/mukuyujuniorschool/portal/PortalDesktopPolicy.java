@@ -505,6 +505,35 @@ public final class PortalDesktopPolicy {
     public static String innerWidthScript() {
         return "(function(){return window.innerWidth||0;})()";
     }
+    /**
+     * Native login card width for the CURRENT window width: website
+     * max-w-lg (512dp) centred, never wider than the window minus
+     * the 16dp page padding each side. Must be recomputed on every
+     * size change: the hosting activities handle rotation in place
+     * (manifest configChanges), so a width frozen at construction
+     * clips the card after landscape -> portrait rotation.
+     */
+    public static int loginCardWidthDp(int windowWidthDp) {
+        if (windowWidthDp <= 32) return Math.max(0, windowWidthDp);
+        return Math.min(512, windowWidthDp - 32);
+    }
+
+    /**
+     * Client-side login email sanity check only. The server is the
+     * authority on whether an account exists, so this must never
+     * reject an address the server could accept (the old check
+     * required a dot anywhere, rejecting e.g. a dotless school
+     * domain before the request was even sent).
+     */
+    public static boolean isPlausibleLoginEmail(String email) {
+        if (email == null) return false;
+        String trimmed = email.trim();
+        int at = trimmed.indexOf('@');
+        return at > 0 && at < trimmed.length() - 1
+                && trimmed.indexOf('@', at + 1) < 0
+                && trimmed.indexOf(' ') < 0;
+    }
+
     /** Website login card can sit below fold; centre password form once. */
     public static String loginFormVisibilityScript() {
         return "(function(){if(window.__mukuyuLoginCentered)return;"
