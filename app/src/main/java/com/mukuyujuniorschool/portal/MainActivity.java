@@ -144,6 +144,15 @@ public class MainActivity extends Activity {
     private com.mukuyujuniorschool.portal.sync.ConnectivityWatcher connectivityWatcher;
     /** Last successfully loaded trusted portal URL: the route to restore on reconnect. */
     private volatile String lastTrustedPortalUrl;
+    private static final String PORTAL_HOST_PREFS = "mukuyu_portal_host";
+    private static final String KEY_LAST_TRUSTED_HOST = "last_trusted_host";
+    /** Route key from "Open in school portal" (untrusted extra, allowlisted). */
+    private String requestedPortalRoute;
+
+    private String persistedPortalHost() {
+        return getSharedPreferences(PORTAL_HOST_PREFS, MODE_PRIVATE)
+                .getString(KEY_LAST_TRUSTED_HOST, null);
+    }
     private boolean offlineFallbackOpened;
     /** One automatic retry per portal load failure (PortalFallbackPolicy). */
     private boolean portalMainFrameRetried;
@@ -202,6 +211,10 @@ public class MainActivity extends Activity {
             setIntent(sanitized);
         }
         String deepLinkUrl = portalDeepLinkUrl(getIntent());
+        requestedPortalRoute = isExternalViewIntent(getIntent())
+                || getIntent() == null ? null
+                : getIntent().getStringExtra(
+                        PortalRoutePolicy.EXTRA_PORTAL_ROUTE);
         // READY enrolment + no validated network: open the native
         // offline app (PIN unlock in OfflineSetupActivity), never a
         // WebView that can only fail without data bundles. This is
@@ -307,16 +320,24 @@ public class MainActivity extends Activity {
                     .schedulePeriodic(getApplicationContext()));
         }
 
-        String urlToLoad = deepLinkUrl != null && isNetworkAvailable()
-                ? deepLinkUrl
-                : OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        // Honour "Open in school portal" route (/portal?view=<key>)
+        // on the last trusted host; cookies are per-host.
+        String requestedPortalUrl = PortalRoutePolicy
+                .portalUrlForRouteOnHost(requestedPortalRoute,
+                        persistedPortalHost());
+        String initialUrl = deepLinkUrl != null ? deepLinkUrl
+                : requestedPortalUrl;
+        String urlToLoad = initialUrl != null && isNetworkAvailable()
+                ? initialUrl
+                : OfflineSupport.decidePortalUrl(this, offlineCacheStore,
+                        initialUrl != null ? initialUrl : PORTAL_URL);
         if (urlToLoad == null) {
             checkUsableOfflineAsync(usable -> {
                 if (usable) openOfflineFallback();
                 else showOfflineError(PortalFallbackPolicy.unreachableMessage(
                         isNetworkAvailable(), isEnrolledReady()));
             });
-        } else if (deepLinkUrl != null && isNetworkAvailable()) {
+        } else if (initialUrl != null && isNetworkAvailable()) {
             portalWebView.loadUrl(urlToLoad);
         } else if (savedInstanceState != null) {
             if (portalWebView.restoreState(savedInstanceState) == null) portalWebView.loadUrl(urlToLoad);
@@ -416,7 +437,36 @@ public class MainActivity extends Activity {
         }
         setIntent(intent);
         String deepLinkUrl = portalDeepLinkUrl(intent);
-        if (deepLinkUrl == null) return;
+        if (deepLinkUrl == null) {
+            // "Open in school portal" while MainActivity already runs
+            // (singleTop): honour the requested route on the current /
+            // last trusted / persisted host.
+            requestedPortalRoute = isExternalViewIntent(intent) ? null
+                    : intent.getStringExtra(
+                            PortalRoutePolicy.EXTRA_PORTAL_ROUTE);
+            String routeUrl = PortalRoutePolicy.portalUrlForRoute(
+                    requestedPortalRoute,
+                    portalWebView == null ? null : portalWebView.getUrl(),
+                    lastTrustedPortalUrl);
+            if (routeUrl == null) {
+                routeUrl = PortalRoutePolicy.portalUrlForRouteOnHost(
+                        requestedPortalRoute, persistedPortalHost());
+            }
+            if (routeUrl == null || !isNetworkAvailable()) return;
+            if (portalWebView == null) {
+                Intent relaunch = new Intent(this, MainActivity.class);
+                relaunch.putExtra(PortalRoutePolicy.EXTRA_PORTAL_ROUTE,
+                        requestedPortalRoute);
+                startActivity(relaunch);
+                finish();
+                return;
+            }
+            closeLoginPopup();
+            offlinePanel.setVisibility(View.GONE);
+            portalWebView.setVisibility(View.VISIBLE);
+            portalWebView.loadUrl(routeUrl);
+            return;
+        }
         if (portalWebView == null) {
             // This instance routed to a native/offline surface; relaunch
             // so the tapped portal page still opens.
@@ -802,6 +852,12 @@ public class MainActivity extends Activity {
             }
             if (view == portalWebView && isTrustedUrl(url) && isTrustedUrl(view.getUrl())) {
                 lastTrustedPortalUrl = url;
+                String trustedHost = PortalRoutePolicy.hostOfTrustedUrl(url);
+                if (trustedHost != null) {
+                    getSharedPreferences(PORTAL_HOST_PREFS, MODE_PRIVATE)
+                            .edit().putString(KEY_LAST_TRUSTED_HOST,
+                                    trustedHost).apply();
+                }
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
                 portalWebView.setVisibility(View.VISIBLE);
@@ -2102,7 +2158,14 @@ public class MainActivity extends Activity {
     private void retryPortal() {
         portalMainFrameRetried = false;
         nativeOfflineRouteOpened = false;
-        String urlToLoad = OfflineSupport.decidePortalUrl(this, offlineCacheStore, PORTAL_URL);
+        // Retry preserves current page / requested route / host;
+        // switching host would drop the per-host session.
+        String retryUrl = PortalRoutePolicy.retryUrl(
+                portalWebView == null ? null : portalWebView.getUrl(),
+                lastTrustedPortalUrl, requestedPortalRoute,
+                persistedPortalHost());
+        String urlToLoad = OfflineSupport.decidePortalUrl(
+                this, offlineCacheStore, retryUrl);
         if (urlToLoad == null) {
             if (isEnrolledReady()) openNativeOfflineOrSetup();
             else checkUsableOfflineAsync(usable -> {
@@ -2208,6 +2271,13 @@ public class MainActivity extends Activity {
 
     private void openOfflineFallback() {
         if (isFinishing() || isDestroyed() || offlineFallbackOpened) return;
+        // Legacy cached workspace: same device-credential gate as the
+        // cold-start native-portal path; a portal failure alone never
+        // opens cached school records.
+        if (isOfflineDeviceUnlockRequired()) {
+            requestOfflineDeviceUnlock();
+            return;
+        }
         offlineFallbackOpened = true;
         if (syncExecutor.isShutdown()) {
             showOfflineError(PortalFallbackPolicy.unreachableMessage(
@@ -2488,25 +2558,11 @@ public class MainActivity extends Activity {
                         .ProvisioningState.Stage.READY
                 && state.accountId != null) {
             nativeOfflineRouteOpened = true;
-            if (com.mukuyujuniorschool.portal.shell.ShellFlags
-                    .fromContext(this).shellEnabled()) {
-                Intent shell = new Intent(this,
-                        com.mukuyujuniorschool.portal.shell
-                                .NativeShellActivity.class);
-                shell.putExtra(com.mukuyujuniorschool.portal.shell
-                        .NativeShellActivity.EXTRA_ACCOUNT_ID, state.accountId);
-                if (state.role != null) {
-                    shell.putExtra(com.mukuyujuniorschool.portal.shell
-                            .NativeShellActivity.EXTRA_ROLE, state.role);
-                }
-                shell.putExtra(com.mukuyujuniorschool.portal.shell
-                        .NativeShellActivity.EXTRA_ROUTE,
-                        com.mukuyujuniorschool.portal.shell.ShellRoutes
-                                .FIRST_SYNC);
-                startActivity(shell);
-            } else {
-                openOfflineSetup();
-            }
+            // READY + portal failure must not bypass the offline-auth
+            // gate: OfflineSetupActivity validates the live session
+            // or asks for the PIN before opening the shell, which
+            // re-validates before creating its data gateway.
+            openOfflineSetup();
             return;
         }
         checkUsableOfflineAsync(usable -> {
