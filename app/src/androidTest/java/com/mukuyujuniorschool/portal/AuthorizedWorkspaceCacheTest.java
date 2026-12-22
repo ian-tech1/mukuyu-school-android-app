@@ -284,15 +284,38 @@ public final class AuthorizedWorkspaceCacheTest {
             store.saveAuthorizedModule("staff-big", "parent_feedback", big.toString(),
                 OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
             OfflineCacheStore reopened = new OfflineCacheStore(context);
-            assertNotNull(reopened.getAuthorizedWorkspace());
-            assertNotNull(reopened.getAuthorizedModule("staff-big", "parent_feedback",
-                7L * 24L * 60L * 60L * 1000L));
+            // Stage-labelled so a failure localizes to one read/write path
+            // (workspace vs module vs token vs re-save) in the CI log.
+            try {
+                assertNotNull("stage: oversized workspace read", reopened.getAuthorizedWorkspace());
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: oversized workspace read/decrypt", failure);
+            }
+            try {
+                assertNotNull("stage: oversized module read", reopened.getAuthorizedModule(
+                    "staff-big", "parent_feedback", 7L * 24L * 60L * 60L * 1000L));
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: oversized module read/decrypt", failure);
+            }
             // The exact failing operations from the device toast:
-            reopened.saveAuthorizedWorkspace("staff-big", payload("staff-big").toString());
-            reopened.saveTokenForActor("token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12", "staff-big");
-            assertEquals("token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12",
-                reopened.getTokenForActor("staff-big"));
-            assertNotNull(new OfflineCacheStore(context).getAuthorizedWorkspace());
+            try {
+                reopened.saveAuthorizedWorkspace("staff-big", payload("staff-big").toString());
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: workspace re-save over oversized row", failure);
+            }
+            try {
+                reopened.saveTokenForActor("token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12", "staff-big");
+                assertEquals("stage: token read", "token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12",
+                    reopened.getTokenForActor("staff-big"));
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: token save/read", failure);
+            }
+            try {
+                assertNotNull("stage: final workspace read",
+                    new OfflineCacheStore(context).getAuthorizedWorkspace());
+            } catch (Throwable failure) {
+                throw new AssertionError("stage: final workspace read/decrypt", failure);
+            }
         } finally {
             store.forgetAll();
         }
