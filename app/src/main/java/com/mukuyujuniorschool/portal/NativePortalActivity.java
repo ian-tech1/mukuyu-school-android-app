@@ -41,6 +41,9 @@ public final class NativePortalActivity extends Activity {
     private String selectedYear="", selectedTerm="", selectedGrade="", selectedStream="";
     private String learnerSearchQuery="";
     private UpdateManager updateManager;
+    private java.util.concurrent.Future<?> loadFuture;
+    private final java.util.concurrent.ExecutorService loadExecutor =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -57,7 +60,7 @@ public final class NativePortalActivity extends Activity {
         // and building analytics in onCreate froze offline cold starts.
         // Load on a background thread; render on the UI thread.
         if (loading != null) loading.setVisibility(View.VISIBLE);
-        new Thread(() -> {
+        loadFuture = loadExecutor.submit(() -> {
         try {
             OfflineCacheStore store=new OfflineCacheStore(getApplicationContext());
             // Cache-only: no intent extra can supply a workspace.
@@ -97,7 +100,13 @@ public final class NativePortalActivity extends Activity {
                 if (!isFinishing() && !isDestroyed()) renderHandoffPending(failure);
             });
         }
-        }, "mukuyu-native-portal-load").start();
+        });
+    }
+
+    @Override protected void onDestroy() {
+        if (loadFuture != null) loadFuture.cancel(true);
+        loadExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     @Override protected void onStart() {

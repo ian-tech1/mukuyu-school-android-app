@@ -3356,7 +3356,12 @@ public class MainActivity extends Activity {
         if (popupWebView != null) popupWebView.onResume();
     }
     @Override protected void onPause() {
+        long cookieFlushStarted = android.os.SystemClock.elapsedRealtime();
         CookieManager.getInstance().flush();
+        long cookieFlushMs = android.os.SystemClock.elapsedRealtime() - cookieFlushStarted;
+        if (cookieFlushMs > 50) {
+            android.util.Log.w("MukuyuPortal", "Cookie flush took " + cookieFlushMs + "ms");
+        }
         if (portalWebView != null) portalWebView.onPause();
         if (popupWebView != null) popupWebView.onPause();
         super.onPause();

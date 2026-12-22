@@ -116,6 +116,7 @@ public class SplashActivity extends Activity {
             final String status = readyStatus;
             final String error = initializationError;
             runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 databaseInitializationComplete = true;
                 databaseInitializationError = error;
                 databaseStatus.setText(error == null ? status : error + " Offline records are unavailable until it is repaired.");
@@ -135,7 +136,8 @@ public class SplashActivity extends Activity {
     @Override
     protected void onDestroy() {
         handler.removeCallbacks(openPortal);
-        databaseExecutor.shutdown();
+        handler.removeCallbacksAndMessages(null);
+        databaseExecutor.shutdownNow();
         super.onDestroy();
     }
 }

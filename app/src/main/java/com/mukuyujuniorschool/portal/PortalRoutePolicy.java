@@ -200,6 +200,15 @@ public final class PortalRoutePolicy {
                                   String requestedRouteKey,
                                   String persistedHost) {
         if (PortalOriginPolicy.isTrustedPortalUrl(currentUrl)) {
+            // Auth bounce: sign-in/root must not win over a pending
+            // requested route; normal portal pages retry exactly.
+            if (requestedRouteKey != null
+                    && !routeFulfilledByUrl(requestedRouteKey, currentUrl)
+                    && isAuthBounceUrl(currentUrl)) {
+                String requested = portalUrlForRouteOnHost(
+                        requestedRouteKey, hostOfTrustedUrl(currentUrl));
+                if (requested != null) return requested;
+            }
             return currentUrl;
         }
         String host = hostOfTrustedUrl(lastTrustedUrl);
@@ -214,6 +223,16 @@ public final class PortalRoutePolicy {
         }
         if (host != null) return "https://" + host + "/";
         return PortalOriginPolicy.PRIMARY_PORTAL_URL;
+    }
+
+    private static boolean isAuthBounceUrl(String url) {
+        try {
+            String path = new URI(url).getPath();
+            return path == null || path.isEmpty() || "/".equals(path)
+                    || path.contains("sign-in") || path.contains("login");
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     /**
