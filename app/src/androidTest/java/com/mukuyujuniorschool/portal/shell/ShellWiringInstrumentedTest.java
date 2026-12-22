@@ -395,13 +395,13 @@ public final class ShellWiringInstrumentedTest {
 
     @Test
     public void webViewTabOfflineIsHonestNotNative() {
-        // Mail log has no native route yet: offline it must resolve to
-        // internet-required, never a fake native screen. (Timetable
-        // became native in the parity tranche.)
+        // Mail log has a native honest online-only screen
+        // (ParityScreens.mailLog); routing it WebView showed a
+        // generic blank "needs internet" page offline instead.
         TabRouter router = TabRouter.fromJson("{\"marks\":\"native\"}");
-        assertEquals(TabRouter.Resolution.INTERNET_REQUIRED,
+        assertEquals(TabRouter.Resolution.NATIVE,
                 router.resolve("mail", false));
-        assertEquals(TabRouter.Resolution.WEBVIEW_ONLINE,
+        assertEquals(TabRouter.Resolution.NATIVE,
                 router.resolve("mail", true));
         assertEquals(TabRouter.Resolution.NATIVE,
                 router.resolve("timetable", false));
