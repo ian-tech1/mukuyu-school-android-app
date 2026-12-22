@@ -27,7 +27,13 @@ public final class PortalDesktopPolicyTest {
         // Head-only observer: a replaced meta is seen without
         // watching every portal DOM mutation (ANR regression).
         assertTrue(script.contains("observe(document.head,"));
-        assertTrue(!script.contains("observe(document.documentElement"));
+        // Document-start head wait: childList only on <html>,
+        // disconnects when head appears (not whole-document watch).
+        assertTrue(script.contains("__mukuyuViewportHeadWait.observe("
+                + "document.documentElement,{childList:true})"));
+        assertTrue(script.contains("__mukuyuViewportHeadWait.disconnect()"));
+        assertTrue(script.contains(
+                "addEventListener('DOMContentLoaded',install)"));
         assertTrue(script.contains("__mukuyuViewportObserver"));
     }
 
@@ -89,7 +95,13 @@ public final class PortalDesktopPolicyTest {
         assertTrue(script.contains("observe(document.head,"
                 + "{childList:true,subtree:true,attributes:true,"
                 + "attributeFilter:['content','name']})"));
-        assertTrue(!script.contains("observe(document.documentElement"));
+        // Document-start head wait: childList only on <html>,
+        // disconnects when head appears (not whole-document watch).
+        assertTrue(script.contains("__mukuyuViewportHeadWait.observe("
+                + "document.documentElement,{childList:true})"));
+        assertTrue(script.contains("__mukuyuViewportHeadWait.disconnect()"));
+        assertTrue(script.contains(
+                "addEventListener('DOMContentLoaded',install)"));
         assertTrue(!script.contains("observe(document.body"));
         assertTrue(!script.contains("dispatchEvent"));
         assertTrue(script.contains("},250)"));
