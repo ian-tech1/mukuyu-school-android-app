@@ -5,6 +5,7 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.fail;
 
 /** Regression tests for the 2026-12-22 update ANR (main-thread decrypts). */
 public final class AnrStartupTest {
@@ -13,6 +14,19 @@ public final class AnrStartupTest {
         assertEquals("https://example.test/",
             OfflineSupport.decidePortalUrlForOnline(true, "https://example.test/"));
         assertNull(OfflineSupport.decidePortalUrlForOnline(false, "https://example.test/"));
+    }
+
+    @Test
+    public void moduleCredentialCheckRejectsNestedSecret() throws Exception {
+        AuthorizedWorkspaceValidator.rejectCredentialFieldsIn(
+            new org.json.JSONObject("{\"items\":[{\"name\":\"TEST\"}]}"));
+        try {
+            AuthorizedWorkspaceValidator.rejectCredentialFieldsIn(
+                new org.json.JSONObject("{\"items\":[{\"password\":\"x\"}]}"));
+            fail("credential-like module field must be rejected");
+        } catch (org.json.JSONException expected) {
+            // expected
+        }
     }
 
     @Test

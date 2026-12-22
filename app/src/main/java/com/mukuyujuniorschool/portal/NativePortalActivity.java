@@ -53,6 +53,11 @@ public final class NativePortalActivity extends Activity {
         PortalUi.restyleText(message, 14, 400, BrandTokens.MUTED_IN_CARD, false);
         PortalUi.restyleText((TextView) findViewById(R.id.native_sync_status), 14, 400, BrandTokens.AMBER_TEXT, false);
         loading=findViewById(R.id.native_loading); tabStrip=findViewById(R.id.native_tab_strip); rows=findViewById(R.id.native_content_rows);
+        // ANR round 2: decrypting + validating the multi-MB workspace
+        // and building analytics in onCreate froze offline cold starts.
+        // Load on a background thread; render on the UI thread.
+        if (loading != null) loading.setVisibility(View.VISIBLE);
+        new Thread(() -> {
         try {
             OfflineCacheStore store=new OfflineCacheStore(getApplicationContext());
             String launchHandoff=getIntent().getStringExtra(NativeSessionStore.EXTRA_WORKSPACE_JSON);
@@ -92,8 +97,19 @@ public final class NativePortalActivity extends Activity {
                 throw new JSONException("No validated offline workspace is available.");
             }
             store.close();
-            analytics=new NativeWorkspaceAnalytics(offlineSnapshot,cachedWorkspace); renderAuthorizedShell();
-        } catch(Exception exception) { renderHandoffPending(exception.getMessage()); }
+            analytics=new NativeWorkspaceAnalytics(offlineSnapshot,cachedWorkspace);
+            runOnUiThread(() -> {
+                if (loading != null) loading.setVisibility(View.GONE);
+                if (!isFinishing() && !isDestroyed()) renderAuthorizedShell();
+            });
+        } catch(Exception exception) {
+            String failure = exception.getMessage();
+            runOnUiThread(() -> {
+                if (loading != null) loading.setVisibility(View.GONE);
+                if (!isFinishing() && !isDestroyed()) renderHandoffPending(failure);
+            });
+        }
+        }, "mukuyu-native-portal-load").start();
     }
 
     @Override protected void onStart() {

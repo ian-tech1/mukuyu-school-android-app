@@ -49,6 +49,19 @@ public interface MarksDao {
         + "AND year_id = :yearId AND term_id = :termId LIMIT 1")
     MarkEntity mark(String accountId, String learnerId, String subjectId, String examId,
                     String yearId, String termId);
+    /**
+     * Write-path lookup including tombstones: a cleared mark is a
+     * pending delete, and re-entering it must see that row (with its
+     * server version/base hash) so the pending delete flips to one
+     * upsert instead of queueing a second operation. User-visible
+     * reads keep using {@link #mark}, which hides tombstones.
+     */
+    @Query("SELECT * FROM marks WHERE account_id = :accountId "
+        + "AND learner_id = :learnerId AND subject_id = :subjectId AND exam_id = :examId "
+        + "AND year_id = :yearId AND term_id = :termId LIMIT 1")
+    MarkEntity markIncludingTombstone(String accountId, String learnerId,
+                                      String subjectId, String examId,
+                                      String yearId, String termId);
     /** Every mark for one period/exam, for Analysis and Mark lists. */
     @Query("SELECT * FROM marks WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND year_id = :yearId AND term_id = :termId AND exam_id = :examId "
@@ -69,6 +82,11 @@ public interface MarksDao {
     @Query("SELECT * FROM subject_remarks WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND learner_id = :learnerId AND year_id = :yearId AND term_id = :termId ORDER BY subject_id")
     List<SubjectRemarkEntity> remarks(String accountId, String learnerId, String yearId, String termId);
+    /** Write-path remark lookup including tombstones; see markIncludingTombstone. */
+    @Query("SELECT * FROM subject_remarks WHERE account_id = :accountId "
+        + "AND learner_id = :learnerId AND year_id = :yearId AND term_id = :termId ORDER BY subject_id")
+    List<SubjectRemarkEntity> remarksIncludingTombstone(String accountId,
+            String learnerId, String yearId, String termId);
     @Query("SELECT * FROM marks WHERE account_id = :accountId AND is_tombstone = 0")
     List<MarkEntity> marks(String accountId);
 }

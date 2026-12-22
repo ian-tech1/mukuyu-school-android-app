@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
     private TextView offlineMessage;
     private TextView connectionStatus;
     private ProgressBar loadingProgress;
-    private OfflineCacheStore offlineCacheStore;
+    private volatile OfflineCacheStore offlineCacheStore;
     private String offlineDatabaseError;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     // Startup/status checks must not queue behind a long sync (ANR fix).
@@ -243,12 +243,19 @@ public class MainActivity extends Activity {
         connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
         offlineDatabaseError = getIntent() == null ? null : getIntent().getStringExtra("offline_database_error");
-        try {
-            offlineCacheStore = new OfflineCacheStore(this);
-            offlineDatabaseError = null;
-        } catch (Exception exception) {
-            offlineDatabaseError = "The local database could not be opened. Existing local data was not erased.";
-        }
+        // ANR round 2: opening Room (migration/integrity on first open
+        // after an update, or when Splash was bypassed by a deep link)
+        // must not block the main thread. Queued first on the startup
+        // executor so later startup checks see the store; bridge/sync
+        // threads can also create it lazily via storeOrCreate().
+        startupExecutor.execute(() -> {
+            try {
+                storeOrCreate();
+                offlineDatabaseError = null;
+            } catch (Exception exception) {
+                offlineDatabaseError = "The local database could not be opened. Existing local data was not erased.";
+            }
+        });
         // Migrate devices that previously selected the hidden phone layout.
         // Desktop mode is the app's canonical presentation so online and
         // native/offline routes do not silently disagree.
@@ -295,7 +302,9 @@ public class MainActivity extends Activity {
         // restarts/updates. No-op while not enrolled.
         if (com.mukuyujuniorschool.portal.sync.NativeSyncFlags.fromContext(this)
                 .engineEnabled()) {
-            com.mukuyujuniorschool.portal.sync.SyncScheduler.schedulePeriodic(this);
+            startupExecutor.execute(() ->
+                com.mukuyujuniorschool.portal.sync.SyncScheduler
+                    .schedulePeriodic(getApplicationContext()));
         }
 
         String urlToLoad = deepLinkUrl != null && isNetworkAvailable()
@@ -320,14 +329,35 @@ public class MainActivity extends Activity {
     private interface UsableCallback { void accept(boolean usable); }
     private void checkUsableOfflineAsync(UsableCallback callback) {
         if (loadingOverlay != null) loadingOverlay.setVisibility(View.VISIBLE);
-        if (offlineCacheStore == null || startupExecutor.isShutdown()) { callback.accept(false); return; }
+        if (startupExecutor.isShutdown()) { callback.accept(false); return; }
         startupExecutor.execute(() -> {
-            boolean usable = OfflineSupport.hasUsableOfflineData(offlineCacheStore);
+            boolean usable;
+            try {
+                usable = OfflineSupport.hasUsableOfflineData(storeOrCreate());
+            } catch (Exception exception) {
+                usable = false;
+            }
+            final boolean usableResult = usable;
             runOnUiThread(() -> {
                 if (loadingOverlay != null) loadingOverlay.setVisibility(View.GONE);
-                if (!isFinishing() && !isDestroyed()) callback.accept(usable);
+                if (!isFinishing() && !isDestroyed()) callback.accept(usableResult);
             });
         });
+    }
+
+    /** Background threads only: create the store off the main thread. */
+    private OfflineCacheStore storeOrCreate() {
+        OfflineCacheStore store = offlineCacheStore;
+        if (store == null) {
+            synchronized (this) {
+                store = offlineCacheStore;
+                if (store == null) {
+                    store = new OfflineCacheStore(getApplicationContext());
+                    offlineCacheStore = store;
+                }
+            }
+        }
+        return store;
     }
 
     private boolean isOfflineDeviceUnlockRequired() {
@@ -371,15 +401,11 @@ public class MainActivity extends Activity {
         // surface. Do not send an offline user into a WebView that can only show
         // a stale network cache, and do not route malformed partial data into a
         // native screen that cannot render it.
-        if (OfflineReadiness.isNetworkAvailable(this)) return false;
-        try {
-            OfflineCacheStore store = new OfflineCacheStore(getApplicationContext());
-            boolean hasWorkspace = OfflineReadiness.hasUsableSnapshot(store);
-            store.close();
-            return hasWorkspace;
-        } catch (Exception ignored) {
-            return false;
-        }
+        // ANR round 2: this used to decrypt+validate the whole workspace
+        // on the main thread for offline cold starts. The async offline
+        // branch in onCreate (decidePortalUrl -> checkUsableOfflineAsync
+        // -> openOfflineFallback) now owns that decision off-thread.
+        return false;
     }
 
     @Override
@@ -1670,7 +1696,9 @@ public class MainActivity extends Activity {
             if (nonce == null || !nonce.equals(workspaceCacheNonce)) return rejectEnrollment("stale page nonce");
             if (actorId == null || actorId.trim().isEmpty()) return rejectEnrollment("missing account identifier");
             if (!OfflineCacheStore.isValidOfflineSyncToken(token)) return rejectEnrollment("invalid token format");
-            if (offlineCacheStore == null) return rejectEnrollment("encrypted store unavailable");
+            try { storeOrCreate(); } catch (Exception exception) {
+                return rejectEnrollment("encrypted store unavailable");
+            }
             if (!waitForAuthorizedWorkspace(actorId)) {
                 offlineEnrollmentFailureMessage = "The encrypted account workspace is still being saved. Keep the portal open and retry in a moment.";
                 android.util.Log.w("MukuyuOffline", "Enrollment was deferred because the account workspace was not readable yet.");
@@ -1710,7 +1738,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public boolean hasOfflineSyncToken(String nonce, String actorId) {
             if (!isTrustedPortalBridgePage() || nonce == null || !nonce.equals(workspaceCacheNonce)
-                || actorId == null || actorId.trim().isEmpty() || offlineCacheStore == null) return false;
+                || actorId == null || actorId.trim().isEmpty()) return false;
+            try { storeOrCreate(); } catch (Exception exception) { return false; }
             try {
                 String token = offlineCacheStore.getTokenForActor(actorId);
                 return token != null && !token.trim().isEmpty();
@@ -1758,7 +1787,7 @@ public class MainActivity extends Activity {
                 offlineEnrollmentFailureMessage = "The authorized school records are too large for the phone's safe offline cache limit.";
                 return false;
             }
-            if (offlineCacheStore == null) {
+            try { storeOrCreate(); } catch (Exception exception) {
                 offlineEnrollmentFailureMessage = OfflineEnrollmentDiagnostics.forRejection("encrypted store unavailable");
                 return false;
             }
@@ -1794,7 +1823,8 @@ public class MainActivity extends Activity {
                 || nonce == null || !nonce.equals(workspaceCacheNonce)
                 || actorId == null || moduleKey == null || moduleJson == null
                 || moduleJson.getBytes(StandardCharsets.UTF_8).length > 4 * 1024 * 1024
-                || offlineCacheStore == null || syncExecutor.isShutdown()) return false;
+                || syncExecutor.isShutdown()) return false;
+            try { storeOrCreate(); } catch (Exception exception) { return false; }
             long cacheGeneration = workspaceCacheNonceGeneration;
             try {
                 // JavascriptInterface methods run off the UI thread. Persist synchronously so
@@ -1812,7 +1842,8 @@ public class MainActivity extends Activity {
         public String getAuthorizedModule(String nonce, String actorId, String moduleKey, long maxAgeMs) {
             if (!isTrustedPortalBridgePage()
                 || nonce == null || !nonce.equals(workspaceCacheNonce)
-                || actorId == null || moduleKey == null || offlineCacheStore == null) return null;
+                || actorId == null || moduleKey == null) return null;
+            try { storeOrCreate(); } catch (Exception exception) { return null; }
             try {
                 return offlineCacheStore.getAuthorizedModule(actorId, moduleKey, Math.min(maxAgeMs, 7L * 24L * 60L * 60L * 1000L));
             } catch (Exception exception) {
@@ -2178,14 +2209,14 @@ public class MainActivity extends Activity {
     private void openOfflineFallback() {
         if (isFinishing() || isDestroyed() || offlineFallbackOpened) return;
         offlineFallbackOpened = true;
-        if (offlineCacheStore == null || syncExecutor.isShutdown()) {
+        if (syncExecutor.isShutdown()) {
             showOfflineError(PortalFallbackPolicy.unreachableMessage(
                     isNetworkAvailable(), isEnrolledReady()));
             return;
         }
         syncExecutor.execute(() -> {
             boolean hasWorkspace = false;
-            try { hasWorkspace = offlineCacheStore.getAuthorizedWorkspace() != null; }
+            try { hasWorkspace = storeOrCreate().getAuthorizedWorkspace() != null; }
             catch (Exception ignored) { }
             final boolean openNative = hasWorkspace;
             runOnUiThread(() -> {
@@ -2203,28 +2234,14 @@ public class MainActivity extends Activity {
 
     private void beginOfflineSync() {
         if (syncInProgress) return;
-        if (offlineCacheStore == null) {
-            Toast.makeText(this, offlineDatabaseError == null
-                ? "The local offline database is unavailable. No local records were deleted."
-                : offlineDatabaseError, Toast.LENGTH_LONG).show();
-            return;
-        }
         if (!OfflineSupport.allowNetworkCall(this, offlineCacheStore, OfflineSupport.Feature.SYNC)) {
             Toast.makeText(this, OfflineSupport.offlineMessage(OfflineSupport.Feature.SYNC), Toast.LENGTH_LONG).show();
             retryPortal();
             return;
         }
-        String token;
-        try {
-            token = offlineCacheStore.getToken();
-        } catch (Exception exception) {
-            Toast.makeText(this, "Secure phone storage could not be opened. No local records were deleted; contact the school administrator before clearing or reinstalling the app.", Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (token == null || token.isEmpty()) {
-            Toast.makeText(this, "Sign in online once to enroll this phone automatically.", Toast.LENGTH_LONG).show();
-            retryPortal();
-        } else performOfflineSync(null);
+        // Token/workspace verification happens inside performOfflineSync
+        // on the sync executor; decrypting here blocked the main thread.
+        performOfflineSync(null);
     }
 
     private void performOfflineSync(String ignoredLegacyEnrollmentHint) {
@@ -2233,17 +2250,24 @@ public class MainActivity extends Activity {
 
     private void performOfflineSync(String ignoredLegacyEnrollmentHint, boolean backgroundRefresh) {
         if (syncInProgress) return;
-        if (offlineCacheStore == null) {
-            if (!backgroundRefresh) Toast.makeText(this, offlineDatabaseError == null
-                ? "The local offline database is unavailable. No local records were deleted."
-                : offlineDatabaseError, Toast.LENGTH_LONG).show();
-            return;
-        }
         syncInProgress = true;
         if (!backgroundRefresh) {
             syncProgressDialog = ProgressDialog.show(this, "Syncing school data", "Checking pending mark edits and downloading the approved records securely…", true, false);
         }
         syncExecutor.execute(() -> {
+            try { storeOrCreate(); } catch (Exception exception) {
+                runOnUiThread(() -> {
+                    syncInProgress = false;
+                    if (syncProgressDialog != null) {
+                        syncProgressDialog.dismiss();
+                        syncProgressDialog = null;
+                    }
+                    if (!backgroundRefresh) Toast.makeText(MainActivity.this,
+                        "The local offline database is unavailable. No local records were deleted.",
+                        Toast.LENGTH_LONG).show();
+                });
+                return;
+            }
             String errorMessage = null;
             int learnerCount = 0;
             int unresolvedCount = 0;
@@ -2600,16 +2624,22 @@ public class MainActivity extends Activity {
         // on the main thread. Show online/offline immediately, fill
         // the readiness description when the background check returns.
         final int generation = ++connectionStatusGeneration;
-        if (offlineCacheStore != null && !startupExecutor.isShutdown()) {
+        if (!startupExecutor.isShutdown()) {
             startupExecutor.execute(() -> {
-                String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
+                String readiness;
+                try {
+                    readiness = OfflineReadiness.statusLine(storeOrCreate(), online);
+                } catch (Exception exception) {
+                    readiness = online ? "Online" : "Offline";
+                }
+                final String readinessResult = readiness;
                 runOnUiThread(() -> {
                     if (generation != connectionStatusGeneration || isFinishing() || isDestroyed()) return;
-                    connectionStatus.setContentDescription(readiness);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readiness);
+                    connectionStatus.setContentDescription(readinessResult);
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) connectionStatus.setTooltipText(readinessResult);
                     if (!online && offlineMessage != null
                             && offlinePanel != null && offlinePanel.getVisibility() == View.VISIBLE) {
-                        offlineMessage.setText(readiness);
+                        offlineMessage.setText(readinessResult);
                     }
                 });
             });
@@ -2627,10 +2657,16 @@ public class MainActivity extends Activity {
 
     private void showConnectionDetails() {
         boolean online = OfflineReadiness.isNetworkAvailable(this);
-        if (offlineCacheStore != null && !startupExecutor.isShutdown()) {
+        if (!startupExecutor.isShutdown()) {
             startupExecutor.execute(() -> {
-                String readiness = OfflineReadiness.statusLine(offlineCacheStore, online);
-                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showConnectionDetailsDialog(online, readiness); });
+                String readiness;
+                try {
+                    readiness = OfflineReadiness.statusLine(storeOrCreate(), online);
+                } catch (Exception exception) {
+                    readiness = online ? "Online" : "Offline";
+                }
+                final String readinessResult = readiness;
+                runOnUiThread(() -> { if (!isFinishing() && !isDestroyed()) showConnectionDetailsDialog(online, readinessResult); });
             });
             return;
         }
@@ -2651,22 +2687,21 @@ public class MainActivity extends Activity {
     }
 
     private void maybeAutoRefreshSnapshot() {
-        if (offlineCacheStore == null || syncInProgress || !isNetworkAvailable()
+        if (syncInProgress || !isNetworkAvailable()
                 || startupExecutor.isShutdown()) return;
         // ANR fix: workspace decrypt/parse off the main thread.
         startupExecutor.execute(this::maybeAutoRefreshSnapshotBlocking);
     }
     private void maybeAutoRefreshSnapshotBlocking() {
-        if (offlineCacheStore == null || syncInProgress || !isNetworkAvailable()) return;
+        if (syncInProgress || !isNetworkAvailable()) return;
+        try { storeOrCreate(); } catch (Exception exception) { return; }
         long now = System.currentTimeMillis();
         if (now - lastAutoSnapshotCheckAt < AUTO_REFRESH_CHECK_COOLDOWN_MS) return;
         lastAutoSnapshotCheckAt = now;
         try {
-            String workspaceJson = offlineCacheStore.getAuthorizedWorkspace();
-            if (workspaceJson == null) return;
-            String actorId = new JSONObject(workspaceJson).optString("actorId", "");
-            if (actorId.isEmpty()) return;
-            String token = offlineCacheStore.getToken();
+            String actorId = offlineCacheStore.getAuthorizedActorId();
+            if (actorId == null || actorId.isEmpty()) return;
+            String token = offlineCacheStore.getTokenForActor(actorId);
             if (token == null || token.isEmpty()) return;
             String savedAt = offlineCacheStore.getSavedAtForActor(actorId);
             boolean stale = savedAt == null || savedAt.trim().isEmpty();
@@ -2676,7 +2711,7 @@ public class MainActivity extends Activity {
                 Date downloadedAt = format.parse(savedAt);
                 stale = downloadedAt == null || now - downloadedAt.getTime() >= SNAPSHOT_AUTO_REFRESH_MS;
             }
-            boolean hasQueuedEdits = offlineCacheStore.getSyncChanges().length() > 0;
+            boolean hasQueuedEdits = offlineCacheStore.pendingOperationCount() > 0;
             if (hasQueuedEdits || stale) performOfflineSync(null, true);
         } catch (Exception ignored) { }
     }
@@ -2734,7 +2769,10 @@ public class MainActivity extends Activity {
         registerNetworkCallback();
         refreshConnectionStatus();
         schedulePeriodicSyncIfEnrolled();
-        if (isNetworkAvailable()) OfflineSyncWorker.schedule(this);
+        if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
+            startupExecutor.execute(() ->
+                OfflineSyncWorker.schedule(getApplicationContext()));
+        }
         maybeAutoRefreshSnapshot();
         updateHandler.removeCallbacks(periodicUpdateCheck);
         // Let Android 6 complete the first WebView frame before starting network work.
@@ -2750,17 +2788,15 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePeriodicSyncIfEnrolled() {
-        if (offlineCacheStore == null || startupExecutor.isShutdown()) return;
+        if (startupExecutor.isShutdown()) return;
         // ANR fix: workspace decrypt off the main thread (onStart).
         startupExecutor.execute(this::schedulePeriodicSyncIfEnrolledBlocking);
     }
     private void schedulePeriodicSyncIfEnrolledBlocking() {
-        if (offlineCacheStore == null) return;
+        try { storeOrCreate(); } catch (Exception exception) { return; }
         try {
-            String workspaceJson = offlineCacheStore.getAuthorizedWorkspace();
-            if (workspaceJson == null) return;
-            String actorId = new JSONObject(workspaceJson).optString("actorId", "");
-            if (actorId.isEmpty()) return;
+            String actorId = offlineCacheStore.getAuthorizedActorId();
+            if (actorId == null || actorId.isEmpty()) return;
             String token = offlineCacheStore.getTokenForActor(actorId);
             if (token == null || token.isEmpty()) return;
             OfflineSyncWorker.schedulePeriodic(this);

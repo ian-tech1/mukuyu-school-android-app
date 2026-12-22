@@ -101,6 +101,22 @@ public final class OutboxWriter {
                 db.syncDao().deleteOutbox(accountId, existingId);
                 return new EnqueueResult(null, false, true);
             }
+            if (!kind.equals(existingKind)) {
+                // Flip a pending delete<->upsert into ONE operation
+                // retaining id/seq/base (exactly-once identity),
+                // instead of queueing a second operation for the same
+                // stable key behind the first. No baseVersion check:
+                // a pending delete is by construction server-known
+                // (create-then-delete cancelled above), and the flip
+                // keeps the existing row's base even when the caller
+                // could not see the tombstoned record to pass it.
+                sql.execSQL("UPDATE outbox_operations SET kind = ?,"
+                                + " payload_json = ?, updated_at = ?"
+                                + " WHERE account_id = ? AND operation_id = ?",
+                        new Object[]{kind, data == null ? "{}" : data.toString(),
+                                now, accountId, existingId});
+                return new EnqueueResult(existingId, true, false);
+            }
             if (KIND_UPSERT.equals(kind) && KIND_UPSERT.equals(existingKind)) {
                 OutboxOperationEntity existing =
                         db.syncDao().outboxOperation(accountId, existingId);

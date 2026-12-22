@@ -73,6 +73,13 @@ public final class AuthorizedWorkspaceValidator {
         return payload;
     }
 
+    /** Credential-field check for one module-cache payload (ANR round 2:
+     * saving a module must not re-validate the whole multi-MB envelope,
+     * which was already validated when the workspace was saved). */
+    public static void rejectCredentialFieldsIn(Object value) throws JSONException {
+        rejectCredentialFields(value, 0);
+    }
+
     private static void rejectCredentialFields(Object value, int depth) throws JSONException {
         if (depth > 32) throw new JSONException("The portal workspace nesting depth is unsafe.");
         if (value instanceof JSONObject) {

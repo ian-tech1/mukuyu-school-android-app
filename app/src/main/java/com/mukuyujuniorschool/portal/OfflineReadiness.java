@@ -13,6 +13,12 @@ import android.os.Build;
 public final class OfflineReadiness {
     private OfflineReadiness() {}
 
+    // ANR round 2: statusLine validated the whole envelope + snapshot
+    // on every onStart/refresh. Cache by the store's meta-only key;
+    // any workspace/snapshot/queue/sync change changes the key.
+    private static volatile String cachedStatusKey;
+    private static volatile String cachedStatusLine;
+
     public static boolean isNetworkAvailable(Context context) {
         ConnectivityManager manager =
             (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
@@ -70,8 +76,8 @@ public final class OfflineReadiness {
     public static boolean isEnrolled(OfflineCacheStore store) {
         if (store == null) return false;
         try {
-            String workspace = store.getAuthorizedWorkspace();
-            String actorId = workspace == null ? "" : new org.json.JSONObject(workspace).optString("actorId", "");
+            String actorId = store.getAuthorizedActorId();
+            if (actorId == null) return false;
             String token = store.getTokenForActor(actorId);
             return token != null && !token.trim().isEmpty();
         } catch (Exception ignored) {
@@ -80,6 +86,24 @@ public final class OfflineReadiness {
     }
 
     public static String statusLine(OfflineCacheStore store, boolean online) {
+        if (store != null) {
+            try {
+                String key = store.readinessCacheKey(online);
+                if (key.equals(cachedStatusKey) && cachedStatusLine != null) {
+                    return cachedStatusLine;
+                }
+                String line = computeStatusLine(store, online);
+                cachedStatusKey = key;
+                cachedStatusLine = line;
+                return line;
+            } catch (Exception ignored) {
+                // Fall through to the uncached computation.
+            }
+        }
+        return computeStatusLine(store, online);
+    }
+
+    private static String computeStatusLine(OfflineCacheStore store, boolean online) {
         if (store == null) {
             return online ? "Online · local database unavailable" : "Offline · local database unavailable";
         }
@@ -89,10 +113,8 @@ public final class OfflineReadiness {
         String lastOk = null;
         int pending = 0;
         try {
-            String workspace = store.getAuthorizedWorkspace();
-            if (workspace != null) {
-                org.json.JSONObject envelope = new org.json.JSONObject(workspace);
-                String actorId = envelope.optString("actorId", "");
+            String actorId = store.getAuthorizedActorId();
+            if (actorId != null) {
                 savedAt = store.getSavedAtForActor(actorId);
                 if (savedAt == null) savedAt = store.getAuthorizedWorkspaceSavedAt();
             }
