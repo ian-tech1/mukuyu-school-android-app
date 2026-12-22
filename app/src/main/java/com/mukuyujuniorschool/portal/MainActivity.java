@@ -39,7 +39,10 @@ import android.webkit.WebSettings;
 import android.provider.Settings;
 import android.provider.MediaStore;
 import android.webkit.WebView;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebViewClient;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
 import androidx.core.content.FileProvider;
@@ -77,6 +80,10 @@ import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = PortalOriginPolicy.PRIMARY_PORTAL_URL;
@@ -186,6 +193,8 @@ public class MainActivity extends Activity {
     private String pendingDownloadDisposition;
     private String pendingDownloadMimeType;
     private long lastAutoSnapshotCheckAt;
+    private long lastConnectionStatusCheckAt;
+    private boolean periodicSyncScheduledThisProcess;
     private volatile String workspaceCacheNonce;
     private volatile long workspaceCacheNonceGeneration;
     private volatile long workspaceCacheNonceDocumentGeneration = -1L;
@@ -226,14 +235,6 @@ public class MainActivity extends Activity {
             setIntent(sanitized);
         }
         String deepLinkUrl = portalDeepLinkUrl(getIntent());
-        if (isExternalViewIntent(getIntent()) && deepLinkUrl == null) {
-            // Match onNewIntent: reject unsupported external routes instead
-            // of silently substituting the portal root on a cold launch.
-            showIntentFeedback(
-                    "That link is not a school portal page and was not opened.");
-            finish();
-            return;
-        }
         requestedPortalRoute = isExternalViewIntent(getIntent())
                 || getIntent() == null ? null
                 : getIntent().getStringExtra(
@@ -645,8 +646,12 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setTextZoom(100);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
-        view.setInitialScale(0);
+        // Fit the whole 1280 desktop canvas to this screen from the
+        // first load; 0/default left a phone-width visual viewport.
+        view.setInitialScale(PortalDesktopPolicy
+                .initialScalePercentForWidthDp(currentWidthDp(view)));
         applyUserAgent(settings);
+        installDesktopDocumentStartScript(view);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
@@ -869,6 +874,14 @@ public class MainActivity extends Activity {
                 return true;
             }
             return true;
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(
+                WebView view, WebResourceRequest request) {
+            WebResourceResponse desktop = interceptDesktopHtml(view, request);
+            return desktop != null ? desktop
+                    : super.shouldInterceptRequest(view, request);
         }
 
         @Override
@@ -1658,6 +1671,125 @@ public class MainActivity extends Activity {
             + ";window.dispatchEvent(new Event('mukuyu-workspace-cache-ready'));", null);
     }
 
+    private int currentWidthDp(View view) {
+        float density = getResources().getDisplayMetrics().density;
+        int widthPx = view != null && view.getWidth() > 0
+                ? view.getWidth()
+                : getResources().getDisplayMetrics().widthPixels;
+        return density > 0 ? Math.round(widthPx / density) : widthPx;
+    }
+
+    /**
+     * Document-start script (before page scripts/layout) pinning the
+     * desktop viewport on trusted portal origins only. Fallback is
+     * the HTML intercept + late injection below.
+     */
+    private void installDesktopDocumentStartScript(WebView view) {
+        try {
+            if (!WebViewFeature.isFeatureSupported(
+                    WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+            java.util.Set<String> origins = new HashSet<>();
+            origins.add("https://" + PortalOriginPolicy.PRIMARY_HOST);
+            origins.add("https://" + PortalOriginPolicy.ALTERNATE_HOST);
+            WebViewCompat.addDocumentStartJavaScript(view,
+                    PortalDesktopPolicy.viewportScript(currentWidthDp(view)),
+                    origins);
+        } catch (Exception ignored) {
+            // Intercept + injection still apply.
+        }
+    }
+
+    /**
+     * Main-frame trusted-portal HTML: fetch and rewrite the viewport
+     * meta before Chromium parses it. JS mutation after load was too
+     * late (layout viewport fixed at device-width = mobile portal).
+     * Any doubt (non-GET, redirect, non-200, non-HTML, error) returns
+     * null and WebView loads normally.
+     */
+    private WebResourceResponse interceptDesktopHtml(
+            WebView view, WebResourceRequest request) {
+        try {
+            if (request == null || !request.isForMainFrame()) return null;
+            if (!"GET".equalsIgnoreCase(request.getMethod())) return null;
+            String url = request.getUrl() == null
+                    ? null : request.getUrl().toString();
+            if (!isTrustedUrl(url)) return null;
+            Map<String, String> reqHeaders = request.getRequestHeaders();
+            String accept = reqHeaders == null ? null
+                    : reqHeaders.get("Accept");
+            if (accept != null && !accept.contains("text/html")) return null;
+            HttpURLConnection connection =
+                    (HttpURLConnection) new URL(url).openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(8000);
+            connection.setReadTimeout(15000);
+            connection.setRequestProperty("User-Agent", DESKTOP_USER_AGENT);
+            connection.setRequestProperty("Accept-Encoding", "gzip");
+            if (accept != null) connection.setRequestProperty("Accept", accept);
+            String cookie = CookieManager.getInstance().getCookie(url);
+            if (cookie != null && !cookie.isEmpty()) {
+                connection.setRequestProperty("Cookie", cookie);
+            }
+            int status = connection.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                connection.disconnect();
+                return null;
+            }
+            String type = connection.getContentType();
+            if (type == null || !type.toLowerCase(Locale.ROOT)
+                    .contains("text/html")) {
+                connection.disconnect();
+                return null;
+            }
+            // Preserve session cookies set by this response.
+            for (Map.Entry<String, List<String>> e
+                    : connection.getHeaderFields().entrySet()) {
+                if (e.getKey() != null
+                        && "set-cookie".equalsIgnoreCase(e.getKey())) {
+                    for (String value : e.getValue()) {
+                        CookieManager.getInstance().setCookie(url, value);
+                    }
+                }
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            InputStream rawIn = connection.getInputStream();
+            String encoding = connection.getContentEncoding();
+            try (InputStream in = encoding != null && encoding.toLowerCase(Locale.ROOT).contains("gzip")
+                    ? new java.util.zip.GZIPInputStream(rawIn) : rawIn) {
+                byte[] chunk = new byte[16384];
+                int read;
+                while ((read = in.read(chunk)) != -1) {
+                    buffer.write(chunk, 0, read);
+                    if (buffer.size() > 4 * 1024 * 1024) {
+                        connection.disconnect();
+                        return null;
+                    }
+                }
+            }
+            Map<String, String> headers = new HashMap<>();
+            for (Map.Entry<String, List<String>> e
+                    : connection.getHeaderFields().entrySet()) {
+                if (e.getKey() == null || e.getValue().isEmpty()) continue;
+                String key = e.getKey().toLowerCase(Locale.ROOT);
+                if (key.equals("content-length")
+                        || key.equals("content-encoding")
+                        || key.equals("transfer-encoding")
+                        || key.equals("set-cookie")) continue;
+                headers.put(e.getKey(), e.getValue().get(0));
+            }
+            connection.disconnect();
+            String html = new String(buffer.toByteArray(),
+                    StandardCharsets.UTF_8);
+            String rewritten = PortalDesktopPolicy.rewriteHtmlViewport(
+                    html, currentWidthDp(view));
+            return new WebResourceResponse("text/html", "UTF-8", status,
+                    "OK", headers, new java.io.ByteArrayInputStream(
+                            rewritten.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception exception) {
+            return null;
+        }
+    }
+
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
         // Desktop canvas pinned (1280px, PortalDesktopPolicy); the
@@ -1665,7 +1797,7 @@ public class MainActivity extends Activity {
         // replaced head / mutated meta is re-pinned, and re-running
         // it (commit-visible, rotation) refits without stacking
         // observers. No narrow redesign.
-        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(), null);
+        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(currentWidthDp(view)), null);
     }
 
     /** Applies only inside the native app; normal browser/PWA behavior is unchanged. */
@@ -1687,9 +1819,8 @@ public class MainActivity extends Activity {
             + "(root||document).querySelectorAll('[id*=install i],[class*=install i],[id*=pwa i],[class*=pwa i],[aria-label*=install i]'):[];"
             + "for(var i=0;i<nodes.length;i++){var n=nodes[i],t=(n.innerText||n.textContent||'').toLowerCase();"
             + "if(/add chrome shortcut|add to home screen|install (this )?(app|pwa)|progressive web app|install mukuyu/.test(t)&&!/install(ed)? (school|report|data)/.test(t))n.style.setProperty('display','none','important');}}"
-            + "hideInstallPrompt();if(window.MutationObserver)new MutationObserver(function(m){"
-            + "for(var i=0;i<m.length;i++)for(var j=0;j<m[i].addedNodes.length;j++)"
-            + "if(m[i].addedNodes[j].nodeType===1)hideInstallPrompt(m[i].addedNodes[j]);"
+            + "hideInstallPrompt();var pending=false;if(window.MutationObserver)new MutationObserver(function(){"
+            + "if(pending)return;pending=true;setTimeout(function(){pending=false;hideInstallPrompt();},1000);"
             + "}).observe(document.documentElement,{childList:true,subtree:true});})();";
         view.evaluateJavascript(script, null);
     }
@@ -2806,12 +2937,18 @@ public class MainActivity extends Activity {
     private volatile int connectionStatusGeneration;
     private void refreshConnectionStatus() {
         if (connectionStatus == null) return;
+        // ANR: onStart/onLinkTransition/panel paths each queued a
+        // statusLine (envelope validate) on the single startup
+        // executor. Coalesce bursts; visible text still updates.
+        long nowMs = SystemClock.uptimeMillis();
+        boolean statusDue = nowMs - lastConnectionStatusCheckAt >= 5000L;
+        if (statusDue) lastConnectionStatusCheckAt = nowMs;
         boolean online = OfflineReadiness.isNetworkAvailable(this);
         // ANR fix: statusLine decrypts/validates the workspace; never
         // on the main thread. Show online/offline immediately, fill
         // the readiness description when the background check returns.
         final int generation = ++connectionStatusGeneration;
-        if (!startupExecutor.isShutdown()) {
+        if (statusDue && !startupExecutor.isShutdown()) {
             startupExecutor.execute(() -> {
                 String readiness;
                 try {
@@ -2956,15 +3093,21 @@ public class MainActivity extends Activity {
         registerNetworkCallback();
         refreshConnectionStatus();
         schedulePeriodicSyncIfEnrolled();
-        if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
-            startupExecutor.execute(() ->
-                OfflineSyncWorker.schedule(getApplicationContext()));
-        }
-        maybeAutoRefreshSnapshot();
+        // ANR: do not fire worker + snapshot sync + status + update
+        // check concurrently with first WebView paint. Stagger
+        // non-essential work; queued edits still sync via worker.
+        updateHandler.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
+                startupExecutor.execute(() ->
+                    OfflineSyncWorker.schedule(getApplicationContext()));
+            }
+            maybeAutoRefreshSnapshot();
+        }, 20000L);
         updateHandler.removeCallbacks(periodicUpdateCheck);
         // Let Android 6 complete the first WebView frame before starting network work.
         // The delayed check still runs on every foreground launch and repeats periodically.
-        updateHandler.postDelayed(periodicUpdateCheck, 10_000L);
+        updateHandler.postDelayed(periodicUpdateCheck, 30_000L);
     }
 
     @Override
@@ -2975,6 +3118,8 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePeriodicSyncIfEnrolled() {
+        if (periodicSyncScheduledThisProcess) return;
+        periodicSyncScheduledThisProcess = true;
         if (startupExecutor.isShutdown()) return;
         // ANR fix: workspace decrypt off the main thread (onStart).
         startupExecutor.execute(this::schedulePeriodicSyncIfEnrolledBlocking);
@@ -2983,9 +3128,9 @@ public class MainActivity extends Activity {
         try { storeOrCreate(); } catch (Exception exception) { return; }
         try {
             String actorId = offlineCacheStore.getAuthorizedActorId();
-            if (actorId == null || actorId.isEmpty()) return;
+            if (actorId == null || actorId.isEmpty()) { periodicSyncScheduledThisProcess = false; return; }
             String token = offlineCacheStore.getTokenForActor(actorId);
-            if (token == null || token.isEmpty()) return;
+            if (token == null || token.isEmpty()) { periodicSyncScheduledThisProcess = false; return; }
             OfflineSyncWorker.schedulePeriodic(this);
         } catch (Exception exception) {
             android.util.Log.w("MukuyuOffline", "Periodic refresh could not be scheduled for the cached account ("

@@ -104,15 +104,12 @@ public class SplashActivity extends Activity {
                 // run on the main thread at cold start.
                 NativeSessionStore.removeLegacyPlaintextWorkspace(getApplicationContext());
                 OfflineCacheStore store = new OfflineCacheStore(getApplicationContext());
+                // ANR: do NOT decrypt/validate the multi-MB envelope
+                // here. Splash blocked on it, then MainActivity did
+                // status/sync/snapshot again while WebView loaded --
+                // concurrent CPU saturation starved the main thread.
+                // Meta-only status; readiness is computed in Main.
                 readyStatus = store.getDatabaseStatus();
-                boolean online = OfflineReadiness.isNetworkAvailable(getApplicationContext());
-                // statusLine already checks usability; calling
-                // hasUsableSnapshot first validated the whole envelope twice.
-                String line = OfflineReadiness.statusLine(store, online);
-                if (line != null && !line.contains("no saved portal data")
-                        && !line.contains("complete Sync")) {
-                    readyStatus = line;
-                }
             } catch (Exception exception) {
                 initializationError = "The local database could not be opened. Existing local data was not erased.";
             }

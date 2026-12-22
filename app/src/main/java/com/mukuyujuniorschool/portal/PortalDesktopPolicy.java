@@ -17,6 +17,69 @@ public final class PortalDesktopPolicy {
             "width=1280, minimum-scale=0.1, maximum-scale=5, "
                     + "user-scalable=yes";
 
+    /**
+     * Viewport for a concrete screen width, including the fit
+     * initial-scale. Without initial-scale Chromium WebView lays the
+     * 1280 canvas out but keeps a phone-width visual viewport (the
+     * page looks zoomed/mobile and must be panned); pinning
+     * initial-scale to width/1280 shows the whole desktop canvas.
+     */
+    public static String viewportContentForWidthDp(int widthDp) {
+        if (widthDp <= 0) return VIEWPORT_CONTENT;
+        return "width=" + DESKTOP_CANVAS_WIDTH_PX
+                + ", initial-scale=" + formatScale(fitScaleForWidthDp(widthDp))
+                + ", minimum-scale=0.1, maximum-scale=5, user-scalable=yes";
+    }
+
+    public static int initialScalePercentForWidthDp(int widthDp) {
+        return Math.max(1, (int) Math.round(fitScaleForWidthDp(widthDp) * 100d));
+    }
+
+    private static String formatScale(double scale) {
+        return String.format(java.util.Locale.US, "%.4f", scale);
+    }
+
+    /**
+     * Rewrite the served HTML viewport meta BEFORE the parser/layout
+     * ever sees the phone viewport. Mutating the meta from JS after
+     * load (the old approach) is too late on Chromium WebView: the
+     * layout viewport and overview scale are already fixed at
+     * device-width, so the portal stays in its mobile breakpoints.
+     * Pure string work, unit-tested.
+     */
+    public static String rewriteHtmlViewport(String html, int widthDp) {
+        if (html == null) return null;
+        String content = viewportContentForWidthDp(widthDp);
+        java.util.regex.Matcher meta = java.util.regex.Pattern.compile(
+                "(?is)<meta\\b[^>]*\\bname\\s*=\\s*[\"']viewport[\"'][^>]*>")
+                .matcher(html);
+        if (meta.find()) {
+            String tag = meta.group();
+            String replaced;
+            java.util.regex.Matcher contentAttr = java.util.regex.Pattern.compile(
+                    "(?is)\\bcontent\\s*=\\s*([\"'])[^\"']*\\1").matcher(tag);
+            if (contentAttr.find()) {
+                replaced = contentAttr.replaceFirst(
+                        java.util.regex.Matcher.quoteReplacement(
+                                "content=\"" + content + "\""));
+            } else {
+                replaced = tag.replaceFirst("(?i)\\s*/?>$",
+                        " content=\"" + content + "\">");
+            }
+            return html.substring(0, meta.start()) + replaced
+                    + html.substring(meta.end());
+        }
+        java.util.regex.Matcher head = java.util.regex.Pattern.compile(
+                "(?is)<head\\b[^>]*>").matcher(html);
+        String insert = "<meta name=\"viewport\" content=\""
+                + content + "\">";
+        if (head.find()) {
+            return html.substring(0, head.end()) + insert
+                    + html.substring(head.end());
+        }
+        return insert + html;
+    }
+
     private PortalDesktopPolicy() { }
 
     /** Overview fit scale for a screen width in dp (360/390/412 phones). */
@@ -34,22 +97,32 @@ public final class PortalDesktopPolicy {
      * and never stacks a second observer.
      */
     public static String viewportScript() {
-        return "(function(){var c='" + VIEWPORT_CONTENT + "';"
-                + "function apply(){var m=document.querySelector("
+        return viewportScript(0);
+    }
+
+    public static String viewportScript(int widthDp) {
+        // ANR: never observe the whole subtree/attributes. The portal
+        // mutates DOM constantly; apply() per mutation (querySelector
+        // + possible resize -> rerender -> more mutations) saturated
+        // the renderer/main thread on the Redmi. Watch only <head>
+        // children, debounce, and never dispatch resize ourselves:
+        // changing meta content already relayouts.
+        return "(function(){var c='" + viewportContentForWidthDp(widthDp) + "';"
+                + "var pending=false;"
+                + "function apply(){pending=false;var m=document.querySelector("
                 + "'meta[name=\"viewport\"]');"
                 + "if(!m){m=document.createElement('meta');"
                 + "m.name='viewport';"
                 + "(document.head||document.documentElement)"
                 + ".appendChild(m);}"
-                + "if(m.content!==c){m.content=c;"
-                + "window.dispatchEvent(new Event('resize'));}}"
+                + "if(m.content!==c)m.content=c;}"
+                + "function schedule(){if(pending)return;pending=true;"
+                + "setTimeout(apply,250);}"
                 + "apply();"
-                + "if(window.MutationObserver"
+                + "if(window.MutationObserver&&document.head"
                 + "&&!window.__mukuyuViewportGuard){"
                 + "window.__mukuyuViewportGuard=true;"
-                + "new MutationObserver(apply).observe("
-                + "document.documentElement,"
-                + "{childList:true,subtree:true,attributes:true,"
-                + "attributeFilter:['content','name']});}})();";
+                + "new MutationObserver(schedule).observe("
+                + "document.head,{childList:true});}})();";
     }
 }
