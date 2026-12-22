@@ -117,7 +117,7 @@ public final class BootstrapResumeInstrumentedTest {
                     .put("editAllowed", true));
             add("assignments", "asg_0", new JSONObject()
                     .put("id", "asg_0").put("userId", ACCOUNT)
-                    .put("kind", "subject").put("gradeId", "grd_0")
+                    .put("kind", "subject_teacher").put("gradeId", "grd_0")
                     .put("streamId", "str_0").put("subjectId", "sub_0"));
             for (int i = 0; i < 600; i++) {
                 add("learners", "lrn_" + i, new JSONObject()

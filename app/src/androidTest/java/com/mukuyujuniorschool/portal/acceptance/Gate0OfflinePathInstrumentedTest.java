@@ -241,7 +241,7 @@ public final class Gate0OfflinePathInstrumentedTest {
                     .put("isDeputy", false));
             add("assignments", "asg_0", new JSONObject()
                     .put("id", "asg_0").put("userId", ACCOUNT)
-                    .put("kind", "subject").put("gradeId", "grd_0")
+                    .put("kind", "subject_teacher").put("gradeId", "grd_0")
                     .put("streamId", "str_0").put("subjectId", "sub_0"));
             // Staff-only on the server: the rows whose absence made a
             // complete download fail PARTIAL_SCOPE on Ian's phone.

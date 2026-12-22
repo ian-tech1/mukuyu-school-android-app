@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 5,
-    "identityHash": "f9fa7791cc01e01b460b594a50a787e6",
+    "identityHash": "e456442482ceb2f5ed98c4f76418724c",
     "entities": [
       {
         "tableName": "grades",
@@ -460,7 +460,7 @@
       },
       {
         "tableName": "academic_years",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `starts_on` TEXT, `ends_on` TEXT, `is_current` INTEGER NOT NULL, `sort_order` INTEGER NOT NULL, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `starts_on` TEXT, `ends_on` TEXT, `is_current` INTEGER NOT NULL, `sort_order` INTEGER NOT NULL DEFAULT 0, `school_id` TEXT NOT NULL, `account_id` TEXT NOT NULL, `server_version` INTEGER NOT NULL, `server_hash` TEXT, `base_hash` TEXT, `sync_state` TEXT NOT NULL, `is_tombstone` INTEGER NOT NULL, `server_updated_at` TEXT, `local_updated_at` TEXT, `last_synced_at` TEXT, PRIMARY KEY(`id`))",
         "fields": [
           {
             "fieldPath": "id",
@@ -494,7 +494,8 @@
             "fieldPath": "sortOrder",
             "columnName": "sort_order",
             "affinity": "INTEGER",
-            "notNull": true
+            "notNull": true,
+            "defaultValue": "0"
           },
           {
             "fieldPath": "schoolId",
@@ -5964,7 +5965,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f9fa7791cc01e01b460b594a50a787e6')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e456442482ceb2f5ed98c4f76418724c')"
     ]
   }
 }
