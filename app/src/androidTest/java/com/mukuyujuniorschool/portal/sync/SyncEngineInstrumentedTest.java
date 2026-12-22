@@ -100,9 +100,17 @@ public final class SyncEngineInstrumentedTest {
                     if (pushHttpStatus > 0) {
                         Map<String, String> headers = new HashMap<String, String>();
                         headers.put("Retry-After", "1");
+                        String code = pushHttpStatus == 401
+                                ? "DEVICE_TOKEN_INVALID"
+                                : pushHttpStatus == 403 ? "FORBIDDEN"
+                                : pushHttpStatus == 409
+                                        ? "REBOOTSTRAP_REQUIRED"
+                                : pushHttpStatus == 426
+                                        ? "UPGRADE_REQUIRED"
+                                        : "RATE_LIMITED";
                         return new Response(pushHttpStatus,
-                                "{\"error\":{\"code\":\"RATE_LIMITED\","
-                                        + "\"message\":\"Slow down.\",\"retryable\":false},"
+                                "{\"error\":{\"code\":\"" + code + "\","
+                                        + "\"message\":\"Refused.\",\"retryable\":false},"
                                         + "\"requestId\":\"req_429\","
                                         + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}",
                                 headers);
@@ -692,11 +700,10 @@ public final class SyncEngineInstrumentedTest {
         assertEquals("pending", db.syncDao()
                 .outboxOperation(ACCOUNT, enqueued.operationId).state);
 
-        // The production 403 path correctly applies a five-minute
-        // push-unavailable backoff. Clear it in this test so each later
-        // synthetic status is actually sent through the transport.
+        // 403 push-unavailable backoff (+5m) would make the op not
+        // due; simulate it elapsing before the next refusal.
         execSql("UPDATE outbox_operations SET next_attempt_at = NULL"
-                + " WHERE operation_id = ?", enqueued.operationId);
+                + " WHERE account_id = ?", ACCOUNT);
         server.pushHttpStatus = 426;
         SyncEngine.SyncOutcome upgrade = engine(true).syncNow("token");
         assertTrue(upgrade.upgradeRequired);
@@ -706,6 +713,8 @@ public final class SyncEngineInstrumentedTest {
                 db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
         assertNotNull(db.syncDao().syncState(ACCOUNT).lastErrorCode);
 
+        execSql("UPDATE outbox_operations SET next_attempt_at = NULL"
+                + " WHERE account_id = ?", ACCOUNT);
         server.pushHttpStatus = 409;
         SyncEngine.SyncOutcome rebootstrap = engine(true).syncNow("token");
         assertTrue(rebootstrap.needsRebootstrap);
