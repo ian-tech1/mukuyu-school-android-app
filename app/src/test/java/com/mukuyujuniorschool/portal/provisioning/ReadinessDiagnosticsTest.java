@@ -28,6 +28,7 @@ public final class ReadinessDiagnosticsTest {
         in.verifierEnrolled = true;
         in.keyAvailable = true;
         in.grantInFuture = true;
+        in.pinWindowInFuture = true;
         in.cursorDurable = true;
         in.lastSyncPresent = true;
         return in;
