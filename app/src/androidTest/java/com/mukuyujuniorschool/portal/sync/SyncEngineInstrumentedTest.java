@@ -51,6 +51,9 @@ public final class SyncEngineInstrumentedTest {
         boolean corruptPullPage;
         boolean authFails;
         String pushMode = "applied";
+        /** Whole-batch push HTTP status (e.g. 429), 0 = normal results. */
+        int pushHttpStatus;
+        final List<JSONObject> pushedOps = new ArrayList<JSONObject>();
         int bootstrapCalls;
         final List<String> paths = new ArrayList<String>();
 
@@ -94,11 +97,22 @@ public final class SyncEngineInstrumentedTest {
                             + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
                 }
                 if (path.endsWith("/sync/push")) {
+                    if (pushHttpStatus > 0) {
+                        Map<String, String> headers = new HashMap<String, String>();
+                        headers.put("Retry-After", "1");
+                        return new Response(pushHttpStatus,
+                                "{\"error\":{\"code\":\"RATE_LIMITED\","
+                                        + "\"message\":\"Slow down.\",\"retryable\":false},"
+                                        + "\"requestId\":\"req_429\","
+                                        + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}",
+                                headers);
+                    }
                     JSONObject request = new JSONObject(body);
                     JSONArray ops = request.getJSONArray("operations");
                     JSONArray results = new JSONArray();
                     for (int i = 0; i < ops.length(); i++) {
                         JSONObject op = ops.getJSONObject(i);
+                        pushedOps.add(op);
                         JSONObject result = new JSONObject();
                         result.put("operationId", op.getString("operationId"));
                         result.put("entity", op.getString("entity"));
@@ -110,6 +124,14 @@ public final class SyncEngineInstrumentedTest {
                             result.put("seq", 13);
                         } else if ("conflict".equals(pushMode)) {
                             result.put("status", "conflict");
+                            result.put("code", "VERSION_CONFLICT");
+                            result.put("serverVersion", 6);
+                            result.put("serverHash", "serverhash");
+                            result.put("serverData", new JSONObject("{\"score\":85}"));
+                        } else if ("duplicateConflict".equals(pushMode)) {
+                            // Lost first response: replay of a stored
+                            // conflict result under status duplicate.
+                            result.put("status", "duplicate");
                             result.put("code", "VERSION_CONFLICT");
                             result.put("serverVersion", 6);
                             result.put("serverHash", "serverhash");
@@ -464,5 +486,187 @@ public final class SyncEngineInstrumentedTest {
         SyncEngine.SyncOutcome retried = engine(false).syncNow("token");
         assertNull(retried.errorCode);
         assertEquals(12, db.syncDao().syncState(ACCOUNT).cursorSeq);
+    }
+
+    private static final String MARK_KEY = "lrn_1|sub_1|exm_1|yr_1|trm_1";
+
+    private OutboxWriter.EnqueueResult enqueueMark(OutboxWriter writer, final int score)
+            throws Exception {
+        JSONObject data = new JSONObject("{\"learnerId\":\"lrn_1\",\"subjectId\":\"sub_1\","
+                + "\"examId\":\"exm_1\",\"score\":" + score + ",\"yearId\":\"yr_1\","
+                + "\"termId\":\"trm_1\",\"gradeId\":\"grd_1\",\"streamId\":\"str_1\","
+                + "\"status\":\"entered\"}");
+        return writer.enqueue("marks", "upsert", MARK_KEY, data, 1L, "basehash", null,
+                new Runnable() {
+                    @Override public void run() {
+                        MarkEntity mark = db.marksDao().mark(ACCOUNT, "lrn_1", "sub_1",
+                                "exm_1", "yr_1", "trm_1");
+                        mark.score = (double) score;
+                        mark.syncState = "pending";
+                        db.marksDao().upsertMark(mark);
+                    }
+                });
+    }
+
+    private void execSql(String sql, Object... args) {
+        db.getOpenHelper().getWritableDatabase().execSQL(sql, args);
+    }
+
+    @Test
+    public void editAfterFailedSendChainsWithFreshIdAndRebasesOnAck() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult first = enqueueMark(writer, 90);
+
+        // First send is deferred by the server: the operation may
+        // have reached it, so it must never be mutated under its id.
+        server.pushMode = "deferred";
+        SyncEngine.SyncOutcome deferred = engine(true).syncNow("token");
+        assertEquals(1, deferred.push.serverDeferred);
+        assertTrue(deferred.transientFailure);
+        assertEquals("failed",
+                db.syncDao().outboxOperation(ACCOUNT, first.operationId).state);
+
+        OutboxWriter.EnqueueResult second = enqueueMark(writer, 95);
+        assertFalse(second.coalesced);
+        assertFalse(first.operationId.equals(second.operationId));
+        assertEquals(first.operationId,
+                db.syncDao().outboxOperation(ACCOUNT, second.operationId).dependsOn);
+        assertTrue(db.syncDao().outboxOperation(ACCOUNT, first.operationId)
+                .payloadJson.contains("\"score\":90"));
+
+        // Retry: the older operation replays byte-identical, acks,
+        // the chained edit is rebased onto the acked version and
+        // pushes in the same run (batch draining).
+        execSql("UPDATE outbox_operations SET next_attempt_at = NULL"
+                + " WHERE operation_id = ?", first.operationId);
+        server.pushMode = "applied";
+        server.pushedOps.clear();
+        SyncEngine.SyncOutcome applied = engine(true).syncNow("token");
+        assertEquals(2, applied.push.applied);
+        assertEquals(0, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        assertEquals(0, db.syncDao().outboxCountByState(ACCOUNT, "failed"));
+        MarkEntity mark = db.marksDao().mark(ACCOUNT, "lrn_1", "sub_1", "exm_1", "yr_1", "trm_1");
+        assertEquals(Double.valueOf(95.0), mark.score);
+        assertEquals("clean", mark.syncState);
+        assertEquals(5L, mark.serverVersion);
+        JSONObject chainedPush = server.pushedOps.get(server.pushedOps.size() - 1);
+        assertEquals(second.operationId, chainedPush.getString("operationId"));
+        assertEquals(5L, chainedPush.getLong("baseVersion"));
+    }
+
+    @Test
+    public void ackOfOlderSendDoesNotCleanNewerEdit() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult first = enqueueMark(writer, 90);
+        execSql("UPDATE outbox_operations SET state = 'in_flight',"
+                + " claimed_at = '2999-01-01T00:00:00.000Z' WHERE operation_id = ?",
+                first.operationId);
+        OutboxWriter.EnqueueResult second = enqueueMark(writer, 95);
+        assertEquals(first.operationId,
+                db.syncDao().outboxOperation(ACCOUNT, second.operationId).dependsOn);
+        // Older send acks while the newer edit is not yet due.
+        execSql("UPDATE outbox_operations SET state = 'pending', claimed_at = NULL"
+                + " WHERE operation_id = ?", first.operationId);
+        execSql("UPDATE outbox_operations SET next_attempt_at = '2999-01-01T00:00:00.000Z'"
+                + " WHERE operation_id = ?", second.operationId);
+        server.pushMode = "applied";
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertEquals(1, outcome.push.applied);
+        MarkEntity mark = db.marksDao().mark(ACCOUNT, "lrn_1", "sub_1", "exm_1", "yr_1", "trm_1");
+        assertEquals(Double.valueOf(95.0), mark.score);
+        assertEquals("pending", mark.syncState);
+        assertEquals(5L, mark.serverVersion);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        assertFalse(engine(true).status(true).isFullySynced());
+
+        execSql("UPDATE outbox_operations SET next_attempt_at = NULL"
+                + " WHERE operation_id = ?", second.operationId);
+        engine(true).syncNow("token");
+        mark = db.marksDao().mark(ACCOUNT, "lrn_1", "sub_1", "exm_1", "yr_1", "trm_1");
+        assertEquals("clean", mark.syncState);
+    }
+
+    @Test
+    public void duplicateOfConflictIsConflictNotClean() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        enqueueMark(writer, 90);
+        server.pushMode = "duplicateConflict";
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertEquals(1, outcome.push.conflicts);
+        assertEquals(0, outcome.push.duplicates);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "conflicted"));
+        MarkEntity mark = db.marksDao().mark(ACCOUNT, "lrn_1", "sub_1", "exm_1", "yr_1", "trm_1");
+        assertEquals("conflicted", mark.syncState);
+        assertEquals(Double.valueOf(90.0), mark.score);
+        SyncStatus status = engine(true).status(true);
+        // One conflict, not two: the conflict record and the
+        // conflicted operation describe the same operation.
+        assertEquals(1, status.conflicts);
+        assertEquals(SyncStatus.Phase.CONFLICTS, status.phase);
+        assertFalse(status.isFullySynced());
+    }
+
+    @Test
+    public void rateLimitedPushIsTransientAndNeverSynced() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult enqueued = enqueueMark(writer, 90);
+        server.pushHttpStatus = 429;
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertTrue(outcome.transientFailure);
+        assertEquals("RATE_LIMITED", outcome.errorCode);
+        assertEquals("failed",
+                db.syncDao().outboxOperation(ACCOUNT, enqueued.operationId).state);
+        assertEquals(1,
+                db.syncDao().outboxOperation(ACCOUNT, enqueued.operationId).attempts);
+        assertNotNull(
+                db.syncDao().outboxOperation(ACCOUNT, enqueued.operationId).nextAttemptAt);
+        // The error is recorded, not cleared by pull/checkpoint success.
+        assertEquals("RATE_LIMITED", db.syncDao().syncState(ACCOUNT).lastErrorCode);
+        SyncStatus status = engine(true).status(true);
+        assertEquals(SyncStatus.Phase.PENDING, status.phase);
+        assertFalse(status.isFullySynced());
+    }
+
+    @Test
+    public void createThenDeleteAfterFailedCreateChainsDelete() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult create = writer.enqueue("learners", "upsert", "lrn_new",
+                new JSONObject("{\"id\":\"lrn_new\"}"), null, null, null, null);
+        server.pushMode = "deferred";
+        engine(true).syncNow("token");
+        assertEquals("failed",
+                db.syncDao().outboxOperation(ACCOUNT, create.operationId).state);
+        // The create may have reached the server: deleting must queue
+        // behind it, never cancel it locally.
+        OutboxWriter.EnqueueResult delete = writer.enqueue("learners", "delete", "lrn_new",
+                null, null, null, null, null);
+        assertFalse(delete.cancelled);
+        assertNotNull(delete.operationId);
+        assertEquals(create.operationId,
+                db.syncDao().outboxOperation(ACCOUNT, delete.operationId).dependsOn);
+        assertNotNull(db.syncDao().outboxOperation(ACCOUNT, create.operationId));
+    }
+
+    @Test
+    public void unknownOutboxStateCountsPendingNotSynced() throws Exception {
+        engine(false).syncNow("token");
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult enqueued = enqueueMark(writer, 90);
+        execSql("UPDATE outbox_operations SET state = 'mystery_state'"
+                + " WHERE operation_id = ?", enqueued.operationId);
+        SyncStatus status = engine(true).status(true);
+        assertTrue(status.pending >= 1);
+        assertEquals(SyncStatus.Phase.PENDING, status.phase);
+        assertFalse(status.isFullySynced());
     }
 }

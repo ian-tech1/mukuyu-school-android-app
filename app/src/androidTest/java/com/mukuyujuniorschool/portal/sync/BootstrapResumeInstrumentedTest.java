@@ -51,6 +51,32 @@ public final class BootstrapResumeInstrumentedTest {
 
     private Context context;
     private MukuyuNativeDatabase db;
+    private OfflineAuthManager authManager;
+
+    /** Real PIN verifier (fake PIN): marker-only readiness must fail. */
+    private OfflineAuthManager authManager() {
+        if (authManager == null) {
+            authManager = new OfflineAuthManager(
+                    new InMemoryOfflineAuthStorage(),
+                    new OuterWrap() {
+                        @Override public byte[] wrap(byte[] plaintext) {
+                            return plaintext.clone();
+                        }
+                        @Override public byte[] unwrap(byte[] wrapped) {
+                            return wrapped.clone();
+                        }
+                    },
+                    new AndroidAuthClock());
+            try {
+                authManager.enrol(new char[]{'1', '2', '3', '4', '5', '6'},
+                        ACCOUNT, RoleCategory.STAFF,
+                        System.currentTimeMillis(), 100_000);
+            } catch (Exception failure) {
+                throw new IllegalStateException(failure);
+            }
+        }
+        return authManager;
+    }
     private FakeServer server;
     private SyncManifestStore manifestStore;
     private final List<Long> sleeps = new ArrayList<Long>();
@@ -775,7 +801,7 @@ public final class BootstrapResumeInstrumentedTest {
         assertEquals("OFFLINE MODE READY", result.report.banner());
         assertEquals(SCALE_TOTAL, result.report.expectedRows);
         ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
-                db, manifestStore).verify(ACCOUNT, -1, System.currentTimeMillis());
+                db, manifestStore, authManager()).verify(ACCOUNT, -1, System.currentTimeMillis());
         assertTrue(report.detail(), report.isReady());
 
         // Offline PIN unlock (fake test PIN only).
@@ -856,7 +882,7 @@ public final class BootstrapResumeInstrumentedTest {
         db.getOpenHelper().getWritableDatabase().execSQL(
                 "DELETE FROM guardians");
         ReadinessVerifier.ReadyReport broken = new ReadinessVerifier(
-                db, manifestStore).verify(ACCOUNT, -1,
+                db, manifestStore, authManager()).verify(ACCOUNT, -1,
                 System.currentTimeMillis());
         assertEquals(ReadinessVerifier.ReadyState.PARTIAL_SCOPE, broken.state);
         assertTrue(broken.detail(),
@@ -891,7 +917,7 @@ public final class BootstrapResumeInstrumentedTest {
         assertEquals(2, db.learnerDao()
                 .contactsForLearner(ACCOUNT, "lrn_0").size());
         ReadinessVerifier.ReadyReport report = new ReadinessVerifier(
-                db, manifestStore).verify(ACCOUNT, -1,
+                db, manifestStore, authManager()).verify(ACCOUNT, -1,
                 System.currentTimeMillis());
         assertTrue(report.detail(), report.isReady());
     }
@@ -916,8 +942,10 @@ public final class BootstrapResumeInstrumentedTest {
                         return true;
                     }
                     @Override public void enrol(String accountId, String role,
-                                                String grantValidUntil) { }
-                });
+                                                String grantValidUntil) {
+                        authManager();
+                    }
+                }, authManager());
     }
 
     private List<JSONObject> smallRows() throws Exception {
