@@ -506,9 +506,22 @@ public final class PortalDesktopPolicy {
                 + "window.__mukuyuViewportPending=true;"
                 + "setTimeout(function(){"
                 + "window.__mukuyuViewportPending=false;apply();},250);}"
-                + "apply();"
-                + "if(window.MutationObserver&&document.head"
-                + "&&window.__mukuyuViewportHead!==document.head){"
+                // Document-start runs before <head> exists: the old
+                // script appended the meta to <html> and installed NO
+                // observer, so the served device-width meta won and
+                // the portal stayed mobile. Wait (childList only,
+                // disconnects once head appears) then pin + observe.
+                + "function install(){apply();"
+                + "if(!window.MutationObserver)return;"
+                + "if(!document.head){"
+                + "if(window.__mukuyuViewportHeadWait)return;"
+                + "window.__mukuyuViewportHeadWait=new MutationObserver("
+                + "function(){if(document.head){"
+                + "window.__mukuyuViewportHeadWait.disconnect();"
+                + "window.__mukuyuViewportHeadWait=null;install();}});"
+                + "window.__mukuyuViewportHeadWait.observe("
+                + "document.documentElement,{childList:true});return;}"
+                + "if(window.__mukuyuViewportHead!==document.head){"
                 + "if(window.__mukuyuViewportObserver)"
                 + "window.__mukuyuViewportObserver.disconnect();"
                 + "window.__mukuyuViewportHead=document.head;"
@@ -516,6 +529,9 @@ public final class PortalDesktopPolicy {
                 + "new MutationObserver(schedule);"
                 + "window.__mukuyuViewportObserver.observe(document.head,"
                 + "{childList:true,subtree:true,attributes:true,"
-                + "attributeFilter:['content','name']});}})();";
+                + "attributeFilter:['content','name']});}}"
+                + "install();"
+                + "document.addEventListener('DOMContentLoaded',install);"
+                + "})();";
     }
 }

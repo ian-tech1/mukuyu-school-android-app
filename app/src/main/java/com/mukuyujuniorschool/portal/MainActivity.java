@@ -41,6 +41,8 @@ import android.provider.MediaStore;
 import android.webkit.WebView;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebViewClient;
+import android.webkit.ServiceWorkerClient;
+import android.webkit.ServiceWorkerController;
 import androidx.webkit.ScriptHandler;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -653,6 +655,9 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
         settings.setTextZoom(100);
+        // No text autosizing: it reflows the desktop canvas like a
+        // phone page. NORMAL keeps the 1280 layout as served.
+        settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         // Fit the whole 1280 desktop canvas to this screen from the
         // first load; 0/default left a phone-width visual viewport.
@@ -673,6 +678,7 @@ public class MainActivity extends Activity {
                 });
         applyUserAgent(settings);
         installDesktopDocumentStartScript(view);
+        installServiceWorkerDesktopIntercept();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
@@ -1707,6 +1713,29 @@ public class MainActivity extends Activity {
      * desktop viewport on trusted portal origins only. Fallback is
      * the HTML intercept + late injection below.
      */
+    /**
+     * The portal service worker can serve cached navigation HTML
+     * (device-width viewport) without WebViewClient intercept ever
+     * firing, leaving the mobile layout. Route SW requests through
+     * the same desktop rewrite; non-navigation requests return null
+     * and the service worker proceeds normally.
+     */
+    private void installServiceWorkerDesktopIntercept() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        try {
+            ServiceWorkerController.getInstance()
+                    .setServiceWorkerClient(new ServiceWorkerClient() {
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(
+                                WebResourceRequest request) {
+                            return interceptDesktopHtml(portalWebView, request);
+                        }
+                    });
+        } catch (Exception ignored) {
+            // Document-start + WebViewClient intercept still apply.
+        }
+    }
+
     private void installDesktopDocumentStartScript(WebView view) {
         try {
             if (!WebViewFeature.isFeatureSupported(
@@ -1802,6 +1831,34 @@ public class MainActivity extends Activity {
                 connection.setRequestProperty("Cookie", cookie);
             }
             int status = connection.getResponseCode();
+            // Preserve session cookies on every response, redirects
+            // included (sign-in bounce sets them there).
+            for (Map.Entry<String, List<String>> e
+                    : connection.getHeaderFields().entrySet()) {
+                if (e.getKey() != null
+                        && "set-cookie".equalsIgnoreCase(e.getKey())) {
+                    for (String value : e.getValue()) {
+                        CookieManager.getInstance().setCookie(url, value);
+                    }
+                }
+            }
+            if (status == 301 || status == 302 || status == 303
+                    || status == 307 || status == 308) {
+                // Returning null let Chromium follow the redirect
+                // to un-rewritten (mobile) HTML. Answer with the
+                // redirect itself so the next hop is intercepted
+                // and rewritten too.
+                String location = connection.getHeaderField("Location");
+                connection.disconnect();
+                if (location == null) return null;
+                String target = new URL(new URL(url), location).toString();
+                if (!isTrustedUrl(target)) return null;
+                Map<String, String> redirectHeaders = new HashMap<>();
+                redirectHeaders.put("Location", target);
+                return new WebResourceResponse("text/html", "UTF-8",
+                        status, "Redirect", redirectHeaders,
+                        new java.io.ByteArrayInputStream(new byte[0]));
+            }
             if (status != HttpURLConnection.HTTP_OK) {
                 connection.disconnect();
                 return null;
@@ -1821,16 +1878,6 @@ public class MainActivity extends Activity {
                     connection.getContentEncoding(), type)) {
                 connection.disconnect();
                 return null;
-            }
-            // Preserve session cookies set by this response.
-            for (Map.Entry<String, List<String>> e
-                    : connection.getHeaderFields().entrySet()) {
-                if (e.getKey() != null
-                        && "set-cookie".equalsIgnoreCase(e.getKey())) {
-                    for (String value : e.getValue()) {
-                        CookieManager.getInstance().setCookie(url, value);
-                    }
-                }
             }
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             InputStream rawIn = connection.getInputStream();
