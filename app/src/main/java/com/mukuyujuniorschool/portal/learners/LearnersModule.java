@@ -1,6 +1,5 @@
 package com.mukuyujuniorschool.portal.learners;
 
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.view.View;
@@ -8,6 +7,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import com.mukuyujuniorschool.portal.shell.PortalUi;
 import com.mukuyujuniorschool.portal.shell.ShellDataGateway;
 import com.mukuyujuniorschool.portal.shell.ShellModuleContext;
 import com.mukuyujuniorschool.portal.shell.ShellTabModule;
@@ -263,12 +263,12 @@ public final class LearnersModule implements ShellTabModule {
             if (!requireWrites()) return;
             // Archiving is destructive locally and queues a tombstone;
             // never do it on a single tap without confirmation.
-            new AlertDialog.Builder(shell.context)
-                    .setTitle("Archive learner")
-                    .setMessage("Archive this learner? They will be removed "
+            PortalUi.showPortalDialog(PortalUi.portalDialog(
+                    shell.context, "Archive learner",
+                    "Archive this learner? They will be removed "
                             + "from active lists on this device and the "
                             + "archive will be sent to the school system "
-                            + "when this device syncs.")
+                            + "when this device syncs.", null)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Archive",
                             new DialogInterface.OnClickListener() {
@@ -276,8 +276,7 @@ public final class LearnersModule implements ShellTabModule {
                                         DialogInterface dialog, int which) {
                                     archiveConfirmed(learnerId);
                                 }
-                            })
-                    .show();
+                            }));
         }
 
         @Override public void onMoveLearner(final String learnerId,
@@ -285,10 +284,11 @@ public final class LearnersModule implements ShellTabModule {
             if (!requireWrites()) return;
             // Moving changes the learner's class; confirm first, the
             // repository then queues one outbox upsert atomically.
-            new AlertDialog.Builder(shell.context)
-                    .setTitle(direction == LearnerMovePolicy.UP
-                            ? "Move learner up" : "Move learner back")
-                    .setMessage(direction == LearnerMovePolicy.UP
+            PortalUi.showPortalDialog(PortalUi.portalDialog(
+                    shell.context,
+                    direction == LearnerMovePolicy.UP
+                            ? "Move learner up" : "Move learner back",
+                    direction == LearnerMovePolicy.UP
                             ? "Move this learner to the next grade, keeping "
                                     + "the same stream name? The move is "
                                     + "saved on this device and sent when "
@@ -296,7 +296,8 @@ public final class LearnersModule implements ShellTabModule {
                             : "Move this learner back to the previous "
                                     + "grade, keeping the same stream "
                                     + "name? The move is saved on this "
-                                    + "device and sent when it syncs.")
+                                    + "device and sent when it syncs.",
+                    null)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton(direction == LearnerMovePolicy.UP
                                     ? "Move up" : "Move back",
@@ -305,8 +306,7 @@ public final class LearnersModule implements ShellTabModule {
                                         DialogInterface dialog, int which) {
                                     moveConfirmed(learnerId, direction);
                                 }
-                            })
-                    .show();
+                            }));
         }
 
         private void moveConfirmed(final String learnerId,
@@ -367,13 +367,13 @@ public final class LearnersModule implements ShellTabModule {
                                          final String gradeId,
                                          final String streamId) {
             if (!requireWrites()) return;
-            new AlertDialog.Builder(shell.context)
-                    .setTitle("Move selected learners")
-                    .setMessage("Move " + learnerIds.size()
+            PortalUi.showPortalDialog(PortalUi.portalDialog(
+                    shell.context, "Move selected learners",
+                    "Move " + learnerIds.size()
                             + " selected learner(s) to the destination "
                             + "grade and stream? Existing marks will "
                             + "remain unchanged. The move is saved on "
-                            + "this device and sent when it syncs.")
+                            + "this device and sent when it syncs.", null)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Move",
                             new DialogInterface.OnClickListener() {
@@ -382,8 +382,7 @@ public final class LearnersModule implements ShellTabModule {
                                     bulkMoveConfirmed(learnerIds, gradeId,
                                             streamId);
                                 }
-                            })
-                    .show();
+                            }));
         }
 
         private void bulkMoveConfirmed(final List<String> learnerIds,
@@ -408,14 +407,14 @@ public final class LearnersModule implements ShellTabModule {
         @Override public void onBulkArchive(
                 final List<String> learnerIds) {
             if (!requireWrites()) return;
-            new AlertDialog.Builder(shell.context)
-                    .setTitle("Archive selected learners")
-                    .setMessage("Archive " + learnerIds.size()
+            PortalUi.showPortalDialog(PortalUi.portalDialog(
+                    shell.context, "Archive selected learners",
+                    "Archive " + learnerIds.size()
                             + " selected learner(s)? Their marks and "
                             + "admission records will be retained but "
                             + "hidden from active lists. The archive is "
                             + "saved on this device and sent when it "
-                            + "syncs.")
+                            + "syncs.", null)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Archive selected",
                             new DialogInterface.OnClickListener() {
@@ -423,8 +422,7 @@ public final class LearnersModule implements ShellTabModule {
                                         DialogInterface dialog, int which) {
                                     bulkArchiveConfirmed(learnerIds);
                                 }
-                            })
-                    .show();
+                            }));
         }
 
         private void bulkArchiveConfirmed(
@@ -448,10 +446,10 @@ public final class LearnersModule implements ShellTabModule {
 
         @Override public void onRestoreArchived(final String learnerId) {
             if (!requireWrites()) return;
-            new AlertDialog.Builder(shell.context)
-                    .setTitle("Restore learner")
-                    .setMessage("Restore this learner to the active "
-                            + "learner list?")
+            PortalUi.showPortalDialog(PortalUi.portalDialog(
+                    shell.context, "Restore learner",
+                    "Restore this learner to the active "
+                            + "learner list?", null)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Restore learner",
                             new DialogInterface.OnClickListener() {
@@ -459,8 +457,7 @@ public final class LearnersModule implements ShellTabModule {
                                         DialogInterface dialog, int which) {
                                     restoreConfirmed(learnerId);
                                 }
-                            })
-                    .show();
+                            }));
         }
 
         private void restoreConfirmed(final String learnerId) {
