@@ -447,17 +447,57 @@ public final class V2Repository {
 
     public String createTextbook(String learnerId, String title, String author,
                                  String subjectId, String dueDate, String notes) {
+        return createTextbookRow(learnerId, title, author, subjectId,
+                dueDate, notes, null);
+    }
+
+    /**
+     * Share one textbook with several learners (portal multi-select):
+     * one private assignment row per learner, each queued through the
+     * same outbox path as a single assignment, linked by a shared
+     * assignmentGroupId so the list shows "Shared with N learners"
+     * exactly like a portal share. Duplicate/blank ids are dropped;
+     * a single learner stays an individual copy (no group), matching
+     * the portal. Returns how many assignments were queued.
+     */
+    public int createTextbooks(List<String> learnerIds, String title,
+                               String author, String subjectId,
+                               String dueDate, String notes) {
+        List<String> unique = new ArrayList<String>();
+        if (learnerIds != null) {
+            for (String learnerId : learnerIds) {
+                if (learnerId != null && !learnerId.trim().isEmpty()
+                        && !unique.contains(learnerId)) {
+                    unique.add(learnerId);
+                }
+            }
+        }
+        String groupId = unique.size() > 1
+                ? "tbg-" + UUID.randomUUID().toString() : null;
+        for (String learnerId : unique) {
+            createTextbookRow(learnerId, title, author, subjectId,
+                    dueDate, notes, groupId);
+        }
+        return unique.size();
+    }
+
+    private String createTextbookRow(String learnerId, String title,
+                                     String author, String subjectId,
+                                     String dueDate, String notes,
+                                     String assignmentGroupId) {
         final String id = "tb-" + UUID.randomUUID().toString();
         final TextbookAssignmentEntity row = new TextbookAssignmentEntity();
         row.id = id; row.learnerId = learnerId; row.title = title;
         row.author = author; row.subjectId = subjectId; row.dueDate = dueDate;
         row.notes = notes; row.assignedBy = accountId;
+        row.assignmentGroupId = assignmentGroupId;
         meta(row);
         writer().enqueue("textbook_assignments", OutboxWriter.KIND_UPSERT, id,
                 json("id", id, "learnerId", learnerId, "title", title,
                         "author", author, "subjectId", subjectId,
                         "dueDate", dueDate, "notes", notes,
-                        "assignedBy", accountId, "assignmentGroupId", null),
+                        "assignedBy", accountId,
+                        "assignmentGroupId", assignmentGroupId),
                 null, null, null, new Runnable() {
                     @Override public void run() { db.v2Dao().upsertTextbookAssignment(row); }
                 });

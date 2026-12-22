@@ -133,6 +133,9 @@ final class ParityScreens {
                 new java.util.LinkedHashMap<String, String>();
         final java.util.Map<String, String> teachers =
                 new java.util.LinkedHashMap<String, String>();
+        final java.util.List<String[]> years = new ArrayList<String[]>();
+        final java.util.List<String[]> terms = new ArrayList<String[]>();
+        String schoolName;
     }
 
     View timetable() {
@@ -171,39 +174,22 @@ final class ParityScreens {
                     });
             data.entries = database.v2Dao().timetableEntries(
                     host.accountId, 2000);
-            // Portal scopes the grid to a year/term; use the shell
-            // selection when it matches synced rows, else show all.
-            if (host.selection.yearId != null
-                    && host.selection.termId != null) {
-                java.util.List<com.mukuyujuniorschool.portal.structured
-                        .TimetableEntryEntity> scoped =
-                        new ArrayList<com.mukuyujuniorschool.portal
-                                .structured.TimetableEntryEntity>();
-                for (com.mukuyujuniorschool.portal.structured
-                        .TimetableEntryEntity e : data.entries) {
-                    if (host.selection.yearId.equals(e.yearId)
-                            && host.selection.termId.equals(e.termId)) {
-                        scoped.add(e);
-                    }
-                }
-                if (!scoped.isEmpty()) {
-                    data.entries = scoped;
-                    java.util.List<com.mukuyujuniorschool.portal
-                            .structured.TimetablePeriodEntity> periods =
-                            new ArrayList<com.mukuyujuniorschool.portal
-                                    .structured
-                                    .TimetablePeriodEntity>();
-                    for (com.mukuyujuniorschool.portal.structured
-                            .TimetablePeriodEntity period : data.periods) {
-                        if (host.selection.yearId.equals(period.yearId)
-                                && host.selection.termId.equals(
-                                        period.termId)) {
-                            periods.add(period);
-                        }
-                    }
-                    if (!periods.isEmpty()) data.periods = periods;
-                }
+            // Year/term selects filter in renderTimetable; every
+            // synced week stays loaded so switching term is instant
+            // and offline. Default scope is the shell selection.
+            for (com.mukuyujuniorschool.portal.structured
+                    .AcademicYearEntity y
+                    : database.structureDao().years(host.accountId)) {
+                data.years.add(new String[]{y.id, y.name});
             }
+            for (com.mukuyujuniorschool.portal.structured.TermEntity t
+                    : database.structureDao().terms(host.accountId)) {
+                data.terms.add(new String[]{t.id, t.name});
+            }
+            com.mukuyujuniorschool.portal.structured.SchoolProfileEntity
+                    profile = database.structureDao().schoolProfile(
+                            host.accountId);
+            if (profile != null) data.schoolName = profile.name;
             for (com.mukuyujuniorschool.portal.structured.SubjectEntity s
                     : database.structureDao().subjects(host.accountId)) {
                 data.subjects.put(s.id, s.name);
@@ -241,6 +227,13 @@ final class ParityScreens {
         body.removeAllViews();
         final String[] query = new String[]{""};
         final int[] dayFilter = new int[]{0};
+        // Year/term scope: shell selection when it is a synced
+        // option, otherwise every synced week (All years/terms).
+        final String[] yearId = new String[]{optionId(data.years,
+                host.selection.yearId)};
+        final String[] termId = new String[]{optionId(data.terms,
+                host.selection.termId)};
+        final Runnable[] rerenderGrid = new Runnable[1];
         final LinearLayout dynamic = new LinearLayout(host);
         dynamic.setOrientation(LinearLayout.VERTICAL);
 
@@ -256,21 +249,34 @@ final class ParityScreens {
                         + "changing the official schedule.");
         PortalUi.topMargin(stripSub, 6);
         strip.addView(stripSub);
+        List<String> yearLabels = new ArrayList<String>();
+        yearLabels.add("All years");
+        for (String[] year : data.years) yearLabels.add(year[1]);
+        final Spinner yearSpinner = labelledSpinner(strip,
+                "Academic year", yearLabels);
+        yearSpinner.setSelection(optionIndex(data.years, yearId[0]));
+        List<String> termLabels = new ArrayList<String>();
+        termLabels.add("All terms");
+        for (String[] term : data.terms) termLabels.add(term[1]);
+        final Spinner termSpinner = labelledSpinner(strip,
+                "Academic term", termLabels);
+        termSpinner.setSelection(optionIndex(data.terms, termId[0]));
         final EditText search = new EditText(host);
         search.setHint("Search lesson, teacher, room\u2026");
         search.setContentDescription("Search timetable");
         search.setSingleLine(true);
         PortalUi.styleInput(search);
+        PortalUi.topMargin(search, 12);
         strip.addView(search);
         LinearLayout quick = PortalUi.row(host);
         PortalUi.topMargin(quick, 10);
         quick.addView(smallGhost("Show today", () -> {
             dayFilter[0] = todayTimetableDay();
-            renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
+            rerenderGrid[0].run();
         }), PortalUi.weighted());
         Button fullWeek = smallGhost("Show full week", () -> {
             dayFilter[0] = 0;
-            renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
+            rerenderGrid[0].run();
         });
         LinearLayout.LayoutParams fullParams = PortalUi.weighted();
         fullParams.leftMargin = host.dp(8);
@@ -282,8 +288,7 @@ final class ParityScreens {
                             query[0] = "";
                             dayFilter[0] = 0;
                             search.setText("");
-                            renderTimetableGrid(dynamic, data,
-                                    query[0], dayFilter[0]);
+                            rerenderGrid[0].run();
                         }),
                 refreshButton("timetable")));
         search.addTextChangedListener(new android.text.TextWatcher() {
@@ -292,15 +297,58 @@ final class ParityScreens {
             @Override public void onTextChanged(CharSequence s,
                     int start, int before, int count) {
                 query[0] = s == null ? "" : s.toString();
-                renderTimetableGrid(dynamic, data, query[0],
-                        dayFilter[0]);
+                rerenderGrid[0].run();
             }
             @Override public void afterTextChanged(
                     android.text.Editable s) { }
         });
+        rerenderGrid[0] = () -> renderTimetableGrid(dynamic,
+                scopedTimetable(data, yearId[0], termId[0]),
+                query[0], dayFilter[0],
+                joinMeta(optionLabel(data.terms, termId[0]),
+                        optionLabel(data.years, yearId[0])));
+        AdapterView.OnItemSelectedListener scopeListener =
+                new AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            AdapterView<?> parent, View view,
+                            int position, long id) {
+                        int yearIndex = yearSpinner
+                                .getSelectedItemPosition() - 1;
+                        yearId[0] = yearIndex >= 0
+                                && yearIndex < data.years.size()
+                                ? data.years.get(yearIndex)[0] : null;
+                        int termIndex = termSpinner
+                                .getSelectedItemPosition() - 1;
+                        termId[0] = termIndex >= 0
+                                && termIndex < data.terms.size()
+                                ? data.terms.get(termIndex)[0] : null;
+                        rerenderGrid[0].run();
+                    }
+                    @Override public void onNothingSelected(
+                            AdapterView<?> parent) { }
+                };
+        yearSpinner.setOnItemSelectedListener(scopeListener);
+        termSpinner.setOnItemSelectedListener(scopeListener);
+        Button downloadPdf = PortalUi.downloadButton(host,
+                "Download timetable PDF", BrandTokens.DOWNLOAD_ROSE);
+        downloadPdf.setOnClickListener(view -> exportTimetablePdf(
+                scopedTimetable(data, yearId[0], termId[0]),
+                query[0], dayFilter[0],
+                joinMeta(optionLabel(data.terms, termId[0]),
+                        optionLabel(data.years, yearId[0]))));
+        PortalUi.topMargin(downloadPdf, 12);
+        strip.addView(downloadPdf);
+        TextView exportNote = PortalUi.muted(host,
+                "The PDF is generated on this device from the synced "
+                        + "timetable and works without internet. "
+                        + "Editing, publishing and emailing the "
+                        + "timetable stay in the school portal.");
+        exportNote.setTextSize(12);
+        PortalUi.topMargin(exportNote, 8);
+        strip.addView(exportNote);
         body.addView(strip);
         body.addView(dynamic);
-        renderTimetableGrid(dynamic, data, query[0], dayFilter[0]);
+        rerenderGrid[0].run();
 
         // Editing is manager work in the portal and is never queued
         // offline: exact Step headings, honest online-only labels.
@@ -319,11 +367,11 @@ final class ParityScreens {
                             + "weekdays down, breaks highlighted, rooms "
                             + "and class details included.",
                     "timetable"));
-            body.addView(onlineOnlyCard(null, "Publish and export",
-                    "Publishing the timetable and exporting it for "
-                            + "print are done in the school portal; "
-                            + "this device shows the published copy "
-                            + "from the last sync.",
+            body.addView(onlineOnlyCard(null, "Publish timetable",
+                    "Publishing is done in the school portal; this "
+                            + "device shows the published copy from "
+                            + "the last sync and can download it as "
+                            + "a PDF above without internet.",
                     "timetable"));
         } else {
             body.addView(onlineOnlyCard(null, "Timetable editing",
@@ -337,26 +385,11 @@ final class ParityScreens {
 
     private void renderTimetableGrid(LinearLayout dynamic,
                                      TimetableData data, String query,
-                                     int dayFilter) {
+                                     int dayFilter, String scopeLabel) {
         dynamic.removeAllViews();
-        String needle = query == null ? ""
-                : query.trim().toLowerCase(java.util.Locale.UK);
         java.util.List<com.mukuyujuniorschool.portal.structured
                 .TimetableEntryEntity> visible =
-                new ArrayList<com.mukuyujuniorschool.portal.structured
-                        .TimetableEntryEntity>();
-        for (com.mukuyujuniorschool.portal.structured
-                .TimetableEntryEntity e : data.entries) {
-            if (dayFilter != 0 && e.dayOfWeek != dayFilter) continue;
-            if (!needle.isEmpty()) {
-                String haystack = (joinMeta(data.subjects.get(e.subjectId),
-                        data.classes.get(e.id),
-                        data.teachers.get(e.teacherUserId), e.room)
-                        ).toLowerCase(java.util.Locale.UK);
-                if (!haystack.contains(needle)) continue;
-            }
-            visible.add(e);
-        }
+                visibleTimetableEntries(data, query, dayFilter);
         int covered = 0;
         int[] perDay = new int[6];
         java.util.Set<String> rooms = new java.util.HashSet<String>();
@@ -411,8 +444,7 @@ final class ParityScreens {
         LinearLayout card = PortalUi.shadowCard(host);
         TextView title = PortalUi.cardTitle(host, "Weekly master timetable");
         card.addView(title);
-        String periodLabel = joinMeta(host.selection.termLabel,
-                host.selection.yearLabel);
+        String periodLabel = scopeLabel == null ? "" : scopeLabel;
         TextView sub = PortalUi.muted(host, visible.size()
                 + " scheduled block(s) covering " + covered + " period(s)"
                 + (periodLabel.isEmpty() ? "" : " \u00b7 " + periodLabel));
@@ -420,17 +452,23 @@ final class ParityScreens {
         card.addView(sub);
         if (data.periods.isEmpty()) {
             TextView empty = PortalUi.muted(host,
-                    "Nothing is scheduled yet. No bell periods have "
-                            + "synced to this device yet; sync online, "
-                            + "then the timetable is available without "
-                            + "internet.");
+                    "Nothing is scheduled yet for "
+                            + (periodLabel.isEmpty()
+                                    ? "this selection" : periodLabel)
+                            + ". No bell periods for it are on this "
+                            + "device; choose All years / All terms, "
+                            + "or sync online, then the timetable is "
+                            + "available without internet.");
             PortalUi.topMargin(empty, 12);
             card.addView(empty);
         } else if (data.entries.isEmpty()) {
             TextView empty = PortalUi.muted(host,
-                    "No lessons are scheduled yet. Bell periods are "
-                            + "on this device; lessons appear here "
-                            + "after they are published and synced.");
+                    "No lessons are scheduled yet for "
+                            + (periodLabel.isEmpty()
+                                    ? "this selection" : periodLabel)
+                            + ". Bell periods are on this device; "
+                            + "lessons appear here after they are "
+                            + "published and synced.");
             PortalUi.topMargin(empty, 12);
             card.addView(empty);
         } else if (visible.isEmpty()) {
@@ -440,78 +478,19 @@ final class ParityScreens {
             card.addView(empty);
         } else {
             // Weekly grid: days down, bell periods across (portal
-            // sheet). Breaks are their own labelled columns.
-            String[] headers = new String[data.periods.size() + 1];
-            headers[0] = "Day";
-            java.util.Map<String, Integer> periodIndex =
-                    new java.util.LinkedHashMap<String, Integer>();
-            for (int i = 0; i < data.periods.size(); i++) {
-                com.mukuyujuniorschool.portal.structured
-                        .TimetablePeriodEntity p = data.periods.get(i);
-                periodIndex.put(p.id, i);
-                String label = p.label == null || p.label.trim().isEmpty()
-                        ? "Period " + (i + 1) : p.label.trim();
-                String times = joinMeta(p.startTime, p.endTime)
-                        .replace(" \u00b7 ", "\u2013");
-                headers[i + 1] = times.isEmpty()
-                        ? label : label + "\n" + times;
-            }
-            String[] shortDays = {"Mo", "Tu", "We", "Th", "Fr"};
-            List<String[]> rows = new ArrayList<String[]>();
-            for (int day = 1; day <= 5; day++) {
-                if (dayFilter != 0 && day != dayFilter) continue;
-                String[] row = new String[headers.length];
-                row[0] = shortDays[day - 1];
-                for (int i = 0; i < data.periods.size(); i++) {
-                    com.mukuyujuniorschool.portal.structured
-                            .TimetablePeriodEntity p = data.periods.get(i);
-                    if (p.isBreak) {
-                        row[i + 1] = p.label == null
-                                || p.label.trim().isEmpty()
-                                ? "Break" : p.label.trim();
-                        continue;
-                    }
-                    StringBuilder cell = new StringBuilder();
-                    for (com.mukuyujuniorschool.portal.structured
-                            .TimetableEntryEntity e : visible) {
-                        if (e.dayOfWeek != day) continue;
-                        Integer startBox = periodIndex.get(e.periodId);
-                        if (startBox == null) continue;
-                        int start = startBox;
-                        int span = Math.max(1, e.blockLength);
-                        // A double/triple lesson covers every period
-                        // it spans: later cells say so instead of
-                        // looking free (portal linked blocks).
-                        boolean startsHere = start == i;
-                        boolean continuesHere = i > start
-                                && i < start + span;
-                        if (!startsHere && !continuesHere) continue;
-                        if (cell.length() > 0) cell.append("\n\u2014\n");
-                        String subject = data.subjects.get(e.subjectId);
-                        cell.append(subject == null ? "Lesson" : subject);
-                        if (continuesHere) {
-                            cell.append("\n(continues)");
-                            continue;
-                        }
-                        String who = joinMeta(data.classes.get(e.id),
-                                initials(data.teachers.get(
-                                        e.teacherUserId)),
-                                e.room == null || e.room.trim().isEmpty()
-                                        ? null : e.room.trim());
-                        if (!who.isEmpty()) cell.append("\n").append(who);
-                        if (e.blockLength > 1) {
-                            cell.append("\n").append(e.blockLength == 2
-                                    ? "Double" : "Triple")
-                                    .append(" \u00b7 ")
-                                    .append(e.blockLength)
-                                    .append(" periods");
-                        }
-                        if (e.locked) cell.append("\nPinned");
-                    }
-                    row[i + 1] = cell.toString();
-                }
-                rows.add(row);
-            }
+            // sheet), from the same matrix the PDF export writes.
+            java.util.List<com.mukuyujuniorschool.portal.parity
+                    .TimetableGrid.Period> gridPeriods =
+                    gridPeriods(data);
+            java.util.List<com.mukuyujuniorschool.portal.parity
+                    .TimetableGrid.Entry> gridEntries =
+                    gridEntries(data, visible);
+            com.mukuyujuniorschool.portal.parity.TimetableGrid.Grid
+                    grid = com.mukuyujuniorschool.portal.parity
+                            .TimetableGrid.build(gridPeriods,
+                                    gridEntries, dayFilter, false);
+            String[] headers = grid.headers;
+            List<String[]> rows = grid.rows;
             // Height follows the tallest cell per day so empty
             // days do not leave a tall blank box under the grid.
             int tableHeight = 48;
@@ -538,7 +517,8 @@ final class ParityScreens {
             // Portal conflict/validation, computed from the synced
             // replica: overlapping blocks sharing a teacher, class
             // or room. Read-only here; fixing stays in the portal.
-            int conflicts = timetableConflicts(visible, periodIndex);
+            int conflicts = com.mukuyujuniorschool.portal.parity
+                    .TimetableGrid.conflicts(gridPeriods, gridEntries);
             TextView validation = PortalUi.muted(host, conflicts == 0
                     ? "No teacher, class or room conflicts in this "
                             + "view."
@@ -556,48 +536,211 @@ final class ParityScreens {
         dynamic.addView(card);
     }
 
-    /**
-     * Overlapping timetable blocks sharing a teacher, class
-     * (grade + stream) or room. Span-aware via blockLength;
-     * entries whose period is not synced are skipped, not guessed.
-     */
-    private static int timetableConflicts(
-            java.util.List<com.mukuyujuniorschool.portal.structured
-                    .TimetableEntryEntity> entries,
-            java.util.Map<String, Integer> periodIndex) {
-        int conflicts = 0;
-        for (int a = 0; a < entries.size(); a++) {
-            com.mukuyujuniorschool.portal.structured
-                    .TimetableEntryEntity first = entries.get(a);
-            Integer firstStart = periodIndex.get(first.periodId);
-            if (firstStart == null) continue;
-            int firstEnd = firstStart + Math.max(1, first.blockLength);
-            for (int b = a + 1; b < entries.size(); b++) {
-                com.mukuyujuniorschool.portal.structured
-                        .TimetableEntryEntity second = entries.get(b);
-                if (second.dayOfWeek != first.dayOfWeek) continue;
-                Integer secondStart = periodIndex.get(second.periodId);
-                if (secondStart == null) continue;
-                int secondEnd = secondStart
-                        + Math.max(1, second.blockLength);
-                if (firstStart >= secondEnd
-                        || secondStart >= firstEnd) continue;
-                boolean sameTeacher = first.teacherUserId != null
-                        && first.teacherUserId.equals(
-                                second.teacherUserId);
-                boolean sameClass = first.gradeId != null
-                        && first.gradeId.equals(second.gradeId)
-                        && java.util.Objects.equals(first.streamId,
-                                second.streamId);
-                boolean sameRoom = first.room != null
-                        && !first.room.trim().isEmpty()
-                        && second.room != null
-                        && first.room.trim().equalsIgnoreCase(
-                                second.room.trim());
-                if (sameTeacher || sameClass || sameRoom) conflicts++;
+    /** Id when it is one of the synced options, else null (All). */
+    private static String optionId(List<String[]> options, String id) {
+        if (id != null) {
+            for (String[] option : options) {
+                if (id.equals(option[0])) return id;
             }
         }
-        return conflicts;
+        return null;
+    }
+
+    private static int optionIndex(List<String[]> options, String id) {
+        if (id != null) {
+            for (int i = 0; i < options.size(); i++) {
+                if (id.equals(options.get(i)[0])) return i + 1;
+            }
+        }
+        return 0;
+    }
+
+    private static String optionLabel(List<String[]> options, String id) {
+        if (id != null) {
+            for (String[] option : options) {
+                if (id.equals(option[0])) return option[1];
+            }
+        }
+        return null;
+    }
+
+    /** Year/term-filtered copy; label maps are shared, rows are not. */
+    private static TimetableData scopedTimetable(TimetableData data,
+                                                 String yearId,
+                                                 String termId) {
+        TimetableData scoped = new TimetableData();
+        scoped.subjects.putAll(data.subjects);
+        scoped.classes.putAll(data.classes);
+        scoped.teachers.putAll(data.teachers);
+        scoped.years.addAll(data.years);
+        scoped.terms.addAll(data.terms);
+        scoped.schoolName = data.schoolName;
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetablePeriodEntity period : data.periods) {
+            if (com.mukuyujuniorschool.portal.parity.TimetableGrid
+                    .inScope(yearId, termId, period.yearId,
+                            period.termId)) {
+                scoped.periods.add(period);
+            }
+        }
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity entry : data.entries) {
+            if (com.mukuyujuniorschool.portal.parity.TimetableGrid
+                    .inScope(yearId, termId, entry.yearId, entry.termId)) {
+                scoped.entries.add(entry);
+            }
+        }
+        return scoped;
+    }
+
+    private static java.util.List<com.mukuyujuniorschool.portal
+            .structured.TimetableEntryEntity> visibleTimetableEntries(
+                    TimetableData data, String query, int dayFilter) {
+        String needle = query == null ? ""
+                : query.trim().toLowerCase(java.util.Locale.UK);
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity> visible =
+                new ArrayList<com.mukuyujuniorschool.portal.structured
+                        .TimetableEntryEntity>();
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity e : data.entries) {
+            if (dayFilter != 0 && e.dayOfWeek != dayFilter) continue;
+            if (!needle.isEmpty()) {
+                String haystack = (joinMeta(data.subjects.get(e.subjectId),
+                        data.classes.get(e.id),
+                        data.teachers.get(e.teacherUserId), e.room)
+                        ).toLowerCase(java.util.Locale.UK);
+                if (!haystack.contains(needle)) continue;
+            }
+            visible.add(e);
+        }
+        return visible;
+    }
+
+    private static java.util.List<com.mukuyujuniorschool.portal.parity
+            .TimetableGrid.Period> gridPeriods(TimetableData data) {
+        java.util.List<com.mukuyujuniorschool.portal.parity
+                .TimetableGrid.Period> periods =
+                new ArrayList<com.mukuyujuniorschool.portal.parity
+                        .TimetableGrid.Period>();
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetablePeriodEntity p : data.periods) {
+            com.mukuyujuniorschool.portal.parity.TimetableGrid.Period
+                    period = new com.mukuyujuniorschool.portal.parity
+                            .TimetableGrid.Period();
+            period.id = p.id;
+            period.label = p.label;
+            period.startTime = p.startTime;
+            period.endTime = p.endTime;
+            period.isBreak = p.isBreak;
+            periods.add(period);
+        }
+        return periods;
+    }
+
+    private static java.util.List<com.mukuyujuniorschool.portal.parity
+            .TimetableGrid.Entry> gridEntries(
+                    TimetableData data,
+                    java.util.List<com.mukuyujuniorschool.portal
+                            .structured.TimetableEntryEntity> entries) {
+        java.util.List<com.mukuyujuniorschool.portal.parity
+                .TimetableGrid.Entry> out =
+                new ArrayList<com.mukuyujuniorschool.portal.parity
+                        .TimetableGrid.Entry>();
+        for (com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity e : entries) {
+            com.mukuyujuniorschool.portal.parity.TimetableGrid.Entry
+                    entry = new com.mukuyujuniorschool.portal.parity
+                            .TimetableGrid.Entry();
+            entry.id = e.id;
+            entry.dayOfWeek = e.dayOfWeek;
+            entry.periodId = e.periodId;
+            entry.subject = data.subjects.get(e.subjectId);
+            entry.classLabel = data.classes.get(e.id);
+            entry.teacherName = data.teachers.get(e.teacherUserId);
+            entry.teacherId = e.teacherUserId;
+            entry.gradeId = e.gradeId;
+            entry.streamId = e.streamId;
+            entry.room = e.room;
+            entry.blockLength = e.blockLength;
+            entry.locked = e.locked;
+            out.add(entry);
+        }
+        return out;
+    }
+
+    /**
+     * Offline timetable PDF: the same weekly grid on screen (year,
+     * term, search and day filters applied), landscape A4, saved to
+     * Downloads. No lessons in view means no blank PDF.
+     */
+    private void exportTimetablePdf(final TimetableData data,
+                                    String query, int dayFilter,
+                                    String scopeLabel) {
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .TimetableEntryEntity> visible =
+                visibleTimetableEntries(data, query, dayFilter);
+        if (data.periods.isEmpty() || visible.isEmpty()) {
+            host.showMessage("No timetable lessons are in this view "
+                    + "to download. Choose a year and term with a "
+                    + "published timetable, or clear the search.");
+            return;
+        }
+        java.util.List<com.mukuyujuniorschool.portal.parity
+                .TimetableGrid.Period> periods = gridPeriods(data);
+        java.util.List<com.mukuyujuniorschool.portal.parity
+                .TimetableGrid.Entry> entries =
+                gridEntries(data, visible);
+        com.mukuyujuniorschool.portal.parity.TimetableGrid.Grid grid =
+                com.mukuyujuniorschool.portal.parity.TimetableGrid
+                        .build(periods, entries, dayFilter, true);
+        int conflicts = com.mukuyujuniorschool.portal.parity
+                .TimetableGrid.conflicts(periods, entries);
+        List<String> footer = new ArrayList<String>();
+        footer.add(conflicts == 0
+                ? "No teacher, class or room conflicts in this view."
+                : conflicts + (conflicts == 1
+                        ? " possible conflict" : " possible conflicts")
+                        + " in this view (same teacher, class or room "
+                        + "overlapping).");
+        footer.add("Generated offline from the timetable synced to "
+                + "this device.");
+        List<String> headers = new ArrayList<String>();
+        for (String header : grid.headers) {
+            headers.add(header.replace("\n", " "));
+        }
+        final com.mukuyujuniorschool.portal.reports.MarkListFileWriter
+                .Sheet sheet = com.mukuyujuniorschool.portal.parity
+                        .ExportSheets.sheet(data.schoolName,
+                                "Weekly master timetable",
+                                joinMeta(scopeLabel,
+                                        visible.size()
+                                                + " scheduled block(s)"),
+                                "Timetable", true, headers, grid.rows,
+                                footer);
+        final String fileName = "timetable"
+                + (scopeLabel == null || scopeLabel.isEmpty() ? ""
+                        : "-" + com.mukuyujuniorschool.portal.parity
+                                .ExportSheets.slug(scopeLabel))
+                + ".pdf";
+        new Thread(() -> {
+            try {
+                java.io.File file = com.mukuyujuniorschool.portal
+                        .reports.MarkListFileWriter.writePdf(host, sheet,
+                                fileName);
+                com.mukuyujuniorschool.portal.reports.ReportFileActions
+                        .saveToDownloads(host, file, fileName,
+                                com.mukuyujuniorschool.portal.parity
+                                        .ExportSheets.MIME_PDF);
+                host.runOnUiThread(() -> host.showMessage(
+                        "Timetable PDF downloaded to Downloads/"
+                                + "Mukuyu Junior School."));
+            } catch (Exception failure) {
+                host.runOnUiThread(() -> host.showMessage(
+                        "Timetable PDF could not be saved: "
+                                + failure.getMessage()));
+            }
+        }).start();
     }
 
     private static int todayTimetableDay() {
@@ -1777,7 +1920,10 @@ final class ParityScreens {
             AnalysisAnalytics.Result result) {
         return result.termLabel + " · " + result.yearLabel + " · "
                 + (state.examId == null ? "Average of CATs"
-                        : result.examLabel);
+                        : result.examLabel)
+                + " · Ranked by "
+                + ("points".equals(state.rankingMode)
+                        ? "total subject points" : "total marks");
     }
 
     private LinearLayout analysisDownloadPanel(
@@ -1862,30 +2008,110 @@ final class ParityScreens {
     private View analysisDownloadButton(final AnalysisState state,
             final AnalysisAnalytics.Result result,
             final List<AnalysisAnalytics.LearnerRowOut> previewRows) {
-        if (!"merit-csv".equals(state.format)) {
-            // Honest online-only: no native merit PDF/Excel generator
-            // in this tranche; never a fake download button.
-            TextView note = PortalUi.muted(host,
-                    state.formatLabel() + " is generated in the school "
-                            + "portal for now. Choose Merit list · CSV "
-                            + "in Selections to download from this "
-                            + "device, or open Analysis online for PDF "
-                            + "and Excel.");
-            note.setBackground(PortalUi.rounded(BrandTokens.PAPER,
-                    BrandTokens.LINE, PortalUi.RADIUS_MD, host));
-            note.setPadding(host.dp(12), host.dp(12), host.dp(12),
-                    host.dp(12));
-            PortalUi.topMargin(note, 16);
-            return note;
-        }
+        // Every portal format downloads on device now: PDF formats
+        // and Merit list Excel are generated from the same matrix
+        // the Preview tab shows; CSV keeps its existing writer.
         Button download = PortalUi.downloadButton(host,
                 "Download " + state.formatLabel(),
                 BrandTokens.DOWNLOAD_GREEN);
         download.setEnabled(!previewRows.isEmpty());
-        download.setOnClickListener(view -> exportMeritCsv(state, result,
-                previewRows));
+        if (previewRows.isEmpty()) download.setAlpha(0.5f);
+        download.setOnClickListener(view -> {
+            if ("merit-csv".equals(state.format)) {
+                exportMeritCsv(state, result, previewRows);
+            } else {
+                exportAnalysisFile(state, result, previewRows);
+            }
+        });
         PortalUi.topMargin(download, 16);
         return download;
+    }
+
+    /**
+     * Offline Analysis PDF / Excel (.xlsx): paginated A4 in the
+     * applied orientation, or a real workbook, saved to Downloads.
+     * Analytics footer lines follow the applied include-analytics
+     * setting; missing marks stay dash, never zero.
+     */
+    private void exportAnalysisFile(AnalysisState state,
+            AnalysisAnalytics.Result result,
+            List<AnalysisAnalytics.LearnerRowOut> previewRows) {
+        String extension = com.mukuyujuniorschool.portal.parity
+                .ExportSheets.extensionFor(state.format);
+        if (extension == null || previewRows.isEmpty()) {
+            host.showMessage("Nothing to download for this selection "
+                    + "yet.");
+            return;
+        }
+        AnalysisMatrix matrix = analysisMatrix(state, result,
+                previewRows);
+        List<String> footer = null;
+        if (state.includeAnalytics) {
+            List<String> kpiLines = new ArrayList<String>();
+            if (result.kpiTiles != null) {
+                for (OverviewAnalytics.Tile tile : result.kpiTiles) {
+                    kpiLines.add(joinMeta(tile.title, tile.value));
+                }
+            }
+            footer = com.mukuyujuniorschool.portal.parity.ExportSheets
+                    .analyticsLines(kpiLines, result.subjectMeans,
+                            result.streamMeans);
+            // Subject positions follow the position-by selector,
+            // exactly as previewed in the Preview tab.
+            footer.addAll(AnalysisAnalytics
+                    .subjectPositionLines(result));
+        }
+        final com.mukuyujuniorschool.portal.reports.MarkListFileWriter
+                .Sheet sheet = com.mukuyujuniorschool.portal.parity
+                        .ExportSheets.sheet(null, state.formatLabel(),
+                                joinMeta(result.gradeName,
+                                        state.streamId == null
+                                                ? "All streams"
+                                                : result.streamName,
+                                        meritPeriod(state, result),
+                                        previewRows.size()
+                                                + " learners"),
+                                "Merit list",
+                                !"portrait".equals(state.orientation),
+                                matrix.headers, matrix.rows, footer);
+        final String fileName = slug(result.gradeName) + "-"
+                + slug(state.examId == null ? "average"
+                        : result.examLabel)
+                + "-merit-list." + extension;
+        final String mime = com.mukuyujuniorschool.portal.parity
+                .ExportSheets.mimeFor(state.format);
+        final boolean pdf = "pdf".equals(extension);
+        new Thread(() -> {
+            try {
+                java.io.File file;
+                if (pdf) {
+                    file = com.mukuyujuniorschool.portal.reports
+                            .MarkListFileWriter.writePdf(host, sheet,
+                                    fileName);
+                } else {
+                    file = com.mukuyujuniorschool.portal.reports
+                            .ReportFileActions.reportFile(host, fileName);
+                    java.io.FileOutputStream out =
+                            new java.io.FileOutputStream(file);
+                    try {
+                        out.write(com.mukuyujuniorschool.portal.reports
+                                .MarkListFileWriter.xlsxBytes(sheet));
+                    } finally {
+                        out.close();
+                    }
+                }
+                com.mukuyujuniorschool.portal.reports.ReportFileActions
+                        .saveToDownloads(host, file, fileName, mime);
+                host.runOnUiThread(() -> host.showMessage(
+                        state.formatLabel() + " downloaded with "
+                                + previewRows.size() + " learners to "
+                                + "Downloads/Mukuyu Junior School."));
+            } catch (Exception failure) {
+                host.runOnUiThread(() -> host.showMessage(
+                        state.formatLabel() + " could not be saved: "
+                                + failure.getMessage()));
+            }
+        }).start();
     }
 
     private void exportMeritCsv(AnalysisState state,
@@ -2019,6 +2245,21 @@ final class ParityScreens {
         PortalUi.topMargin(review, 12);
         trendCard.addView(review);
         analytics.addView(trendCard);
+        // Subject positions (ranked by the position-by selector);
+        // the same lines ride the PDF/XLSX analytics footer.
+        LinearLayout positionsCard = analysisSubCard(null, true);
+        TextView positionsTitle = PortalUi.bodySemibold(host,
+                "Subject positions");
+        positionsTitle.setTextColor(BrandTokens.NAVY);
+        positionsCard.addView(positionsTitle);
+        for (String line : AnalysisAnalytics
+                .subjectPositionLines(result)) {
+            TextView positionLine = PortalUi.muted(host, line);
+            positionLine.setTextSize(12);
+            PortalUi.topMargin(positionLine, 4);
+            positionsCard.addView(positionLine);
+        }
+        analytics.addView(positionsCard);
         panel.addView(analytics);
 
         TextView rowsTitle = PortalUi.serifHeading(host,
@@ -2054,87 +2295,107 @@ final class ParityScreens {
                 0xFF9A3412));
         panel.addView(key);
 
-        List<String> headers = new ArrayList<String>();
-        headers.add("Pos");
-        headers.add("No.");
-        headers.add("Admission");
-        headers.add("Learner");
-        headers.add("Stream");
-        for (OverviewAnalytics.NamedRow subject : result.subjects) {
-            headers.add(subject.shortLabel());
-        }
-        headers.add(points ? "Total points" : "Mean");
-        if (!points) headers.add("Total points");
-        headers.add("Total marks");
-        if (!pointsOnly) headers.add("Level / pts");
-        List<String[]> rows = new ArrayList<String[]>();
-        for (AnalysisAnalytics.LearnerRowOut row : previewRows) {
-            List<String> cells = new ArrayList<String>();
-            cells.add(row.position == 0 ? "—"
-                    : Integer.toString(row.position));
-            cells.add(row.board.learner.roll == null ? ""
-                    : row.board.learner.roll);
-            cells.add(row.board.learner.admissionNumber == null
-                    || row.board.learner.admissionNumber.isEmpty()
-                    ? "—" : row.board.learner.admissionNumber);
-            cells.add(row.board.learner.name);
-            cells.add(row.board.streamName == null ? ""
-                    : row.board.streamName);
-            for (int i = 0; i < row.subjectScores.size(); i++) {
-                Double score = row.subjectScores.get(i);
-                if (score == null) {
-                    cells.add("—");
-                    continue;
-                }
-                String label = String.format(Locale.US, "%.0f", score);
-                if ("points-pdf".equals(state.format)) {
-                    if (state.includeLevels) {
-                        label += "·" + (row.subjectLevels.get(i) == null
-                                ? "—" : row.subjectLevels.get(i));
-                    }
-                    if (state.includePoints) {
-                        label += "·" + (row.subjectPoints.get(i) == null
-                                ? "—" : row.subjectPoints.get(i) + "p");
-                    }
-                } else if (pointsOnly) {
-                    label += "·" + (row.subjectPoints.get(i) == null
-                            ? "—" : row.subjectPoints.get(i) + "p");
-                } else if ("subject-levels-pdf".equals(state.format)) {
-                    label = (state.examId == null ? label
-                            : trimScore(score)) + " · "
-                            + (row.subjectLevels.get(i) == null ? "—"
-                                    : row.subjectLevels.get(i));
-                } else if (state.examId != null) {
-                    label = trimScore(score);
-                }
-                cells.add(label);
-            }
-            if (points) {
-                cells.add(row.totalPoints == null ? "—"
-                        : Integer.toString(row.totalPoints));
-            } else {
-                cells.add(OverviewAnalytics.fmt(row.value));
-                cells.add(row.totalPoints == null ? "—"
-                        : Integer.toString(row.totalPoints));
-            }
-            cells.add(AnalysisAnalytics.fmtDigits(row.totalMarks, 0));
-            if (!pointsOnly) {
-                cells.add(points
-                        ? (row.board.level == null ? "—"
-                                : row.board.level) + " · "
-                                + (row.board.levelPoints == null ? "—"
-                                        : row.board.levelPoints)
-                                + " pts"
-                        : row.board.level == null ? "—"
-                                : row.board.level);
-            }
-            rows.add(cells.toArray(new String[cells.size()]));
-        }
+        AnalysisMatrix matrix = analysisMatrix(state, result,
+                previewRows);
+        List<String> headers = matrix.headers;
+        List<String[]> rows = matrix.rows;
         panel.addView(table(headers.toArray(new String[headers.size()]),
                 rows), new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         host.dp(Math.min(560, 72 + rows.size() * 48))));
         return panel;
+    }
+
+    /** Preview/download matrix: one definition for both. */
+    private static final class AnalysisMatrix {
+        final List<String> headers = new ArrayList<String>();
+        final List<String[]> rows = new ArrayList<String[]>();
+    }
+
+    private AnalysisMatrix analysisMatrix(AnalysisState state,
+            AnalysisAnalytics.Result result,
+            List<AnalysisAnalytics.LearnerRowOut> previewRows) {
+        boolean points = "points-pdf".equals(state.format)
+                || "points-only-pdf".equals(state.format);
+        boolean pointsOnly = "points-only-pdf".equals(state.format);
+        AnalysisMatrix matrix = new AnalysisMatrix();
+    
+    matrix.headers.add("Pos");
+    matrix.headers.add("No.");
+    matrix.headers.add("Admission");
+    matrix.headers.add("Learner");
+    matrix.headers.add("Stream");
+    for (OverviewAnalytics.NamedRow subject : result.subjects) {
+        matrix.headers.add(subject.shortLabel());
+    }
+    matrix.headers.add(points ? "Total points" : "Mean");
+    if (!points) matrix.headers.add("Total points");
+    matrix.headers.add("Total marks");
+    if (!pointsOnly) matrix.headers.add("Level / pts");
+    
+    for (AnalysisAnalytics.LearnerRowOut row : previewRows) {
+        List<String> cells = new ArrayList<String>();
+        cells.add(row.position == 0 ? "—"
+                : Integer.toString(row.position));
+        cells.add(row.board.learner.roll == null ? ""
+                : row.board.learner.roll);
+        cells.add(row.board.learner.admissionNumber == null
+                || row.board.learner.admissionNumber.isEmpty()
+                ? "—" : row.board.learner.admissionNumber);
+        cells.add(row.board.learner.name);
+        cells.add(row.board.streamName == null ? ""
+                : row.board.streamName);
+        for (int i = 0; i < row.subjectScores.size(); i++) {
+            Double score = row.subjectScores.get(i);
+            if (score == null) {
+                cells.add("—");
+                continue;
+            }
+            String label = String.format(Locale.US, "%.0f", score);
+            if ("points-pdf".equals(state.format)) {
+                if (state.includeLevels) {
+                    label += "·" + (row.subjectLevels.get(i) == null
+                            ? "—" : row.subjectLevels.get(i));
+                }
+                if (state.includePoints) {
+                    label += "·" + (row.subjectPoints.get(i) == null
+                            ? "—" : row.subjectPoints.get(i) + "p");
+                }
+            } else if (pointsOnly) {
+                label += "·" + (row.subjectPoints.get(i) == null
+                        ? "—" : row.subjectPoints.get(i) + "p");
+            } else if ("subject-levels-pdf".equals(state.format)) {
+                label = (state.examId == null ? label
+                        : trimScore(score)) + " · "
+                        + (row.subjectLevels.get(i) == null ? "—"
+                                : row.subjectLevels.get(i));
+            } else if (state.examId != null) {
+                label = trimScore(score);
+            }
+            cells.add(label);
+        }
+        if (points) {
+            cells.add(row.totalPoints == null ? "—"
+                    : Integer.toString(row.totalPoints));
+        } else {
+            cells.add(OverviewAnalytics.fmt(row.value));
+            cells.add(row.totalPoints == null ? "—"
+                    : Integer.toString(row.totalPoints));
+        }
+        cells.add(AnalysisAnalytics.fmtDigits(row.totalMarks, 0));
+        if (!pointsOnly) {
+            cells.add(points
+                    ? (row.board.level == null ? "—"
+                            : row.board.level) + " · "
+                            + (row.board.levelPoints == null ? "—"
+                                    : row.board.levelPoints)
+                            + " pts"
+                    : row.board.level == null ? "—"
+                            : row.board.level);
+        }
+        matrix.rows.add(cells.toArray(new String[cells.size()]));
+    }
+        return matrix;
     }
 
     private void printAnalysis(AnalysisState state,
@@ -3771,19 +4032,21 @@ final class ParityScreens {
                         + "sent automatically.",
                 "Open events",
                 () -> host.selectRoute(ShellRoutes.EVENTS, true)));
+        final LinearLayout[] depthHolders = new LinearLayout[5];
         if (admin) {
-            LinearLayout section = unavailableSection(
+            LinearLayout section = serviceSection(
                     "05 \u00b7 RESTRICTED STAFF RECORDS",
                     "Guardian contacts and communication log",
                     "Contact details are limited to administrators "
                             + "and assigned class teachers; not "
-                            + "included in family portals or reports. "
-                            + "Contact details and the communication "
-                            + "log stay in the school portal.");
+                            + "included in family portals or reports.",
+                    null, null);
             guardiansSub[0] = PortalUi.muted(host, "");
             guardiansSub[0].setTextSize(12);
             PortalUi.topMargin(guardiansSub[0], 6);
-            section.addView(guardiansSub[0], 3);
+            section.addView(guardiansSub[0]);
+            depthHolders[0] = depthHolder(section);
+            depthLoading(depthHolders[0]);
             body.addView(section);
         }
         body.addView(serviceSection("06 \u00b7 FAMILY ENGAGEMENT",
@@ -3794,39 +4057,56 @@ final class ParityScreens {
                 "Open meeting requests",
                 () -> host.selectRoute(ShellRoutes.MEETINGS, true)));
         if (host.isStaff()) {
-            body.addView(unavailableSection("07 \u00b7 STAFF SUPPORT",
+            LinearLayout section = serviceSection(
+                    "07 \u00b7 STAFF SUPPORT",
                     "Staff absence requests",
                     "Requests are separate from timetable "
                             + "availability; approval does not "
                             + "automatically arrange cover or alter a "
-                            + "published schedule. Absence requests "
-                            + "are not part of offline sync yet."));
+                            + "published schedule.",
+                    null, null);
+            depthHolders[1] = depthHolder(section);
+            depthLoading(depthHolders[1]);
+            addOnlineOnlyFooter(section);
+            body.addView(section);
         }
         if (admin) {
-            body.addView(unavailableSection(
+            LinearLayout followUp = serviceSection(
                     "08 \u00b7 RESTRICTED LEARNER SUPPORT",
                     "Internal follow-up log",
                     "Confidential notes are currently visible only "
                             + "to super admin/deputy super admin; they "
                             + "are not shared to families or report "
-                            + "cards. They stay in the school portal."));
-            body.addView(unavailableSection(
+                            + "cards.",
+                    null, null);
+            depthHolders[2] = depthHolder(followUp);
+            depthLoading(depthHolders[2]);
+            addOnlineOnlyFooter(followUp);
+            body.addView(followUp);
+            LinearLayout emergency = serviceSection(
                     "09 \u00b7 EMERGENCY READINESS",
                     "Emergency contact & critical health note",
                     "Optional and short; restricted to "
                             + "administrators and the learner\u2019s "
                             + "assigned class teacher. Not part of "
-                            + "the general learner record. Emergency "
-                            + "and health records stay in the school "
-                            + "portal and are never shown from a stale "
-                            + "offline copy."));
-            body.addView(unavailableSection("10 \u00b7 GOVERNANCE",
+                            + "the general learner record.",
+                    null, null);
+            depthHolders[3] = depthHolder(emergency);
+            depthLoading(depthHolders[3]);
+            addOnlineOnlyFooter(emergency);
+            body.addView(emergency);
+            LinearLayout governance = serviceSection(
+                    "10 \u00b7 GOVERNANCE",
                     "Privileged admin activity history",
                     "Read-only history of the new services\u2019 key "
                             + "updates. No credentials, scores, email "
                             + "bodies, or case text are stored in audit "
-                            + "summaries. It stays in the school "
-                            + "portal."));
+                            + "summaries.",
+                    null, null);
+            depthHolders[4] = depthHolder(governance);
+            depthLoading(depthHolders[4]);
+            addOnlineOnlyFooter(governance);
+            body.addView(governance);
         }
         load(status, repository -> repository.services(), data -> {
             attendanceTile.setText(Integer.toString(data.markedToday));
@@ -3851,7 +4131,252 @@ final class ParityScreens {
                     meetingsTile.setText(
                             Integer.toString(counts.meetings));
                 });
+        // Sections 05/07/08/09/10 depth from Room (dummy status
+        // sink, like the tile counts above).
+        loadDb(new TextView(host), database ->
+                com.mukuyujuniorschool.portal.parity.ServicesDepth
+                        .load(database, host.accountId),
+                data -> renderServicesDepth(data, depthHolders[0],
+                        depthHolders[1], depthHolders[2],
+                        depthHolders[3], depthHolders[4]));
         return host.scroll(column);
+    }
+
+    /** "Online only" pill + portal button for a Services section. */
+    private void addOnlineOnlyFooter(LinearLayout section) {
+        LinearLayout pillRow = PortalUi.row(host);
+        PortalUi.topMargin(pillRow, 10);
+        pillRow.addView(PortalUi.chip(host, "Online only"));
+        section.addView(pillRow);
+        if (host.online) {
+            section.addView(host.actionButton(
+                    "Open School Services in school portal",
+                    () -> host.openPortal("services")));
+        }
+    }
+
+    private static LinearLayout depthHolder(LinearLayout section) {
+        LinearLayout holder = new LinearLayout(section.getContext());
+        holder.setOrientation(LinearLayout.VERTICAL);
+        section.addView(holder);
+        return holder;
+    }
+
+    private TextView depthLoading(LinearLayout holder) {
+        TextView loading = PortalUi.muted(host,
+                "Loading records from this device\u2026");
+        loading.setTextSize(12);
+        PortalUi.topMargin(loading, 8);
+        holder.addView(loading);
+        return loading;
+    }
+
+    /**
+     * Fill 05/07/08/09/10 from Room. Guardian contacts are real
+     * synced rows; the other four have no sync entity, so they show
+     * related on-device records plus an honest online-only note —
+     * never invented absence, support, health or audit rows.
+     */
+    private void renderServicesDepth(
+            com.mukuyujuniorschool.portal.parity.ServicesDepth.Data data,
+            LinearLayout guardiansHolder, LinearLayout staffHolder,
+            LinearLayout followUpHolder, LinearLayout emergencyHolder,
+            LinearLayout governanceHolder) {
+        if (guardiansHolder != null) {
+            guardiansHolder.removeAllViews();
+            if (data.guardians.isEmpty()) {
+                TextView empty = PortalUi.muted(host,
+                        "No guardian contacts are on this device yet. "
+                                + "They appear here after an online "
+                                + "sync; the communication log stays "
+                                + "in the school portal.");
+                PortalUi.topMargin(empty, 8);
+                guardiansHolder.addView(empty);
+            } else {
+                final EditText search = new EditText(host);
+                search.setHint("Search guardian, learner or contact");
+                search.setContentDescription(
+                        "Search guardian contacts");
+                search.setSingleLine(true);
+                PortalUi.styleInput(search);
+                PortalUi.topMargin(search, 8);
+                guardiansHolder.addView(search);
+                final LinearLayout list = new LinearLayout(host);
+                list.setOrientation(LinearLayout.VERTICAL);
+                guardiansHolder.addView(list);
+                final Runnable[] renderGuardians = new Runnable[1];
+                renderGuardians[0] = () -> {
+                    String needle = search.getText().toString().trim()
+                            .toLowerCase(java.util.Locale.UK);
+                    list.removeAllViews();
+                    int shown = 0;
+                    int matched = 0;
+                    for (com.mukuyujuniorschool.portal.parity
+                            .ServicesDepth.GuardianRow row
+                            : data.guardians) {
+                        String haystack = (row.guardianName + " "
+                                + row.learnerName + " " + row.value
+                                + " " + row.classLabel)
+                                .toLowerCase(java.util.Locale.UK);
+                        if (!needle.isEmpty()
+                                && !haystack.contains(needle)) continue;
+                        matched++;
+                        if (shown >= 30) continue;
+                        shown++;
+                        list.addView(listRow(
+                                joinMeta(row.guardianName,
+                                        row.relationship),
+                                joinMeta(row.learnerName,
+                                        row.classLabel,
+                                        row.preferredChannel.isEmpty()
+                                                ? null : "Prefers "
+                                                        + row
+                                                        .preferredChannel),
+                                joinMeta(row.kind, row.value)
+                                        + (row.primary
+                                                ? " \u00b7 primary" : "")));
+                    }
+                    TextView count = PortalUi.muted(host, matched
+                            + " contact(s) on this device"
+                            + (matched > shown
+                                    ? "; showing first " + shown
+                                            + " \u2014 search to narrow."
+                                    : ".")
+                            + " The communication log stays in the "
+                            + "school portal.");
+                    count.setTextSize(12);
+                    PortalUi.topMargin(count, 8);
+                    list.addView(count);
+                };
+                liveSearch(search, renderGuardians[0]);
+                renderGuardians[0].run();
+            }
+        }
+        if (staffHolder != null) {
+            staffHolder.removeAllViews();
+            TextView summary = PortalUi.muted(host, data.staffCount
+                    + " staff on this device \u00b7 "
+                    + data.assignmentCount
+                    + " teaching/class assignment(s). Absence "
+                    + "requests themselves are not part of offline "
+                    + "sync yet, so they cannot be made or approved "
+                    + "here.");
+            PortalUi.topMargin(summary, 8);
+            staffHolder.addView(summary);
+            if (data.staff.isEmpty()) {
+                TextView empty = PortalUi.muted(host,
+                        "No staff directory records are on this device "
+                                + "yet; sync online first.");
+                PortalUi.topMargin(empty, 8);
+                staffHolder.addView(empty);
+            }
+            int shown = 0;
+            for (com.mukuyujuniorschool.portal.parity.ServicesDepth
+                    .StaffRow row : data.staff) {
+                if (shown++ >= 30) break;
+                staffHolder.addView(listRow(row.name, row.roleLabel,
+                        row.active ? "Active" : "Inactive"));
+            }
+            if (data.staffCount > 30) {
+                TextView more = PortalUi.muted(host,
+                        "Showing first 30 of " + data.staffCount
+                                + " staff.");
+                more.setTextSize(12);
+                PortalUi.topMargin(more, 8);
+                staffHolder.addView(more);
+            }
+        }
+        if (followUpHolder != null) {
+            followUpHolder.removeAllViews();
+            followUpHolder.addView(listRow("Meeting requests waiting",
+                    "Open parent\u2013teacher requests on this device",
+                    Integer.toString(data.pendingMeetings)));
+            followUpHolder.addView(listRow("Parent feedback open",
+                    "QR feedback still needing a staff reply",
+                    Integer.toString(data.openFeedback)));
+            TextView note = PortalUi.muted(host,
+                    "These are the family-engagement queues, not the "
+                            + "internal log. Confidential follow-up "
+                            + "notes are never copied to this device; "
+                            + "read and write them in the school "
+                            + "portal.");
+            note.setTextSize(12);
+            PortalUi.topMargin(note, 8);
+            followUpHolder.addView(note);
+        }
+        if (emergencyHolder != null) {
+            emergencyHolder.removeAllViews();
+            int without = data.learnerCount - data.learnersWithContact;
+            emergencyHolder.addView(listRow(
+                    "Learners with a guardian contact",
+                    "Reachable from contacts synced to this device",
+                    data.learnersWithContact + " of "
+                            + data.learnerCount));
+            emergencyHolder.addView(listRow(
+                    "Learners without a guardian contact",
+                    "Add contacts in the school portal, then sync",
+                    Integer.toString(Math.max(0, without))));
+            int shown = 0;
+            for (com.mukuyujuniorschool.portal.parity.ServicesDepth
+                    .LearnerRow row : data.learnersWithoutContact) {
+                if (shown++ >= 20) break;
+                emergencyHolder.addView(listRow(row.name,
+                        row.classLabel, "No contact"));
+            }
+            if (without > 20) {
+                TextView more = PortalUi.muted(host,
+                        "Showing first 20 of " + without
+                                + " learners without a contact.");
+                more.setTextSize(12);
+                PortalUi.topMargin(more, 8);
+                emergencyHolder.addView(more);
+            }
+            TextView note = PortalUi.muted(host,
+                    "Emergency and critical health notes themselves "
+                            + "stay in the school portal and are never "
+                            + "shown from a stale offline copy.");
+            note.setTextSize(12);
+            PortalUi.topMargin(note, 8);
+            emergencyHolder.addView(note);
+        }
+        if (governanceHolder != null) {
+            governanceHolder.removeAllViews();
+            governanceHolder.addView(listRow("Changes waiting to sync",
+                    "Queued on this device", Integer.toString(
+                            data.outboxPending)));
+            governanceHolder.addView(listRow("Changes needing attention",
+                    "Failed sync operations", Integer.toString(
+                            data.outboxFailed)));
+            governanceHolder.addView(listRow("Open sync conflicts",
+                    "Resolve in the Sync centre", Integer.toString(
+                            data.openConflicts)));
+            governanceHolder.addView(listRow("Last successful sync",
+                    null, data.lastSyncAt == null
+                            ? "Not yet" : fmtDateHuman(data.lastSyncAt)));
+            if (data.recentActivity.isEmpty()) {
+                TextView empty = PortalUi.muted(host,
+                        "No changes have been queued from this device "
+                                + "yet.");
+                PortalUi.topMargin(empty, 8);
+                governanceHolder.addView(empty);
+            }
+            for (com.mukuyujuniorschool.portal.parity.ServicesDepth
+                    .ActivityRow row : data.recentActivity) {
+                governanceHolder.addView(listRow(
+                        joinMeta(capitalise(row.kind.replace('_', ' ')),
+                                row.entity.replace('_', ' ')),
+                        fmtDateHuman(row.createdAt), row.state));
+            }
+            TextView note = PortalUi.muted(host,
+                    "This is this device\u2019s sync activity only. "
+                            + "The privileged admin audit history "
+                            + "stays in the school portal; no "
+                            + "credentials, scores, email bodies or "
+                            + "case text are shown here.");
+            note.setTextSize(12);
+            PortalUi.topMargin(note, 8);
+            governanceHolder.addView(note);
+        }
     }
 
     /** Portal hero stat tile: value 18 semibold over label 12. */
@@ -4518,6 +5043,15 @@ final class ParityScreens {
         /** assignmentGroupId (or title fallback) -> copy count. */
         final java.util.Map<String, Integer> groupSizes =
                 new java.util.LinkedHashMap<String, Integer>();
+        /** Roster for the multi-select assign card. */
+        final java.util.List<com.mukuyujuniorschool.portal.parity
+                .TextbookSelection.LearnerOption> roster =
+                new ArrayList<com.mukuyujuniorschool.portal.parity
+                        .TextbookSelection.LearnerOption>();
+        final java.util.List<String[]> gradeOptions =
+                new ArrayList<String[]>();
+        final java.util.List<String[]> subjectOptions =
+                new ArrayList<String[]>();
     }
 
     private static String textbookGroupKey(
@@ -4571,10 +5105,20 @@ final class ParityScreens {
                 data.learners.put(l.id, l.fullName);
                 data.classes.put(l.id, joinMeta(grades.get(l.gradeId),
                         streams.get(l.streamId)));
+                data.roster.add(new com.mukuyujuniorschool.portal.parity
+                        .TextbookSelection.LearnerOption(l.id, l.fullName,
+                                l.gradeId, grades.get(l.gradeId),
+                                l.streamId, streams.get(l.streamId)));
+            }
+            for (java.util.Map.Entry<String, String> grade
+                    : grades.entrySet()) {
+                data.gradeOptions.add(new String[]{grade.getKey(),
+                        grade.getValue()});
             }
             for (com.mukuyujuniorschool.portal.structured.SubjectEntity s
                     : database.structureDao().subjects(host.accountId)) {
                 data.subjects.put(s.id, s.name);
+                data.subjectOptions.add(new String[]{s.id, s.name});
             }
             for (com.mukuyujuniorschool.portal.structured
                     .StaffDirectoryEntity s
@@ -4636,85 +5180,292 @@ final class ParityScreens {
                             + "restricted to your teaching scope.");
             PortalUi.topMargin(assignSub, 6);
             assign.addView(assignSub);
-            TextView learnersLabel = PortalUi.bodySemibold(host,
-                    "Learners (" + (host.selection.learnerId == null
-                            ? 0 : 1) + " selected)");
+            // Portal multi-select: search + Grade/Stream/Class
+            // filters, Select filtered / Clear, quick-select groups
+            // (de-duplicated), checkbox list. Share stays disabled
+            // at 0 selected, exactly like the portal.
+            final java.util.Set<String> selected =
+                    new java.util.LinkedHashSet<String>();
+            if (host.selection.learnerId != null
+                    && data.learners.containsKey(
+                            host.selection.learnerId)) {
+                selected.add(host.selection.learnerId);
+            }
+            final TextView learnersLabel = PortalUi.bodySemibold(host,
+                    "Learners (0 selected)");
             PortalUi.topMargin(learnersLabel, 12);
             assign.addView(learnersLabel);
-            // The picker notifies on load as well as on change;
-            // reloading the route unconditionally looped forever
-            // (new picker -> notify -> reload). Only a real change
-            // from the selection this render started with reloads,
-            // so the Share button/label refresh exactly once.
-            final String initialSelection = host.selection.gradeId
-                    + "|" + host.selection.streamId + "|"
-                    + host.selection.learnerId + "|"
-                    + host.selection.subjectId;
-            assign.addView(picker(ShellRoutes.TEXTBOOKS, () -> {
-                String current = host.selection.gradeId + "|"
-                        + host.selection.streamId + "|"
-                        + host.selection.learnerId + "|"
-                        + host.selection.subjectId;
-                if (!current.equals(initialSelection)) {
-                    host.selectRoute(ShellRoutes.TEXTBOOKS, false);
+            final EditText learnerSearch = new EditText(host);
+            learnerSearch.setHint("Search learners");
+            learnerSearch.setContentDescription("Search learners");
+            learnerSearch.setSingleLine(true);
+            PortalUi.styleInput(learnerSearch);
+            PortalUi.topMargin(learnerSearch, 6);
+            assign.addView(learnerSearch);
+            List<String> gradeLabels = new ArrayList<String>();
+            gradeLabels.add("All grades");
+            for (String[] grade : data.gradeOptions) {
+                gradeLabels.add(grade[1]);
+            }
+            final Spinner gradeSpinner = labelledSpinner(assign,
+                    "Grade", gradeLabels);
+            if (host.selection.gradeId != null) {
+                for (int i = 0; i < data.gradeOptions.size(); i++) {
+                    if (host.selection.gradeId.equals(
+                            data.gradeOptions.get(i)[0])) {
+                        gradeSpinner.setSelection(i + 1);
+                    }
                 }
-            },
-                    ShellSelectionView.Field.GRADE,
-                    ShellSelectionView.Field.STREAM,
-                    ShellSelectionView.Field.LEARNER,
-                    ShellSelectionView.Field.SUBJECT));
-            TextView scopeNote = PortalUi.muted(host,
-                    "On this device one learner is selected at a time; "
-                            + "sharing with several learners at once, "
-                            + "quick-select groups and Select filtered "
-                            + "learners are in the school portal.");
-            scopeNote.setTextSize(12);
-            PortalUi.topMargin(scopeNote, 8);
-            assign.addView(scopeNote);
+            }
+            final List<String> streamNames = com.mukuyujuniorschool
+                    .portal.parity.TextbookSelection.streamNames(
+                            data.roster);
+            List<String> streamLabels = new ArrayList<String>();
+            streamLabels.add("All streams");
+            streamLabels.addAll(streamNames);
+            final Spinner streamSpinner = labelledSpinner(assign,
+                    "Stream", streamLabels);
+            final List<String> classLabels = com.mukuyujuniorschool
+                    .portal.parity.TextbookSelection.classLabels(
+                            data.roster);
+            List<String> classOptions = new ArrayList<String>();
+            classOptions.add("All classes");
+            classOptions.addAll(classLabels);
+            final Spinner classSpinner = labelledSpinner(assign,
+                    "Class", classOptions);
+            final LinearLayout checkboxHolder = new LinearLayout(host);
+            checkboxHolder.setOrientation(LinearLayout.VERTICAL);
+            final TextView showingLine = PortalUi.muted(host, "");
+            showingLine.setTextSize(12);
+            PortalUi.topMargin(showingLine, 8);
+            final Button[] shareRef = new Button[1];
+            final Runnable[] refreshSelection = new Runnable[1];
+            final Runnable[] refreshList = new Runnable[1];
+            refreshSelection[0] = () -> {
+                learnersLabel.setText("Learners (" + selected.size()
+                        + " selected)");
+                if (shareRef[0] != null) {
+                    shareRef[0].setText("Share with " + selected.size()
+                            + (selected.size() == 1
+                                    ? " learner" : " learners"));
+                    shareRef[0].setEnabled(!selected.isEmpty());
+                    shareRef[0].setAlpha(selected.isEmpty() ? 0.5f : 1f);
+                }
+            };
+            refreshList[0] = () -> {
+                int gradeIndex = gradeSpinner.getSelectedItemPosition() - 1;
+                String gradeId = gradeIndex >= 0
+                        && gradeIndex < data.gradeOptions.size()
+                        ? data.gradeOptions.get(gradeIndex)[0] : null;
+                int streamIndex =
+                        streamSpinner.getSelectedItemPosition() - 1;
+                String streamName = streamIndex >= 0
+                        && streamIndex < streamNames.size()
+                        ? streamNames.get(streamIndex) : null;
+                int classIndex = classSpinner.getSelectedItemPosition() - 1;
+                String classLabel = classIndex >= 0
+                        && classIndex < classLabels.size()
+                        ? classLabels.get(classIndex) : null;
+                java.util.List<com.mukuyujuniorschool.portal.parity
+                        .TextbookSelection.LearnerOption> filtered =
+                        com.mukuyujuniorschool.portal.parity
+                                .TextbookSelection.filter(data.roster,
+                                        learnerSearch.getText().toString(),
+                                        gradeId, streamName, classLabel);
+                checkboxHolder.removeAllViews();
+                if (filtered.isEmpty()) {
+                    TextView empty = PortalUi.muted(host, data.roster
+                            .isEmpty()
+                            ? "No learners are on this device yet. Sync "
+                                    + "online first, then learners can "
+                                    + "be selected offline."
+                            : "No learners match this search and "
+                                    + "filters. Clear the search or "
+                                    + "choose All to see the roster.");
+                    PortalUi.topMargin(empty, 8);
+                    checkboxHolder.addView(empty);
+                }
+                int shown = Math.min(filtered.size(), 200);
+                for (int i = 0; i < shown; i++) {
+                    final com.mukuyujuniorschool.portal.parity
+                            .TextbookSelection.LearnerOption learner =
+                            filtered.get(i);
+                    CheckBox box = new CheckBox(host);
+                    box.setText(learner.classLabel.isEmpty()
+                            ? learner.name
+                            : learner.name + " \u00b7 "
+                                    + learner.classLabel);
+                    box.setTextSize(14);
+                    box.setTextColor(BrandTokens.INK);
+                    box.setTypeface(PortalUi.sans(host, 400));
+                    box.setMinHeight(host.dp(48));
+                    box.setContentDescription("Select " + learner.name);
+                    box.setChecked(selected.contains(learner.id));
+                    box.setOnCheckedChangeListener((button, checked) -> {
+                        if (checked) {
+                            selected.add(learner.id);
+                        } else {
+                            selected.remove(learner.id);
+                        }
+                        refreshSelection[0].run();
+                    });
+                    checkboxHolder.addView(box);
+                }
+                showingLine.setText(filtered.size() + " learner(s) match"
+                        + (filtered.size() > shown
+                                ? "; showing first " + shown
+                                        + " \u2014 Select filtered "
+                                        + "selects all "
+                                        + filtered.size() + "."
+                                : "."));
+                refreshSelection[0].run();
+            };
+            assign.addView(actionRow(
+                    smallAction("Select filtered",
+                            "Select all filtered learners", true, () -> {
+                                int gradeIndex = gradeSpinner
+                                        .getSelectedItemPosition() - 1;
+                                String gradeId = gradeIndex >= 0
+                                        && gradeIndex < data.gradeOptions
+                                                .size()
+                                        ? data.gradeOptions
+                                                .get(gradeIndex)[0] : null;
+                                int streamIndex = streamSpinner
+                                        .getSelectedItemPosition() - 1;
+                                String streamName = streamIndex >= 0
+                                        && streamIndex < streamNames.size()
+                                        ? streamNames.get(streamIndex)
+                                        : null;
+                                int classIndex = classSpinner
+                                        .getSelectedItemPosition() - 1;
+                                String classLabel = classIndex >= 0
+                                        && classIndex < classLabels.size()
+                                        ? classLabels.get(classIndex)
+                                        : null;
+                                com.mukuyujuniorschool.portal.parity
+                                        .TextbookSelection.selectFiltered(
+                                                selected,
+                                                com.mukuyujuniorschool
+                                                        .portal.parity
+                                                        .TextbookSelection
+                                                        .filter(data.roster,
+                                                                learnerSearch
+                                                                        .getText()
+                                                                        .toString(),
+                                                                gradeId,
+                                                                streamName,
+                                                                classLabel));
+                                refreshList[0].run();
+                            }),
+                    smallAction("Clear", "Clear learner selection",
+                            false, () -> {
+                                selected.clear();
+                                refreshList[0].run();
+                            })));
+            java.util.List<com.mukuyujuniorschool.portal.parity
+                    .TextbookSelection.Group> groups =
+                    com.mukuyujuniorschool.portal.parity.TextbookSelection
+                            .quickGroups(data.roster);
+            if (!groups.isEmpty()) {
+                TextView groupsLabel = PortalUi.eyebrow(host,
+                        "QUICK-SELECT GROUPS");
+                PortalUi.topMargin(groupsLabel, 12);
+                assign.addView(groupsLabel);
+                LinearLayout chips = chipRow();
+                for (final com.mukuyujuniorschool.portal.parity
+                        .TextbookSelection.Group group : groups) {
+                    chips.addView(filterChip(group.label + " ("
+                            + group.learnerIds.size() + ")", false, () -> {
+                                com.mukuyujuniorschool.portal.parity
+                                        .TextbookSelection.selectGroup(
+                                                selected, group);
+                                refreshList[0].run();
+                            }));
+                }
+                assign.addView(scrollRow(chips));
+            }
+            assign.addView(showingLine);
+            assign.addView(checkboxHolder);
+            AdapterView.OnItemSelectedListener filterListener =
+                    new AdapterView.OnItemSelectedListener() {
+                        @Override public void onItemSelected(
+                                AdapterView<?> parent, View view,
+                                int position, long id) {
+                            refreshList[0].run();
+                        }
+                        @Override public void onNothingSelected(
+                                AdapterView<?> parent) { }
+                    };
+            gradeSpinner.setOnItemSelectedListener(filterListener);
+            streamSpinner.setOnItemSelectedListener(filterListener);
+            classSpinner.setOnItemSelectedListener(filterListener);
+            liveSearch(learnerSearch, refreshList[0]);
             // Portal field order: title, author, subject, return
-            // date, note. Subject is chosen in the picker above.
+            // date, note.
             final EditText title = labelledField(assign, "Textbook title",
                     "e.g. Integrated Science Learner\u2019s Book");
             final EditText author = labelledField(assign,
                     "Author (optional)", "Author or publisher");
-            TextView subjectNote = PortalUi.muted(host,
-                    "Subject (optional): choose it in the picker above.");
-            subjectNote.setTextSize(12);
-            PortalUi.topMargin(subjectNote, 12);
-            assign.addView(subjectNote);
+            List<String> subjectLabels = new ArrayList<String>();
+            subjectLabels.add("No subject");
+            for (String[] subject : data.subjectOptions) {
+                subjectLabels.add(subject[1]);
+            }
+            final Spinner subjectSpinner = labelledSpinner(assign,
+                    "Subject (optional)", subjectLabels);
+            if (host.selection.subjectId != null) {
+                for (int i = 0; i < data.subjectOptions.size(); i++) {
+                    if (host.selection.subjectId.equals(
+                            data.subjectOptions.get(i)[0])) {
+                        subjectSpinner.setSelection(i + 1);
+                    }
+                }
+            }
             final EditText due = labelledField(assign,
                     "Return date (optional)", "yyyy-MM-dd");
             final EditText note = labelledField(assign,
                     "Note (optional)",
                     "Page range or reading instruction");
-            Button share = host.primaryButton(host.selection.learnerId
-                    == null ? "Share with 0 learners"
-                    : "Share with 1 learner", () -> {
-                if (host.selection.learnerId == null) {
-                    host.showMessage("Choose a learner first.");
-                    return;
-                }
-                if (textOf(title).isEmpty()) {
-                    host.showMessage("Enter the textbook title.");
-                    return;
-                }
-                final String learnerId = host.selection.learnerId;
-                writeV2(status, repository -> repository.createTextbook(
-                                learnerId, textOf(title), textOf(author),
-                                host.selection.subjectId,
-                                textOf(due).isEmpty() ? null : textOf(due),
-                                textOf(note).isEmpty() ? null
-                                        : textOf(note)),
-                        "Textbook shared with 1 learner. It will sync "
-                                + "when online.",
-                        () -> host.selectRoute(ShellRoutes.TEXTBOOKS,
-                                false));
-            });
-            if (host.selection.learnerId == null) {
-                share.setEnabled(false);
-                share.setAlpha(0.5f);
-            }
+            Button share = host.primaryButton("Share with 0 learners",
+                    () -> {
+                        if (selected.isEmpty()) {
+                            host.showMessage("Choose at least one "
+                                    + "learner first.");
+                            return;
+                        }
+                        if (textOf(title).isEmpty()) {
+                            host.showMessage(
+                                    "Enter the textbook title.");
+                            return;
+                        }
+                        final java.util.List<String> learnerIds =
+                                new ArrayList<String>(selected);
+                        int subjectIndex = subjectSpinner
+                                .getSelectedItemPosition() - 1;
+                        final String subjectId = subjectIndex >= 0
+                                && subjectIndex < data.subjectOptions
+                                        .size()
+                                ? data.subjectOptions.get(subjectIndex)[0]
+                                : null;
+                        writeV2(status, repository -> repository
+                                        .createTextbooks(learnerIds,
+                                                textOf(title),
+                                                textOf(author), subjectId,
+                                                textOf(due).isEmpty()
+                                                        ? null : textOf(due),
+                                                textOf(note).isEmpty()
+                                                        ? null
+                                                        : textOf(note)),
+                                "Textbook shared with " + learnerIds.size()
+                                        + (learnerIds.size() == 1
+                                                ? " learner" : " learners")
+                                        + ". It will sync when online.",
+                                () -> host.selectRoute(
+                                        ShellRoutes.TEXTBOOKS, false));
+                    });
+            shareRef[0] = share;
             assign.addView(share);
+            refreshList[0].run();
             body.addView(assign);
         }
 

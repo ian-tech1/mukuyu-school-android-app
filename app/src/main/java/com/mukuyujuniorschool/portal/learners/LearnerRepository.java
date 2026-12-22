@@ -116,19 +116,45 @@ public final class LearnerRepository {
      * whatever they type.
      */
     public List<Summary> search(String query, int limit, int offset) {
+        return search(query, LearnerYearFilter.ALL_YEARS, limit, offset);
+    }
+
+    /**
+     * Search with the portal Year select applied in the query itself
+     * (not just over the first page of results): offline Year is the
+     * entry cohort year saved on the learner, because academic-year
+     * placements are not synced to this device (see LearnerYearFilter).
+     */
+    public List<Summary> search(String query, String year, int limit,
+                                int offset) {
         LearnerPolicy.Actor actor = actor();
         String needle = query == null ? "" : query.trim();
         List<LearnerEntity> rows = new ArrayList<LearnerEntity>();
         if (actor.isStaff()) {
             String pattern = "%" + escapeLike(needle) + "%";
+            String yearClause = "";
+            List<Object> args = new ArrayList<Object>();
+            args.add(accountId);
+            args.add(pattern);
+            args.add(pattern);
+            if (LearnerYearFilter.NO_COHORT_YEAR.equals(year)) {
+                yearClause = " AND (cohort_year IS NULL"
+                        + " OR TRIM(cohort_year) = '')";
+            } else if (year != null
+                    && !LearnerYearFilter.ALL_YEARS.equals(year)) {
+                yearClause = " AND TRIM(cohort_year) = ?";
+                args.add(year.trim());
+            }
+            args.add(Math.max(1, limit));
+            args.add(Math.max(0, offset));
             Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
                     "SELECT * FROM learners WHERE account_id = ? AND is_tombstone = 0"
                             + " AND (status = 'active' OR status = '')"
                             + " AND (full_name LIKE ? ESCAPE '\\'"
                             + " OR admission_number LIKE ? ESCAPE '\\')"
+                            + yearClause
                             + " ORDER BY full_name LIMIT ? OFFSET ?",
-                    new Object[]{accountId, pattern, pattern,
-                            Math.max(1, limit), Math.max(0, offset)});
+                    args.toArray());
             try {
                 while (cursor.moveToNext()) rows.add(learnerFrom(cursor));
             } finally {
@@ -144,6 +170,9 @@ public final class LearnerRepository {
             for (String id : ids) {
                 LearnerEntity row = db.learnerDao().learner(accountId, id);
                 if (row == null || !isActive(row)) continue;
+                if (!LearnerYearFilter.matchesCohort(row.cohortYear, year)) {
+                    continue;
+                }
                 if (lower.isEmpty()
                         || row.fullName.toLowerCase(java.util.Locale.US).contains(lower)
                         || (row.admissionNumber != null && row.admissionNumber
@@ -159,6 +188,47 @@ public final class LearnerRepository {
             summaries.add(summary(row, gradeNames, streamNames));
         }
         return summaries;
+    }
+
+    /**
+     * Year select entries for every active learner this actor can
+     * see (not just the first search page), derived from cohort_year
+     * values saved on this device. See LearnerYearFilter.
+     */
+    public List<String> cohortYearOptions() {
+        LearnerPolicy.Actor actor = actor();
+        List<Summary> probes = new ArrayList<Summary>();
+        if (actor.isStaff()) {
+            Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                    "SELECT DISTINCT cohort_year FROM learners"
+                            + " WHERE account_id = ? AND is_tombstone = 0"
+                            + " AND (status = 'active' OR status = '')",
+                    new Object[]{accountId});
+            try {
+                while (cursor.moveToNext()) {
+                    Summary probe = new Summary();
+                    probe.cohortYear = cursor.isNull(0)
+                            ? null : cursor.getString(0);
+                    probes.add(probe);
+                }
+            } finally {
+                cursor.close();
+            }
+        } else {
+            List<String> ids = new ArrayList<String>();
+            if ("parent".equals(actor.role)) ids.addAll(actor.linkedLearnerIds);
+            else if ("student".equals(actor.role) && actor.learnerId != null) {
+                ids.add(actor.learnerId);
+            }
+            for (String id : ids) {
+                LearnerEntity row = db.learnerDao().learner(accountId, id);
+                if (row == null || !isActive(row)) continue;
+                Summary probe = new Summary();
+                probe.cohortYear = row.cohortYear;
+                probes.add(probe);
+            }
+        }
+        return LearnerYearFilter.options(probes);
     }
 
     public Detail detail(String learnerId) {

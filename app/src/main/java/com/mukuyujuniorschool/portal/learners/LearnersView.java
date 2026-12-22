@@ -3,6 +3,7 @@ package com.mukuyujuniorschool.portal.learners;
 import android.content.Context;
 import android.text.InputType;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -87,6 +88,7 @@ public final class LearnersView extends ScrollView {
     private final Button archiveButton;
     private final List<Option> grades = new ArrayList<Option>();
     private final List<Option> streams = new ArrayList<Option>();
+    private final Spinner filterYearSpinner;
     private final Spinner filterGradeSpinner;
     private final Spinner filterStreamSpinner;
     private final LinearLayout importColumn;
@@ -95,6 +97,8 @@ public final class LearnersView extends ScrollView {
     private final EditText importField;
     private final List<Option> importGrades = new ArrayList<Option>();
     private final List<Option> importStreams = new ArrayList<Option>();
+    private boolean explicitYearOptions;
+    private String lastYearSelection = LearnerYearFilter.ALL_YEARS;
     private List<LearnerRepository.Summary> lastResults =
             new ArrayList<LearnerRepository.Summary>();
     private boolean bindingFilters;
@@ -156,23 +160,34 @@ public final class LearnersView extends ScrollView {
         PortalUi.topMargin(message, 6);
         column.addView(message);
 
-        // Portal header filters: Grade / Stream selects with no
-        // visible labels (content descriptions keep them accessible).
-        // The portal Year select has no offline year-placement data.
-        // Portal header selects sit in one row at the top, not
-        // stacked full-width.
+        // Portal header filters, in portal order: Year / Grade /
+        // Stream selects with no visible labels (content descriptions
+        // keep them accessible), in one row at the top, not stacked
+        // full-width. Online, Year picks an academic-year placement;
+        // placements are not synced to this device, so offline Year
+        // filters by the entry cohort year saved on the learner (see
+        // LearnerYearFilter) and says so in its accessible name and
+        // the roster count line.
         LinearLayout filterRow = PortalUi.row(context);
         PortalUi.topMargin(filterRow, 8);
         column.addView(filterRow);
+        LinearLayout yearCell = new LinearLayout(context);
+        yearCell.setOrientation(LinearLayout.VERTICAL);
+        filterRow.addView(yearCell, PortalUi.weighted());
+        filterYearSpinner = spinnerNoLabel(yearCell,
+                "Year (entry cohort saved on this device)",
+                new String[]{LearnerYearFilter.ALL_YEARS});
         LinearLayout gradeCell = new LinearLayout(context);
         gradeCell.setOrientation(LinearLayout.VERTICAL);
-        filterRow.addView(gradeCell, PortalUi.weighted());
+        LinearLayout.LayoutParams gradeParams = PortalUi.weighted();
+        gradeParams.leftMargin = dp(8);
+        filterRow.addView(gradeCell, gradeParams);
         filterGradeSpinner = spinnerNoLabel(gradeCell, "Grade",
                 new String[]{"All grades"});
         LinearLayout streamCell = new LinearLayout(context);
         streamCell.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams streamParams = PortalUi.weighted();
-        streamParams.leftMargin = dp(12);
+        streamParams.leftMargin = dp(8);
         filterRow.addView(streamCell, streamParams);
         filterStreamSpinner = spinnerNoLabel(streamCell, "Stream",
                 new String[]{"All streams"});
@@ -186,6 +201,31 @@ public final class LearnersView extends ScrollView {
                     @Override public void onNothingSelected(
                             android.widget.AdapterView<?> parent) { }
                 };
+        filterYearSpinner.setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            android.widget.AdapterView<?> parent, View view,
+                            int position, long id) {
+                        if (bindingFilters) return;
+                        // Spinner also reports its initial/restored
+                        // selection; only a real change re-searches.
+                        String now = selectedYear();
+                        if (now.equals(lastYearSelection)) return;
+                        lastYearSelection = now;
+                        // Year filters in the repository query so it
+                        // covers the whole roster, not only the page
+                        // already loaded; without a listener (preview)
+                        // fall back to filtering what is shown.
+                        if (listener != null) {
+                            listener.onSearch(
+                                    searchField.getText().toString());
+                        } else {
+                            renderResults();
+                        }
+                    }
+                    @Override public void onNothingSelected(
+                            android.widget.AdapterView<?> parent) { }
+                });
         filterGradeSpinner.setOnItemSelectedListener(filterListener);
         filterStreamSpinner.setOnItemSelectedListener(filterListener);
         // Portal role-gated cards, in portal order, before search:
@@ -466,6 +506,17 @@ public final class LearnersView extends ScrollView {
 
     public void showMessage(String text) { message.setText(text == null ? "" : text); }
 
+    /** Initial-load message; cleared once results arrive. */
+    public static final String LOADING_MESSAGE =
+            "Loading learner records saved on this device...";
+
+    /** Clear the loading message only (never a result/refusal). */
+    public void clearLoadingMessage() {
+        if (LOADING_MESSAGE.equals(String.valueOf(message.getText()))) {
+            message.setText("");
+        }
+    }
+
     /** Parent/student: hide every write control. Repository enforces too. */
     public void setReadOnly(boolean readOnly) {
         this.readOnly = readOnly;
@@ -578,6 +629,8 @@ public final class LearnersView extends ScrollView {
         archivedSearch.setContentDescription(
                 "Search archived names or admission number");
         PortalUi.styleInput(archivedSearch);
+        // Long portal hint must fit the card at 360dp, not clip.
+        archivedSearch.setTextSize(13);
         card.addView(archivedSearch);
         Button refresh = PortalUi.secondaryButton(context,
                 "Refresh archived list");
@@ -663,7 +716,7 @@ public final class LearnersView extends ScrollView {
         fill(importGrades, importGradeSpinner, "Select grade", options);
         fill(bulkGrades, bulkGradeSpinner, "Destination grade", options);
         bindingFilters = true;
-        fill(new ArrayList<Option>(), filterGradeSpinner, "All grades", options);
+        fillFilter(filterGradeSpinner, "All grades", options);
         bindingFilters = false;
     }
 
@@ -673,7 +726,7 @@ public final class LearnersView extends ScrollView {
         fill(bulkStreams, bulkStreamSpinner, "Destination stream",
                 options);
         bindingFilters = true;
-        fill(new ArrayList<Option>(), filterStreamSpinner, "All streams", options);
+        fillFilter(filterStreamSpinner, "All streams", options);
         bindingFilters = false;
     }
 
@@ -685,15 +738,54 @@ public final class LearnersView extends ScrollView {
     public void showResults(List<LearnerRepository.Summary> results) {
         lastResults = results == null
                 ? new ArrayList<LearnerRepository.Summary>() : results;
+        if (!explicitYearOptions) {
+            // Host did not supply roster-wide options: derive them
+            // from what is loaded rather than offering nothing.
+            applyYearOptions(LearnerYearFilter.options(lastResults));
+        }
         renderResults();
     }
 
+    /** Currently selected Year entry (LearnerYearFilter values). */
+    public String selectedYear() {
+        Object item = filterYearSpinner.getSelectedItem();
+        return item == null ? LearnerYearFilter.ALL_YEARS
+                : item.toString();
+    }
+
+    /**
+     * Roster-wide Year entries from the repository (every cohort year
+     * on device for this actor). Selection is preserved when it
+     * still exists, so a refresh never silently resets the filter.
+     */
+    public void setYearOptions(List<String> options) {
+        explicitYearOptions = true;
+        applyYearOptions(options == null || options.isEmpty()
+                ? LearnerYearFilter.options(lastResults) : options);
+    }
+
+    private void applyYearOptions(List<String> options) {
+        String selected = selectedYear();
+        bindingFilters = true;
+        filterYearSpinner.setAdapter(filterAdapter(options));
+        int index = options.indexOf(selected);
+        filterYearSpinner.setSelection(index >= 0 ? index : 0);
+        lastYearSelection = selectedYear();
+        bindingFilters = false;
+    }
+
     private void renderResults() {
+        Object yearItem = filterYearSpinner.getSelectedItem();
+        String yearFilter = yearItem == null
+                ? LearnerYearFilter.ALL_YEARS : yearItem.toString();
         String gradeFilter = filterLabel(filterGradeSpinner, "All grades");
         String streamFilter = filterLabel(filterStreamSpinner, "All streams");
         List<LearnerRepository.Summary> results =
                 new ArrayList<LearnerRepository.Summary>();
         for (LearnerRepository.Summary summary : lastResults) {
+            if (!LearnerYearFilter.matches(summary, yearFilter)) {
+                continue;
+            }
             if (gradeFilter != null && !gradeFilter.equals(summary.gradeName)) {
                 continue;
             }
@@ -705,8 +797,15 @@ public final class LearnersView extends ScrollView {
         }
         resultsColumn.removeAllViews();
         if (results.isEmpty()) {
+            boolean filtered = !LearnerYearFilter.ALL_YEARS.equals(yearFilter)
+                    || gradeFilter != null || streamFilter != null;
             TextView empty = PortalUi.muted(getContext(),
-                    "No learners found on this device.");
+                    filtered
+                            ? "No learners match the Year, Grade and "
+                                    + "Stream filters above. Choose "
+                                    + "\u201cAll years\u201d to see every "
+                                    + "learner saved on this device."
+                            : "No learners found on this device.");
             PortalUi.topMargin(empty, 12);
             resultsColumn.addView(empty);
             return;
@@ -786,8 +885,16 @@ public final class LearnersView extends ScrollView {
                     : summary.roll.trim(), 44));
             LinearLayout nameCell = new LinearLayout(getContext());
             nameCell.setOrientation(LinearLayout.VERTICAL);
-            nameCell.addView(PortalUi.bodySemibold(getContext(),
-                    summary.fullName));
+            TextView nameView = PortalUi.bodySemibold(getContext(),
+                    summary.fullName);
+            nameView.setSingleLine(true);
+            nameView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            // Match the column width so a long name ellipsises
+            // inside it instead of drawing over Admission no.
+            nameView.setLayoutParams(new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+            nameCell.addView(nameView);
             String classLabel = (summary.gradeName == null ? ""
                     : summary.gradeName)
                     + (summary.streamName == null ? ""
@@ -798,6 +905,12 @@ public final class LearnersView extends ScrollView {
                                 + (summary.pendingSync
                                         ? "  \u00b7  waiting to send" : ""));
                 classLine.setTextSize(12);
+                classLine.setSingleLine(true);
+                classLine.setEllipsize(
+                        android.text.TextUtils.TruncateAt.END);
+                classLine.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT));
                 nameCell.addView(classLine);
             }
             cells.addView(nameCell, PortalUi.weighted());
@@ -830,6 +943,11 @@ public final class LearnersView extends ScrollView {
         TextView count = PortalUi.muted(getContext(),
                 results.size() + (results.size() == 1 ? " learner" : " learners")
                         + " shown. Scroll the table sideways for all columns. "
+                        + (LearnerYearFilter.ALL_YEARS.equals(yearFilter)
+                                ? ""
+                                : "Year here is the entry cohort saved on "
+                                        + "this device; year placements are "
+                                        + "in the online portal. ")
                         + "Report codes are shown in the online portal only; "
                         + "they are not saved on this device.");
         count.setTextSize(12);
@@ -1123,11 +1241,57 @@ public final class LearnersView extends ScrollView {
                                    String[] values) {
         Spinner spinner = new Spinner(getContext());
         PortalUi.styleSpinner(spinner);
+        // Three selects share one phone-width row: tighter padding
+        // than a full-width select so "All streams" is not clipped.
+        spinner.setPadding(dp(8), 0, dp(22), 0);
         spinner.setContentDescription(label);
-        spinner.setAdapter(PortalUi.spinnerAdapter(getContext(),
-                java.util.Arrays.asList(values)));
+        spinner.setAdapter(filterAdapter(
+                java.util.Arrays.<Object>asList((Object[]) values)));
         column.addView(spinner);
         return spinner;
+    }
+
+    /**
+     * Adapter for the Year/Grade/Stream header selects: 13sp closed
+     * text with no extra padding (fits "All streams" in a third of
+     * 360dp), full 14sp/48dp dropdown rows where the whole label
+     * always shows.
+     */
+    private <T> ArrayAdapter<T> filterAdapter(List<T> items) {
+        final Context context = getContext();
+        return new ArrayAdapter<T>(context,
+                android.R.layout.simple_spinner_item, items) {
+            @Override public View getView(int position, View convertView,
+                    ViewGroup parent) {
+                TextView view = (TextView) super.getView(
+                        position, convertView, parent);
+                view.setTypeface(PortalUi.sans(context, 400));
+                view.setTextSize(13);
+                view.setTextColor(BrandTokens.INK);
+                view.setMinHeight(dp(44));
+                view.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                view.setPadding(0, 0, 0, 0);
+                view.setSingleLine(true);
+                view.setEllipsize(
+                        android.text.TextUtils.TruncateAt.END);
+                return view;
+            }
+            @Override public View getDropDownView(int position,
+                    View convertView, ViewGroup parent) {
+                TextView view = (TextView) super.getDropDownView(
+                        position, convertView, parent);
+                view.setTypeface(PortalUi.sans(context, 400));
+                view.setTextSize(14);
+                view.setTextColor(BrandTokens.INK);
+                view.setMinHeight(dp(48));
+                view.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                view.setPadding(dp(16), 0, dp(8), 0);
+                view.setSingleLine(false);
+                view.setEllipsize(null);
+                view.setBackgroundColor(BrandTokens.CARD);
+                return view;
+            }
+        };
     }
 
     private Button button(LinearLayout column, String text) {
@@ -1152,6 +1316,16 @@ public final class LearnersView extends ScrollView {
             display.addAll(options);
         }
         spinner.setAdapter(PortalUi.spinnerAdapter(getContext(), display));
+        spinner.setSelection(0);
+    }
+
+    /** Header-filter variant of fill(): compact adapter, same shape. */
+    private void fillFilter(Spinner spinner, String placeholder,
+                            List<Option> options) {
+        List<Option> display = new ArrayList<Option>();
+        display.add(new Option(null, placeholder));
+        if (options != null) display.addAll(options);
+        spinner.setAdapter(filterAdapter(display));
         spinner.setSelection(0);
     }
 

@@ -456,10 +456,40 @@ public final class OverviewAnalytics {
                 ? MarksCalculator.SEEDED_BANDS : input.bands;
     }
 
+    /**
+     * Shared grading lookup, web model.ts bandFor verbatim: the
+     * highest band whose minimum the score reaches (1e-9 epsilon),
+     * else the LOWEST band — a recorded 0 still grades BE2 with its
+     * point, exactly as online and on the report card
+     * (ReportCalculator.bandFor). Only a missing/NaN score or an
+     * empty band list has no level; missing is never graded as zero.
+     * MarksCalculator.gradeFor differs below the lowest band (null);
+     * Overview/Analysis must not use it for levels or points.
+     */
+    public static String bandCodeFor(Double score,
+                                     List<MarksCalculator.Band> bands) {
+        if (score == null || score.isNaN() || bands == null
+                || bands.isEmpty()) {
+            return null;
+        }
+        MarksCalculator.Band best = null;
+        MarksCalculator.Band lowest = null;
+        for (MarksCalculator.Band band : bands) {
+            if (lowest == null || band.minScore < lowest.minScore) {
+                lowest = band;
+            }
+            if (score + 1e-9 >= band.minScore
+                    && (best == null || band.minScore > best.minScore)) {
+                best = band;
+            }
+        }
+        return (best != null ? best : lowest).code;
+    }
+
     static Integer pointsFor(Input input, List<MarksCalculator.Band> bands,
                              Double score) {
         if (score == null) return null;
-        String code = MarksCalculator.gradeFor(score, bands);
+        String code = bandCodeFor(score, bands);
         if (code == null) return null;
         Integer points = input.bandPoints == null
                 ? null : input.bandPoints.get(code);
@@ -571,7 +601,7 @@ public final class OverviewAnalytics {
                 for (Double avg : subjectAvgs) total += avg;
                 board.avgTotal = total;
             }
-            board.level = MarksCalculator.gradeFor(board.avgMean, bands);
+            board.level = bandCodeFor(board.avgMean, bands);
             board.levelPoints = pointsFor(input, bands, board.avgMean);
             board.totalPoints = anyPoints ? totalPoints : null;
             board.coveragePercent = board.expectedCells == 0 ? 0

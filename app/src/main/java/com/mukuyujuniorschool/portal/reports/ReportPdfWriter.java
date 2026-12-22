@@ -227,16 +227,29 @@ public final class ReportPdfWriter {
         return card;
     }
 
-    private static int color(String raw, int fallback) {
-        if (raw == null) return fallback;
-        String value = raw.trim();
-        if (value.startsWith("#")) value = value.substring(1);
-        if (value.length() != 6) return fallback;
-        try {
-            return Integer.parseInt(value, 16);
-        } catch (NumberFormatException ignored) {
+    /**
+     * Portal normalizeReportCardColor verbatim: only an exact
+     * "#RRGGBB" (six hex digits, no surrounding space) is accepted;
+     * anything else — null, missing '#', short/long, signed or
+     * non-hex — falls back, so the sheet preview and the PDF (both
+     * built from cardFor + drawOps) always show the same colour the
+     * online card shows. Returns 0xRRGGBB with NO alpha byte by
+     * design: ReportCardLayout ops use -1 as the "none" sentinel
+     * and drawOps ORs in 0xFF000000 when painting; returning an
+     * ARGB int here would read as negative and be skipped as none.
+     */
+    static int color(String raw, int fallback) {
+        if (raw == null || raw.length() != 7 || raw.charAt(0) != '#') {
             return fallback;
         }
+        for (int i = 1; i < 7; i++) {
+            char c = raw.charAt(i);
+            boolean hex = (c >= '0' && c <= '9')
+                    || (c >= 'a' && c <= 'f')
+                    || (c >= 'A' && c <= 'F');
+            if (!hex) return fallback;
+        }
+        return Integer.parseInt(raw.substring(1), 16);
     }
 
     /**
