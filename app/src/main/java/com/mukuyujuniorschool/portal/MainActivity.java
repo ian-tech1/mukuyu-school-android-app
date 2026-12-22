@@ -44,6 +44,8 @@ import android.webkit.WebViewClient;
 import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import androidx.webkit.ScriptHandler;
+import androidx.webkit.UserAgentMetadata;
+import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import android.webkit.JsPromptResult;
@@ -1188,9 +1190,55 @@ public class MainActivity extends Activity {
     private void applyUserAgent(WebSettings settings) {
         if (isDesktopMode()) {
             settings.setUserAgentString(DESKTOP_USER_AGENT);
+            applyDesktopUserAgentMetadata(settings);
         } else {
             String fallback = WebSettings.getDefaultUserAgent(this);
             settings.setUserAgentString(fallback + " MukuyuAndroidNative/1");
+        }
+    }
+
+    /**
+     * Align UA Client Hints with the desktop UA string. Without this,
+     * Chromium still reports Sec-CH-UA-Mobile: ?1 / platform Android /
+     * the phone model from its handset metadata even though the UA
+     * string says Linux desktop, and anything keying responsive
+     * behaviour off Client Hints (server, CDN, or
+     * navigator.userAgentData in the portal) sees a mobile client.
+     * Feature-gated: older WebViews without USER_AGENT_METADATA keep
+     * the UA-string-only behaviour instead of crashing.
+     */
+    private void applyDesktopUserAgentMetadata(WebSettings settings) {
+        if (!WebViewFeature.isFeatureSupported(
+                WebViewFeature.USER_AGENT_METADATA)) {
+            return;
+        }
+        try {
+            UserAgentMetadata metadata = new UserAgentMetadata.Builder()
+                    .setMobile(PortalDesktopPolicy.DESKTOP_UA_MOBILE)
+                    .setPlatform(PortalDesktopPolicy.DESKTOP_UA_PLATFORM)
+                    .setPlatformVersion(
+                            PortalDesktopPolicy.DESKTOP_UA_PLATFORM_VERSION)
+                    .setArchitecture(
+                            PortalDesktopPolicy.DESKTOP_UA_ARCHITECTURE)
+                    .setBitness(PortalDesktopPolicy.DESKTOP_UA_BITNESS)
+                    .setModel(PortalDesktopPolicy.DESKTOP_UA_MODEL)
+                    .setFullVersion(
+                            PortalDesktopPolicy.DESKTOP_UA_FULL_VERSION)
+                    .setBrandVersionList(java.util.Collections.singletonList(
+                            new UserAgentMetadata.BrandVersion.Builder()
+                                    .setBrand(
+                                            PortalDesktopPolicy.DESKTOP_UA_BRAND)
+                                    .setMajorVersion(PortalDesktopPolicy
+                                            .DESKTOP_UA_MAJOR_VERSION)
+                                    .setFullVersion(PortalDesktopPolicy
+                                            .DESKTOP_UA_FULL_VERSION)
+                                    .build()))
+                    .build();
+            WebSettingsCompat.setUserAgentMetadata(settings, metadata);
+        } catch (RuntimeException ignored) {
+            // Metadata is a hint alignment, never a startup blocker:
+            // a WebView that rejects it still gets the desktop UA
+            // string and viewport pinning.
         }
     }
 

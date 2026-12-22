@@ -13,6 +13,21 @@ public final class PortalDesktopPolicy {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 "
                     + "MukuyuAndroidNative/1";
+    // Client Hints must agree with DESKTOP_USER_AGENT. Overriding only
+    // the UA string leaves Chromium's metadata at the handset defaults
+    // (Sec-CH-UA-Mobile: ?1, platform Android, phone model), so a
+    // portal/CDN that keys responsive behaviour off Client Hints can
+    // still serve or render the mobile variant. These values describe
+    // the same Linux desktop Chrome identity as the UA string.
+    public static final boolean DESKTOP_UA_MOBILE = false;
+    public static final String DESKTOP_UA_PLATFORM = "Linux";
+    public static final String DESKTOP_UA_PLATFORM_VERSION = "";
+    public static final String DESKTOP_UA_ARCHITECTURE = "x86";
+    public static final int DESKTOP_UA_BITNESS = 64;
+    public static final String DESKTOP_UA_MODEL = "";
+    public static final String DESKTOP_UA_BRAND = "Google Chrome";
+    public static final String DESKTOP_UA_MAJOR_VERSION = "131";
+    public static final String DESKTOP_UA_FULL_VERSION = "131.0.0.0";
     public static final String VIEWPORT_CONTENT =
             "width=1280, minimum-scale=0.1, maximum-scale=5, "
                     + "user-scalable=yes";
