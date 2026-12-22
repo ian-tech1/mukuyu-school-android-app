@@ -72,6 +72,7 @@ public final class ReportRepository {
         public boolean showChart = true;
         public boolean showSubjectRank = true;
         public boolean showSubjectTeacherInitials = true;
+        /** Legacy report cards showed available teacher initials by default. */
         public boolean showTeacherInitials = true;
         public boolean showMarkLevels = true;
         public boolean showMarkPoints;
