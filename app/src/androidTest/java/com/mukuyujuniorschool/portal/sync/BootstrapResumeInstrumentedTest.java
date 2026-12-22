@@ -231,6 +231,21 @@ public final class BootstrapResumeInstrumentedTest {
                     .put("mimeType", "application/pdf").put("sizeBytes", 1024)
                     .put("visibility", "school")
                     .put("createdAt", "2026-01-05T00:00:00.000Z"));
+            // Registry v3/v4 entities (one row each), same as the
+            // registry v2 rows above: a v4 manifest must baseline
+            // these too. Marks filler below absorbs the extra rows
+            // so SCALE_TOTAL is unchanged.
+            add("pathway_scores", "lrn_0|yr_0|trm_0", new JSONObject()
+                    .put("learnerId", "lrn_0").put("yearId", "yr_0")
+                    .put("termId", "trm_0")
+                    .put("artsSports", 70).put("socialSciences", 65)
+                    .put("stem", 80));
+            add("term_assessments", "yr_0|trm_0|exm_0", new JSONObject()
+                    .put("yearId", "yr_0").put("termId", "trm_0")
+                    .put("examId", "exm_0").put("active", true));
+            add("learner_year_placements", "lrn_0|yr_0", new JSONObject()
+                    .put("learnerId", "lrn_0").put("yearId", "yr_0")
+                    .put("gradeId", "grd_0").put("streamId", "str_0"));
             int marks = SCALE_TOTAL - rows.size();
             for (int i = 0; i < marks; i++) {
                 String learner = "lrn_" + (i % 600);
