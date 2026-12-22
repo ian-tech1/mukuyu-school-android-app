@@ -9,11 +9,85 @@ import java.util.List;
 
 @Dao
 public interface OfflineCacheDao {
-    @Query("SELECT * FROM offline_state WHERE id = 1 LIMIT 1")
-    OfflineStateEntity getState();
+    // Android CursorWindow is ~2 MB: a super_admin workspace envelope (core
+    // records + preserved module caches) or paired snapshot can exceed it,
+    // and a plain SELECT * then throws SQLiteBlobTooBigException on EVERY
+    // read -- including the read before overwriting the row, so the
+    // authorization could never be re-saved ("could not save the
+    // authorization" toast) and pending edits were stranded behind it.
+    // Read ciphertext in 256 KB substr() chunks instead; schema unchanged,
+    // existing oversized rows become readable and replaceable again.
+    int BLOB_CHUNK_BYTES = 256 * 1024;
 
-    @Query("SELECT * FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
-    AuthorizedWorkspaceEntity getAuthorizedWorkspace();
+    class WorkspaceMeta {
+        public int id;
+        public String actorHash;
+        public String savedAt;
+        public int payloadLength;
+    }
+
+    class StateMeta {
+        public int id;
+        public String tokenActorHash;
+        public String snapshotActorHash;
+        public String savedAt;
+        public int tokenLength;
+        public int snapshotLength;
+    }
+
+    @Query("SELECT id, actor_hash AS actorHash, saved_at AS savedAt, "
+        + "length(payload_cipher) AS payloadLength FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
+    WorkspaceMeta getAuthorizedWorkspaceMeta();
+
+    @Query("SELECT substr(payload_cipher, :offset, :length) FROM authorized_workspace_cache WHERE id = 1 LIMIT 1")
+    byte[] getAuthorizedWorkspaceChunk(int offset, int length);
+
+    @Query("SELECT id, token_actor_hash AS tokenActorHash, snapshot_actor_hash AS snapshotActorHash, "
+        + "saved_at AS savedAt, length(token_cipher) AS tokenLength, "
+        + "length(snapshot_cipher) AS snapshotLength FROM offline_state WHERE id = 1 LIMIT 1")
+    StateMeta getStateMeta();
+
+    @Query("SELECT substr(token_cipher, :offset, :length) FROM offline_state WHERE id = 1 LIMIT 1")
+    byte[] getTokenChunk(int offset, int length);
+
+    @Query("SELECT substr(snapshot_cipher, :offset, :length) FROM offline_state WHERE id = 1 LIMIT 1")
+    byte[] getSnapshotChunk(int offset, int length);
+
+    interface ChunkReader { byte[] chunkAt(int offset); }
+
+    default byte[] readChunked(int totalLength, ChunkReader chunkAt) {
+        if (totalLength <= 0) return totalLength == 0 ? new byte[0] : null;
+        byte[] assembled = new byte[totalLength];
+        int done = 0;
+        while (done < totalLength) {
+            byte[] chunk = chunkAt.chunkAt(done + 1); // substr() is 1-indexed
+            if (chunk == null || chunk.length == 0) return null;
+            int copy = Math.min(chunk.length, totalLength - done);
+            System.arraycopy(chunk, 0, assembled, done, copy);
+            done += copy;
+        }
+        return assembled;
+    }
+
+    default OfflineStateEntity getState() {
+        StateMeta meta = getStateMeta();
+        if (meta == null) return null;
+        byte[] token = meta.tokenLength > 0
+            ? readChunked(meta.tokenLength, offset -> getTokenChunk(offset, BLOB_CHUNK_BYTES)) : null;
+        byte[] snapshot = meta.snapshotLength > 0
+            ? readChunked(meta.snapshotLength, offset -> getSnapshotChunk(offset, BLOB_CHUNK_BYTES)) : null;
+        return new OfflineStateEntity(meta.id, token, meta.tokenActorHash,
+            snapshot, meta.snapshotActorHash, meta.savedAt);
+    }
+
+    default AuthorizedWorkspaceEntity getAuthorizedWorkspace() {
+        WorkspaceMeta meta = getAuthorizedWorkspaceMeta();
+        if (meta == null) return null;
+        byte[] payload = readChunked(meta.payloadLength,
+            offset -> getAuthorizedWorkspaceChunk(offset, BLOB_CHUNK_BYTES));
+        if (payload == null) return null;
+        return new AuthorizedWorkspaceEntity(meta.id, meta.actorHash, payload, meta.savedAt);
+    }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     void saveAuthorizedWorkspace(AuthorizedWorkspaceEntity workspace);

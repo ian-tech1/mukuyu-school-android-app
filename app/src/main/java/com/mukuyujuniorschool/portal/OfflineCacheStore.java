@@ -457,6 +457,14 @@ public final class OfflineCacheStore {
             JSONObject entry = new JSONObject().put("savedAt", currentTimestamp()).put("data", new JSONObjectOrArray(rawData).value);
             modules.put(moduleKey, entry);
             envelope.put("moduleCaches", modules);
+            // Bound total envelope growth: module caches are re-fetchable
+            // GET snapshots, so evict other modules before this save can
+            // make the authorization envelope huge (chunked DAO reads keep
+            // it readable, but unbounded growth wastes phone storage).
+            if (envelope.toString().getBytes(StandardCharsets.UTF_8).length > 4 * 1024 * 1024) {
+                JSONObject onlyThis = new JSONObject().put(moduleKey, entry);
+                envelope.put("moduleCaches", onlyThis);
+            }
             JSONObject validated = AuthorizedWorkspaceValidator.validate(actorId, envelope.toString());
             if (!dao.saveWorkspaceForActor(actorHash,
                     new AuthorizedWorkspaceEntity(1, actorHash, encrypt(validated.toString()), saved.savedAt))) {

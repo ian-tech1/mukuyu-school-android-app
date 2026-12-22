@@ -265,6 +265,39 @@ public final class AuthorizedWorkspaceCacheTest {
         }
     }
 
+
+    @Test
+    public void oversizedEnvelopeBeyondCursorWindowStaysReadableAndResavable() throws Exception {
+        // Regression: super_admin envelope + module caches exceeded the
+        // ~2 MB Android CursorWindow; plain SELECT * threw
+        // SQLiteBlobTooBigException on every read, including the read
+        // before re-saving, so authorization save failed forever with
+        // "could not save the authorization" and pending edits stranded.
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        OfflineCacheStore store = new OfflineCacheStore(context);
+        store.forgetAll();
+        try {
+            store.saveAuthorizedWorkspace("staff-big", payload("staff-big").toString());
+            StringBuilder big = new StringBuilder("{\"blob\":\"");
+            for (int i = 0; i < 3 * 1024 * 1024; i++) big.append('x');
+            big.append("\"}");
+            store.saveAuthorizedModule("staff-big", "parent_feedback", big.toString(),
+                OfflineCacheStore.currentAuthorizedWorkspaceGeneration());
+            OfflineCacheStore reopened = new OfflineCacheStore(context);
+            assertNotNull(reopened.getAuthorizedWorkspace());
+            assertNotNull(reopened.getAuthorizedModule("staff-big", "parent_feedback",
+                7L * 24L * 60L * 60L * 1000L));
+            // The exact failing operations from the device toast:
+            reopened.saveAuthorizedWorkspace("staff-big", payload("staff-big").toString());
+            reopened.saveTokenForActor("token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12", "staff-big");
+            assertEquals("token-oversized-envelope-abcdefghijklmnopqrstuvwxyz-12",
+                reopened.getTokenForActor("staff-big"));
+            assertNotNull(new OfflineCacheStore(context).getAuthorizedWorkspace());
+        } finally {
+            store.forgetAll();
+        }
+    }
+
     private static void assertInvalid(String actorId, String raw) throws Exception {
         try {
             AuthorizedWorkspaceValidator.validate(actorId, raw);

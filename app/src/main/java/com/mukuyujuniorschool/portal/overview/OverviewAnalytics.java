@@ -573,41 +573,44 @@ public final class OverviewAnalytics {
                 }
             }
         }
-        if (!placed.isEmpty()) {
-            for (LearnerRow learner : input.learners) {
-                PlacementRow placement = placed.get(learner.id);
-                if (placement != null) {
-                    LearnerRow copy = learner.copy();
-                    copy.gradeId = placement.gradeId;
-                    copy.streamId = placement.streamId;
-                    out.add(copy);
-                } else if (activeYear) {
-                    out.add(learner);
-                }
-                // No placement in a non-active year: not in cohort.
-            }
-            return out;
-        }
-        if (activeYear) {
+        if (activeYear && placed.isEmpty()) {
             for (LearnerRow learner : input.learners) out.add(learner);
             return out;
         }
+        // Per-learner chain, exactly as website learnersForYear:
+        // placement -> mark-stamped grade/stream -> (active year only)
+        // live class. Partial placements must not drop learners the
+        // website includes via their mark stamps in a historical year.
         Map<String, String[]> stamped = new HashMap<String, String[]>();
-        for (MarkRow mark : input.marks) {
-            if (yearId.equals(mark.yearId) && mark.gradeId != null
-                    && mark.streamId != null
-                    && !stamped.containsKey(mark.learnerId)) {
-                stamped.put(mark.learnerId,
-                        new String[]{mark.gradeId, mark.streamId});
+        if (input.marks != null) {
+            for (MarkRow mark : input.marks) {
+                if (yearId != null && yearId.equals(mark.yearId) && mark.gradeId != null
+                        && mark.streamId != null
+                        && !stamped.containsKey(mark.learnerId)) {
+                    stamped.put(mark.learnerId,
+                            new String[]{mark.gradeId, mark.streamId});
+                }
             }
         }
         for (LearnerRow learner : input.learners) {
+            PlacementRow placement = placed.get(learner.id);
+            if (placement != null) {
+                LearnerRow copy = learner.copy();
+                copy.gradeId = placement.gradeId;
+                copy.streamId = placement.streamId;
+                out.add(copy);
+                continue;
+            }
             String[] stamp = stamped.get(learner.id);
-            if (stamp == null) continue;
-            LearnerRow copy = learner.copy();
-            copy.gradeId = stamp[0];
-            copy.streamId = stamp[1];
-            out.add(copy);
+            if (stamp != null) {
+                LearnerRow copy = learner.copy();
+                copy.gradeId = stamp[0];
+                copy.streamId = stamp[1];
+                out.add(copy);
+            } else if (activeYear) {
+                out.add(learner);
+            }
+            // No placement/stamp in a non-active year: not in cohort.
         }
         return out;
     }
