@@ -305,4 +305,55 @@ public final class MarksRepositoryInstrumentedTest {
             cursor.close();
         }
     }
+
+    private void setEntryEditOpen(boolean entryOpen, boolean editOpen) {
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "UPDATE mark_controls SET entry_open = ?, edit_open = ?"
+                        + " WHERE account_id = ?",
+                new Object[]{entryOpen ? 1 : 0, editOpen ? 1 : 0, ACCOUNT});
+    }
+
+    @Test
+    public void reenterAfterOfflineClearIsEntryNotLockedEdit() {
+        // Created and cleared entirely offline: the server never
+        // knew this mark. With entry open but editing closed,
+        // re-entering it is a fresh entry and must save, not be
+        // refused as editing a locked mark.
+        repository.saveSheet(selection, Collections.singletonList(
+                new MarksRepository.Entry("l1", "74")),
+                System.currentTimeMillis());
+        repository.saveSheet(selection, Collections.singletonList(
+                new MarksRepository.Entry("l1", "")),
+                System.currentTimeMillis());
+        setEntryEditOpen(true, false);
+        MarksRepository.SaveResult reentered = repository.saveSheet(selection,
+                Collections.singletonList(new MarksRepository.Entry("l1", "75")),
+                System.currentTimeMillis());
+        assertEquals(1, reentered.saved);
+        assertEquals(75.0, db.marksDao()
+                .mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1").score, 0.001);
+    }
+
+    @Test
+    public void unchangedMarkOfLearnerWhoLeftClassDoesNotBlockSheet() {
+        // Same rule remarks already had: an unchanged submitted
+        // mark writes nothing, so a learner who has since moved
+        // stream must not fail the whole sheet save.
+        repository.saveSheet(selection, Arrays.asList(
+                new MarksRepository.Entry("l1", "80"),
+                new MarksRepository.Entry("l2", "60")),
+                System.currentTimeMillis());
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "UPDATE learners SET stream_id = 'st2'"
+                        + " WHERE account_id = ? AND id = 'l2'",
+                new Object[]{ACCOUNT});
+        MarksRepository.SaveResult result = repository.saveSheet(selection,
+                Arrays.asList(new MarksRepository.Entry("l1", "81"),
+                        new MarksRepository.Entry("l2", "60")),
+                System.currentTimeMillis());
+        assertEquals(1, result.saved);
+        assertEquals(1, result.unchanged);
+        assertEquals(81.0, db.marksDao()
+                .mark(ACCOUNT, "l1", "s1", "e1", "y1", "t1").score, 0.001);
+    }
 }
