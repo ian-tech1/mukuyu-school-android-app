@@ -53,6 +53,16 @@ public final class MarksEntryView extends ScrollView {
     private final List<TextView> levelViews =
             new ArrayList<TextView>();
     private final List<Boolean> dirtyFields = new ArrayList<Boolean>();
+    // Provenance, separate from dirty: only a plain score the
+    // teacher actually typed means obtained/subject-maximum.
+    // Programmatic values (spreadsheet import, fill-from-previous
+    // CAT) are already percentages/fractions and must never be
+    // reinterpreted under a maximum other than 100.
+    private final List<Boolean> typedFields = new ArrayList<Boolean>();
+    // Stored text per row as loaded: the dirty watcher compares
+    // against this, so typing a value and reverting it to the
+    // stored one is not a change (no rewrite/un-approve/queue).
+    private final List<String> originalTexts = new ArrayList<String>();
     private List<MarksCalculator.Band> currentBands =
             new ArrayList<MarksCalculator.Band>();
     private boolean applyingProgrammatic;
@@ -89,6 +99,25 @@ public final class MarksEntryView extends ScrollView {
         maximumField.setContentDescription(
                 "Marks for this subject are out of");
         PortalUi.styleInput(maximumField);
+        // Changing the maximum re-reads every typed plain score:
+        // refresh levels live and clear a stale invalid error, so
+        // the sheet never shows grades for the old maximum.
+        maximumField.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence s, int a, int b, int c) { }
+                    @Override public void onTextChanged(
+                            CharSequence s, int a, int b, int c) { }
+                    @Override public void afterTextChanged(
+                            android.text.Editable s) {
+                        if (parseMaximum(s.toString()) > 0) {
+                            maximumField.setError(null);
+                        }
+                        for (int i = 0; i < fields.size(); i++) {
+                            refreshLevel(i);
+                        }
+                    }
+                });
         maximumField.setLayoutParams(new LinearLayout.LayoutParams(
                 dp(128), LinearLayout.LayoutParams.WRAP_CONTENT));
         maximumCard.addView(maximumField);
@@ -144,7 +173,7 @@ public final class MarksEntryView extends ScrollView {
         saveButton.setEnabled(false);
         saveButton.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
-                if (listener != null) listener.onSave(entries());
+                if (listener != null && validMaximumOrShowError()) listener.onSave(entries());
             }
         });
         column.addView(saveButton);
@@ -241,6 +270,10 @@ public final class MarksEntryView extends ScrollView {
 
     private void importPastedMarks() {
         if (listener == null) return;
+        // Validate the maximum BEFORE touching any field or
+        // clearing the paste box: an invalid maximum must leave
+        // the sheet and the pasted text exactly as they were.
+        if (!validMaximumOrShowError()) return;
         if (roster.isEmpty()) {
             showMessage("Choose a class and load its sheet before "
                     + "importing marks.");
@@ -263,11 +296,21 @@ public final class MarksEntryView extends ScrollView {
             byLearner.put(entry.learnerId, entry.scoreText);
         }
         applyingProgrammatic = true;
-        for (int i = 0; i < learnerIds.size(); i++) {
-            String score = byLearner.get(learnerIds.get(i));
-            if (score != null) { fields.get(i).setText(score); dirtyFields.set(i, Boolean.TRUE); }
+        try {
+            for (int i = 0; i < learnerIds.size(); i++) {
+                String score = byLearner.get(learnerIds.get(i));
+                if (score != null) {
+                    fields.get(i).setText(score);
+                    dirtyFields.set(i, Boolean.valueOf(
+                            filledIsDirty(score, originalText(i))));
+                    typedFields.set(i, Boolean.FALSE);
+                }
+            }
+        } finally {
+            // Never leave the guard stuck on: later typing would
+            // stop marking cells dirty and saves would lose marks.
+            applyingProgrammatic = false;
         }
-        applyingProgrammatic = false;
         refreshProgressAndMissing();
         importField.setText("");
         showMessage("Imported " + parsed.entries.size()
@@ -280,7 +323,7 @@ public final class MarksEntryView extends ScrollView {
         // One atomic save for the whole sheet, locks/deadline/
         // assignment enforced by the repository; a refusal saves
         // nothing and is reported by the host.
-        listener.onSave(entries());
+        if (validMaximumOrShowError()) listener.onSave(entries());
     }
 
     private void rebuildRemarksCard(
@@ -314,7 +357,7 @@ public final class MarksEntryView extends ScrollView {
             EditText field = new EditText(getContext());
             field.setHint("Leave blank to use the automatic remark");
             field.setFilters(new android.text.InputFilter[]{
-                    new android.text.InputFilter.LengthFilter(80)});
+                    new android.text.InputFilter.LengthFilter(500)});
             field.setContentDescription("Subject remark for " + name);
             field.setInputType(InputType.TYPE_CLASS_TEXT
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE
@@ -346,10 +389,19 @@ public final class MarksEntryView extends ScrollView {
         remarksColumn.addView(saveRemarks);
     }
 
+    private String sheetTitle;
+
     public void showSheet(String title, List<ClassSheetRow> rows,
                           List<MarksCalculator.Band> bands) {
         // Portal has no sheet title; the filters identify the sheet.
         setContentDescription(title);
+        // A maximum set for one selection must not leak into the
+        // next sheet; a same-selection reload (after save) keeps it.
+        if (title != null && !title.equals(sheetTitle)) {
+            maximumField.setText("100");
+            maximumField.setError(null);
+        }
+        sheetTitle = title;
         currentBands = bands == null
                 ? new ArrayList<MarksCalculator.Band>() : bands;
         rowsColumn.removeAllViews();
@@ -357,6 +409,8 @@ public final class MarksEntryView extends ScrollView {
         fields.clear();
         levelViews.clear();
         dirtyFields.clear();
+        typedFields.clear();
+        originalTexts.clear();
         roster.clear();
         for (ClassSheetRow row : rows) {
             roster.add(new MarksImportParser.RosterEntry(
@@ -482,6 +536,8 @@ public final class MarksEntryView extends ScrollView {
             fields.add(field);
             levelViews.add(level);
             dirtyFields.add(Boolean.FALSE);
+            typedFields.add(Boolean.FALSE);
+            originalTexts.add(field.getText().toString().trim());
             field.addTextChangedListener(new android.text.TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s,
                         int a, int b, int c) { }
@@ -491,10 +547,23 @@ public final class MarksEntryView extends ScrollView {
                         android.text.Editable s) {
                     if (!applyingProgrammatic
                             && index < dirtyFields.size()) {
-                        dirtyFields.set(index, Boolean.TRUE);
+                        // Dirty means different from the stored
+                        // value: reverting an edit un-dirties the
+                        // cell instead of rewriting/un-approving
+                        // an unchanged mark on save.
+                        boolean changed = !s.toString().trim()
+                                .equals(originalText(index));
+                        dirtyFields.set(index,
+                                Boolean.valueOf(changed));
+                        if (index < typedFields.size()) {
+                            typedFields.set(index,
+                                    Boolean.valueOf(changed));
+                        }
                     }
-                    refreshLevel(index);
-                    refreshProgressAndMissing();
+                    if (!applyingProgrammatic) {
+                        refreshLevel(index);
+                        refreshProgressAndMissing();
+                    }
                 }
             });
         }
@@ -544,26 +613,111 @@ public final class MarksEntryView extends ScrollView {
                     || !dirtyFields.get(i).booleanValue()) continue;
             String text = fields.get(i).getText().toString().trim();
             // Portal out-of: a plain score typed while a maximum
-            // other than 100 is set means obtained/maximum. Stored
-            // percentages the teacher did not touch stay percentages.
-            if (maximum != 100 && i < dirtyFields.size()
-                    && dirtyFields.get(i).booleanValue()
-                    && !text.isEmpty() && text.indexOf('/') < 0) {
-                text = text + "/" + maximum;
-            }
-            entries.add(new MarksRepository.Entry(learnerIds.get(i), text));
+            // other than 100 is set means obtained/maximum. Imported
+            // / filled / stored percentages stay percentages.
+            boolean typed = i < typedFields.size()
+                    && typedFields.get(i).booleanValue();
+            entries.add(new MarksRepository.Entry(learnerIds.get(i),
+                    effectiveScoreText(text, maximum, typed)));
         }
         return entries;
     }
 
-    private int subjectMaximum() {
+    /** -1 when invalid: never silently treat a typed maximum
+     *  (blank, 0, >1000, non-numeric) as 100, which would save
+     *  plain scores as wrong percentages. */
+    static int parseMaximum(String text) {
         try {
             int value = Integer.parseInt(
-                    maximumField.getText().toString().trim());
-            return value >= 1 && value <= 1000 ? value : 100;
+                    text == null ? "" : text.trim());
+            return value >= 1 && value <= 1000 ? value : -1;
         } catch (Exception e) {
-            return 100;
+            return -1;
         }
+    }
+
+    /**
+     * Score text as saved/graded: only a teacher-typed plain score
+     * is read against the subject maximum. A programmatic plain
+     * value (import, fill-from-previous) is already a percentage,
+     * and an explicit fraction is always itself.
+     */
+    static String effectiveScoreText(String text, int maximum,
+                                     boolean typedByTeacher) {
+        if (text == null) return "";
+        String trimmed = text.trim();
+        if (typedByTeacher && maximum != 100 && maximum > 0
+                && !trimmed.isEmpty() && trimmed.indexOf('/') < 0) {
+            return trimmed + "/" + maximum;
+        }
+        return trimmed;
+    }
+
+    /**
+     * Rows entries() will not submit because they are untouched.
+     * The repository only counts unchanged among submitted rows,
+     * so the host adds this for an honest sheet-wide total (a
+     * no-change save otherwise reports "0 unchanged").
+     */
+    public int unchangedCount() {
+        return countUnchanged(learnerIds.size(), dirtyFields);
+    }
+
+    static int countUnchanged(int total, List<Boolean> dirty) {
+        int unchanged = 0;
+        for (int i = 0; i < total; i++) {
+            if (i >= dirty.size() || !dirty.get(i).booleanValue()) {
+                unchanged++;
+            }
+        }
+        return unchanged;
+    }
+
+    /** True only when a save actually queued something to sync. */
+    public static boolean saveHasChanges(int saved, int cleared) {
+        return saved > 0 || cleared > 0;
+    }
+
+    /**
+     * Honest save status: a no-change save queues nothing, so it
+     * must not claim to be syncing or waiting to sync.
+     */
+    public static String saveStatusText(int saved, int cleared,
+                                        int unchanged, boolean online) {
+        if (!saveHasChanges(saved, cleared)) {
+            return "No changes to save: " + unchanged
+                    + " unchanged. Nothing was queued to sync.";
+        }
+        return "Saved on this device: " + saved + " changed, "
+                + cleared + " cleared, " + unchanged + " unchanged. "
+                + (online ? "Syncing automatically now."
+                        : "Waiting to sync until you are online.");
+    }
+
+    private String originalText(int index) {
+        return index >= 0 && index < originalTexts.size()
+                ? originalTexts.get(index) : "";
+    }
+
+    private boolean validMaximumOrShowError() {
+        if (parseMaximum(maximumField.getText().toString()) > 0) {
+            maximumField.setError(null);
+            return true;
+        }
+        maximumField.setError(
+                "Enter a maximum between 1 and 1000");
+        maximumField.requestFocus();
+        showMessage("Marks were not saved: enter a maximum "
+                + "between 1 and 1000 (for example 70), then save "
+                + "again. Nothing was changed.");
+        return false;
+    }
+
+    private int subjectMaximum() {
+        int value = parseMaximum(
+                maximumField.getText().toString());
+        // Display-only fallback; saving is gated above.
+        return value > 0 ? value : 100;
     }
 
     /** Live level for one row from the typed score (portal behaviour). */
@@ -576,13 +730,10 @@ public final class MarksEntryView extends ScrollView {
         Double score = null;
         if (!text.isEmpty()) {
             try {
-                String effective = text;
-                int maximum = subjectMaximum();
-                if (maximum != 100 && text.indexOf('/') < 0
-                        && index < dirtyFields.size()
-                        && dirtyFields.get(index).booleanValue()) {
-                    effective = text + "/" + maximum;
-                }
+                boolean typed = index < typedFields.size()
+                        && typedFields.get(index).booleanValue();
+                String effective = effectiveScoreText(
+                        text, subjectMaximum(), typed);
                 score = MarksCalculator.parseScore(effective);
             } catch (IllegalArgumentException ignored) {
                 score = null;
@@ -704,18 +855,33 @@ public final class MarksEntryView extends ScrollView {
      * exam's score into blank fields only. Nothing is saved until
      * "Save this subject" is tapped. Returns how many were filled.
      */
+    /** Filled/imported value is dirty only if it differs from stored. */
+    static boolean filledIsDirty(String filled, String original) {
+        return !(filled == null ? "" : filled.trim())
+                .equals(original == null ? "" : original.trim());
+    }
+
     public int fillBlanks(java.util.Map<String, Double> previousScores) {
         int copied = 0;
+        if (previousScores == null) return 0;
         applyingProgrammatic = true;
-        for (int i = 0; i < learnerIds.size(); i++) {
-            if (!fields.get(i).getText().toString().trim().isEmpty()) continue;
-            Double score = previousScores.get(learnerIds.get(i));
-            if (score == null) continue;
-            fields.get(i).setText(formatScore(score));
-            dirtyFields.set(i, Boolean.TRUE);
-            copied++;
+        try {
+            for (int i = 0; i < learnerIds.size(); i++) {
+                if (!fields.get(i).getText().toString().trim().isEmpty()) continue;
+                Double score = previousScores.get(learnerIds.get(i));
+                if (score == null) continue;
+                String filled = formatScore(score);
+                fields.get(i).setText(filled);
+                // Filling a cleared cell back to its stored value is
+                // not a change: do not rewrite/un-approve/queue it.
+                dirtyFields.set(i, Boolean.valueOf(
+                        filledIsDirty(filled, originalText(i))));
+                typedFields.set(i, Boolean.FALSE);
+                copied++;
+            }
+        } finally {
+            applyingProgrammatic = false;
         }
-        applyingProgrammatic = false;
         refreshProgressAndMissing();
         return copied;
     }
