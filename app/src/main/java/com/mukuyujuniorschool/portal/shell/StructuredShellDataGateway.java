@@ -45,9 +45,14 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     private final Context appContext;
     private final String accountId;
     private final String schoolId;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    // Parallel: structure/streams/overview loads must not queue
+    // serially behind each other on cold offline open (15s spinner).
+    // Room/SQLite serializes writes; database() is synchronized.
+    private final ExecutorService executor =
+            Executors.newFixedThreadPool(3);
     private final Handler main = new Handler(Looper.getMainLooper());
     private MukuyuNativeDatabase db;
+    private volatile Structure cachedStructure;
     private DatabaseKeyManager.OpenedDatabase opened;
     private volatile boolean closed;
 
@@ -58,7 +63,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     /** Background thread only. */
-    private MukuyuNativeDatabase database() throws Exception {
+    private synchronized MukuyuNativeDatabase database() throws Exception {
         if (db == null) {
             if (!DatabaseKeyManager.hasKeyRecord(appContext)) {
                 throw new IllegalStateException(
@@ -108,6 +113,13 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
 
     @Override
     public void loadStructure(Callback<Structure> callback) {
+        Structure cached = cachedStructure;
+        if (cached != null) {
+            // Every module asks for structure; serve the copy
+            // instead of re-querying the encrypted DB each time.
+            if (callback != null) callback.onResult(copyStructure(cached));
+            return;
+        }
         run(new Work<Structure>() {
             @Override public Structure run() throws Exception {
                 MukuyuNativeDatabase database = database();
@@ -168,9 +180,26 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                         markPeriods, AttendanceRepository.todayNairobi());
                 out.defaultYearId = period[0];
                 out.defaultTermId = period[1];
-                return out;
+                out.markPeriodKeys = markPeriods;
+                cachedStructure = out;
+                return copyStructure(out);
             }
         }, callback);
+    }
+
+    private static Structure copyStructure(Structure in) {
+        Structure out = new Structure();
+        out.grades = new ArrayList<Option>(in.grades);
+        out.subjects = new ArrayList<Option>(in.subjects);
+        out.exams = new ArrayList<Option>(in.exams);
+        out.years = new ArrayList<Option>(in.years);
+        out.terms = new ArrayList<Option>(in.terms);
+        out.defaultYearId = in.defaultYearId;
+        out.defaultTermId = in.defaultTermId;
+        out.defaultExamId = in.defaultExamId;
+        out.markPeriodKeys = in.markPeriodKeys == null ? null
+                : new java.util.HashSet<String>(in.markPeriodKeys);
+        return out;
     }
 
     @Override

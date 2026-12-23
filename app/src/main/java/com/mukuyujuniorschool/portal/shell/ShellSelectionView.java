@@ -361,6 +361,38 @@ public final class ShellSelectionView extends LinearLayout {
                 // before any adapter is bound to a missing id.
                 selection.clearStaleExplicitYear(optionIds(years));
                 selection.clearStaleExplicitTerm(optionIds(terms));
+                // Explicit-but-stale period heal: an old build's
+                // spinner auto-pick could persist 1990/Term 1 as
+                // "explicit"; it is a real synced year, so the
+                // stale-id clear above never fires and every
+                // results screen opens empty. If the explicit
+                // period has no recorded marks, an older year than
+                // the resolved default, and the default period does
+                // have marks, drop the explicit flags once so the
+                // default below applies. A user who then picks the
+                // old period again in this session keeps it until
+                // the shell reloads structure.
+                if (value.markPeriodKeys != null
+                        && selection.yearId != null
+                        && selection.termId != null
+                        && value.defaultYearId != null
+                        && value.defaultTermId != null
+                        && !value.markPeriodKeys.contains(
+                                com.mukuyujuniorschool.portal.overview
+                                        .PeriodFallback.periodKey(
+                                                selection.yearId,
+                                                selection.termId))
+                        && value.markPeriodKeys.contains(
+                                com.mukuyujuniorschool.portal.overview
+                                        .PeriodFallback.periodKey(
+                                                value.defaultYearId,
+                                                value.defaultTermId))
+                        && yearLabelOf(years, selection.yearId)
+                                .compareTo(yearLabelOf(years,
+                                        value.defaultYearId)) < 0) {
+                    selection.yearExplicit = false;
+                    selection.termExplicit = false;
+                }
                 if (selection.yearId == null || !selection.yearExplicit) {
                     applyDefault(years, value.defaultYearId, new Picker() {
                         @Override public List<ShellDataGateway.Option> options() { return years; }
@@ -437,6 +469,18 @@ public final class ShellSelectionView extends LinearLayout {
                 status.setText(message);
             }
         });
+    }
+
+    private static String yearLabelOf(
+            List<ShellDataGateway.Option> options, String id) {
+        if (options != null && id != null) {
+            for (ShellDataGateway.Option option : options) {
+                if (id.equals(option.id) && option.label != null) {
+                    return option.label;
+                }
+            }
+        }
+        return "";
     }
 
     private static List<String> optionIds(
