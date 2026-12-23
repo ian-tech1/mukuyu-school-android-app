@@ -146,6 +146,20 @@ public class UpdaterUtilsTest {
         assertEquals(base + "Mukuyu-Junior-School.apk", urls[0]);
         assertEquals(base + "SHA256SUMS.txt", urls[1]);
     }
+    @Test public void installStatusMessagesAreActionable() {
+        assertTrue(UpdaterUtils.installStatusMessage(5,
+                "INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+                .contains("different signing key"));
+        assertTrue(UpdaterUtils.installStatusMessage(5,
+                "INSTALL_FAILED_UPDATE_INCOMPATIBLE")
+                .contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE"));
+        assertTrue(UpdaterUtils.installStatusMessage(3, null)
+                .contains("offered again"));
+        assertTrue(UpdaterUtils.installStatusMessage(6, "")
+                .contains("storage"));
+        assertTrue(UpdaterUtils.installStatusMessage(1, null)
+                .contains("installer failed"));
+    }
     @Test public void autoInstallAttemptGate() {
         long now = 1_700_000_000_000L;
         assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1", "", 0L, now));
