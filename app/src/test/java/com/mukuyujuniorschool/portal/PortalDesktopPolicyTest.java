@@ -20,11 +20,11 @@ public final class PortalDesktopPolicyTest {
                 .contains("X11; Linux x86_64"));
         assertTrue(PortalDesktopPolicy.DESKTOP_USER_AGENT
                 .contains("Chrome/"));
-        assertEquals("width=1280, minimum-scale=0.1, maximum-scale=5, "
+        assertEquals("width=1080, minimum-scale=0.1, maximum-scale=5, "
                 + "user-scalable=yes",
                 PortalDesktopPolicy.VIEWPORT_CONTENT);
         String script = PortalDesktopPolicy.viewportScript();
-        assertTrue(script.contains("width=1280"));
+        assertTrue(script.contains("width=1080"));
         // Head-only observer: a replaced meta is seen without
         // watching every portal DOM mutation (ANR regression).
         assertTrue(script.contains("observe(document.head,"));
@@ -40,7 +40,7 @@ public final class PortalDesktopPolicyTest {
 
     @Test
     public void desktopVerifiedByInnerWidthWithOneReloadGuard() {
-        assertTrue(PortalDesktopPolicy.isDesktopInnerWidth(1280));
+        assertTrue(PortalDesktopPolicy.isDesktopInnerWidth(1080));
         assertFalse(PortalDesktopPolicy.isDesktopInnerWidth(390));
         assertTrue(PortalDesktopPolicy.shouldReloadForDesktop(390,false,false));
         assertFalse(PortalDesktopPolicy.shouldReloadForDesktop(390,true,false));
@@ -105,7 +105,7 @@ public final class PortalDesktopPolicyTest {
         // rotating back to portrait shrinks it again (a width frozen
         // at construction clipped the card: 512dp on a 360dp screen).
         assertEquals(512, PortalDesktopPolicy.loginCardWidthDp(800));
-        assertEquals(512, PortalDesktopPolicy.loginCardWidthDp(1280));
+        assertEquals(512, PortalDesktopPolicy.loginCardWidthDp(1080));
         assertTrue(PortalDesktopPolicy.loginCardWidthDp(360) <= 360 - 32);
         assertEquals(0, PortalDesktopPolicy.loginCardWidthDp(0));
     }
@@ -161,28 +161,28 @@ public final class PortalDesktopPolicyTest {
 
     @Test
     public void desktopCanvasFitsPhoneWidthsByScalingOnly() {
-        assertEquals(360d / 1280d,
+        assertEquals(360d / 1080d,
                 PortalDesktopPolicy.fitScaleForWidthDp(360), 0.0001d);
-        assertEquals(390d / 1280d,
+        assertEquals(390d / 1080d,
                 PortalDesktopPolicy.fitScaleForWidthDp(390), 0.0001d);
-        assertEquals(412d / 1280d,
+        assertEquals(412d / 1080d,
                 PortalDesktopPolicy.fitScaleForWidthDp(412), 0.0001d);
-        assertEquals(1d, PortalDesktopPolicy.fitScaleForWidthDp(1280),
+        assertEquals(1d, PortalDesktopPolicy.fitScaleForWidthDp(1080),
                 0.0001d);
     }
 
     @Test
     public void viewportIncludesFitInitialScaleAtPhoneWidths() {
         assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(360)
-                .contains("width=1280, initial-scale=0.2813"));
+                .contains("width=1080, initial-scale=0.3333"));
         assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(412)
-                .contains("initial-scale=0.3219"));
-        assertEquals(28, PortalDesktopPolicy
+                .contains("initial-scale=0.3815"));
+        assertEquals(33, PortalDesktopPolicy
                 .initialScalePercentForWidthDp(360));
         assertEquals(32, PortalDesktopPolicy
                 .initialScalePercentForWidthDp(412));
         assertTrue(PortalDesktopPolicy.viewportScript(360)
-                .contains("initial-scale=0.2813"));
+                .contains("initial-scale=0.3333"));
     }
 
     @Test
@@ -191,7 +191,7 @@ public final class PortalDesktopPolicyTest {
                 + "content=\"width=device-width, initial-scale=1\">"
                 + "<title>x</title></head><body/></html>";
         String out = PortalDesktopPolicy.rewriteHtmlViewport(html, 360);
-        assertTrue(out.contains("width=1280, initial-scale=0.2813"));
+        assertTrue(out.contains("width=1080, initial-scale=0.3333"));
         assertTrue(!out.contains("width=device-width"));
         // No meta: inserted in head. No head: prepended.
         assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
@@ -202,7 +202,7 @@ public final class PortalDesktopPolicyTest {
         // Single-quoted / reversed attributes still rewritten.
         assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
                 "<meta content='width=device-width' name='viewport'>", 360)
-                .contains("width=1280"));
+                .contains("width=1080"));
     }
 
     @Test
@@ -244,9 +244,9 @@ public final class PortalDesktopPolicyTest {
                 "window.__mukuyuViewportContent=c;"));
         assertTrue(portrait.contains(
                 "function apply(){var c=window.__mukuyuViewportContent;"));
-        assertTrue(portrait.contains("initial-scale=0.2813"));
-        assertTrue(landscape.contains("initial-scale=0.6250"));
-        assertTrue(!landscape.contains("initial-scale=0.2813"));
+        assertTrue(portrait.contains("initial-scale=0.3333"));
+        assertTrue(landscape.contains("initial-scale=0.7407"));
+        assertTrue(!landscape.contains("initial-scale=0.3333"));
         // Duplicate viewport metas are removed, first one kept.
         assertTrue(portrait.contains("getElementsByTagName('meta')"));
         assertTrue(portrait.contains("dups.push(ms[i])"));
@@ -268,7 +268,7 @@ public final class PortalDesktopPolicyTest {
         assertTrue(out.startsWith("<!DOCTYPE html><!-- <head>"));
         assertTrue(out.contains("content=\"width=1\""));
         assertTrue(out.contains("content=\"width=2\""));
-        assertTrue(out.contains("width=1280, initial-scale=0.2813"));
+        assertTrue(out.contains("width=1080, initial-scale=0.3333"));
         assertTrue(!out.contains("width=device-width"));
         // No meta and no head: inserted after the doctype (never
         // before it, which would trigger quirks mode), and not
@@ -290,7 +290,7 @@ public final class PortalDesktopPolicyTest {
         String unquoted = PortalDesktopPolicy.rewriteHtmlViewport(
                 "<meta name=viewport content=width=device-width>", 412);
         assertTrue(unquoted.contains(
-                "content=\"width=1280, initial-scale=0.3219"));
+                "content=\"width=1080, initial-scale=0.3815"));
         assertTrue(!unquoted.contains("device-width"));
         // Apostrophe and '>' inside double-quoted values must not
         // end the value or the tag early.
@@ -298,13 +298,13 @@ public final class PortalDesktopPolicyTest {
                 "<meta data-note=\"it's > here\" name=\"viewport\" "
                         + "content=\"width=device-width, x=don't\">", 360);
         assertTrue(apostrophe.contains("data-note=\"it's > here\""));
-        assertTrue(apostrophe.contains("width=1280"));
+        assertTrue(apostrophe.contains("width=1080"));
         assertTrue(!apostrophe.contains("device-width"));
         // Missing content attribute: added before the tag close,
         // self-closing form preserved.
         assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
                 "<meta name=\"viewport\" />", 360)
-                .contains("content=\"width=1280"));
+                .contains("content=\"width=1080"));
         assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
                 "<meta name=\"viewport\" />", 360).endsWith("/>"));
         // Duplicate viewport metas: first rewritten, rest removed.
@@ -314,7 +314,7 @@ public final class PortalDesktopPolicyTest {
                         + "<meta name=viewport content=width=3></head>", 360);
         assertEquals(dup.indexOf("viewport"),
                 dup.lastIndexOf("viewport"));
-        assertTrue(dup.contains("width=1280"));
+        assertTrue(dup.contains("width=1080"));
         assertTrue(!dup.contains("width=2"));
         assertTrue(!dup.contains("width=3"));
     }
@@ -364,15 +364,15 @@ public final class PortalDesktopPolicyTest {
         // {widthDp, fitScale, initialScalePercent} portrait phones,
         // landscape, tablet/desktop canvas and beyond (capped at 1).
         Object[][] cases = {
-                {320, 0.2500d, 25},
-                {360, 0.28125d, 28},
-                {390, 0.3046875d, 30},
-                {412, 0.321875d, 32},
-                {480, 0.3750d, 38},
-                {600, 0.46875d, 47},
-                {800, 0.6250d, 63},
-                {915, 0.71484375d, 71},
-                {1280, 1.0d, 100},
+                {320, 0.296296d, 30},
+                {360, 0.333333d, 33},
+                {390, 0.361111d, 36},
+                {412, 0.381481d, 38},
+                {480, 0.444444d, 44},
+                {600, 0.555556d, 56},
+                {800, 0.740741d, 74},
+                {915, 0.847222d, 85},
+                {1080, 1.0d, 100},
                 {1600, 1.0d, 100},
         };
         for (Object[] c : cases) {
@@ -382,18 +382,18 @@ public final class PortalDesktopPolicyTest {
             assertEquals((int) (Integer) c[2],
                     PortalDesktopPolicy.initialScalePercentForWidthDp(width));
             assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(width)
-                    .startsWith("width=1280, initial-scale="));
+                    .startsWith("width=1080, initial-scale="));
         }
         assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(800)
-                .contains("initial-scale=0.6250"));
-        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(1280)
+                .contains("initial-scale=0.7407"));
+        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(1080)
                 .contains("initial-scale=1.0000"));
         // Unknown width: no initial-scale pin, plain desktop canvas.
         assertEquals(PortalDesktopPolicy.VIEWPORT_CONTENT,
                 PortalDesktopPolicy.viewportContentForWidthDp(0));
         assertEquals(0d, PortalDesktopPolicy.fitScaleForWidthDp(0), 0d);
         // Rotation portrait -> landscape widens the fit, never the
-        // 1280 canvas itself.
+        // 1080 canvas itself.
         assertTrue(PortalDesktopPolicy.fitScaleForWidthDp(800)
                 > PortalDesktopPolicy.fitScaleForWidthDp(360));
     }
@@ -432,14 +432,14 @@ public final class PortalDesktopPolicyTest {
     @Test
     public void forcedDesktopLayoutWidthGeometry() {
         // Redmi-class: 720px wide, density 2.0 -> 360dp phone.
-        assertEquals(2560, PortalDesktopPolicy.desktopLayoutWidthPx(2f));
-        assertEquals(0.28125f,
+        assertEquals(2160, PortalDesktopPolicy.desktopLayoutWidthPx(2f));
+        assertEquals(0.33333f,
                 PortalDesktopPolicy.desktopViewScale(720, 2f), 0.0001f);
         // Scaled height fills the container exactly.
-        int h = PortalDesktopPolicy.desktopLayoutHeightPx(1400, 0.28125f);
-        assertEquals(1400f, h * 0.28125f, 1f);
+        int h = PortalDesktopPolicy.desktopLayoutHeightPx(1400, 0.33333f);
+        assertEquals(1400f, h * 0.33333f, 1f);
         // Desktop-width container: no downscale.
-        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(2560, 2f),
+        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(2160, 2f),
                 0.0001f);
         assertEquals(1f, PortalDesktopPolicy.desktopViewScale(0, 2f),
                 0.0001f);
@@ -448,15 +448,15 @@ public final class PortalDesktopPolicyTest {
     @Test
     public void forcedViewportMetaUsesCanvasNotContainer() {
         // Forced layout: View scaleX is the one fit authority, so
-        // the meta pins the 1280 canvas at initial-scale 1 whatever
-        // the container width is -- not container/1280 again.
-        assertEquals(1280,
+        // the meta pins the 1080 canvas at initial-scale 1 whatever
+        // the container width is -- not container/1080 again.
+        assertEquals(1080,
                 PortalDesktopPolicy.viewportWidthDpFor(true, 360));
-        assertEquals(1280,
+        assertEquals(1080,
                 PortalDesktopPolicy.viewportWidthDpFor(true, 800));
         assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(
                 PortalDesktopPolicy.viewportWidthDpFor(true, 360))
-                .contains("width=1280, initial-scale=1.0000"));
+                .contains("width=1080, initial-scale=1.0000"));
         assertEquals(100, PortalDesktopPolicy
                 .initialScalePercentForWidthDp(
                         PortalDesktopPolicy.viewportWidthDpFor(true, 360)));
@@ -465,7 +465,7 @@ public final class PortalDesktopPolicyTest {
                 PortalDesktopPolicy.viewportWidthDpFor(false, 360));
         assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(
                 PortalDesktopPolicy.viewportWidthDpFor(false, 360))
-                .contains("initial-scale=0.2813"));
+                .contains("initial-scale=0.3333"));
     }
 
     @Test
@@ -478,7 +478,7 @@ public final class PortalDesktopPolicyTest {
                 .nextDesktopRecoveryStage(360, 2, false));
         // Desktop proven / loading / unknown: never escalate.
         assertEquals(0, PortalDesktopPolicy
-                .nextDesktopRecoveryStage(1280, 0, false));
+                .nextDesktopRecoveryStage(1080, 0, false));
         assertEquals(1, PortalDesktopPolicy
                 .nextDesktopRecoveryStage(360, 1, true));
         assertEquals(0, PortalDesktopPolicy
@@ -509,6 +509,23 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void loadingOverlayHidesOnlyOnMeaningfulVisualState() {
+        // Grey background commit: no visual/content proof, keep splash.
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(false, 500, 200));
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 0, 3));
+        assertTrue(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 20, 0));
+        assertTrue(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 0, 20));
+        assertFalse(PortalDesktopPolicy.blankPageWatchdogExpired(39));
+        assertTrue(PortalDesktopPolicy.blankPageWatchdogExpired(40));
+        assertTrue(PortalDesktopPolicy.meaningfulContentScript()
+                .contains("innerText"));
+    }
+
+    @Test
     public void loadingOverlayOnlyWithoutCommittedPage() {
         // First load / renderer replacement: splash is the screen.
         assertTrue(PortalDesktopPolicy
@@ -533,10 +550,19 @@ public final class PortalDesktopPolicyTest {
         assertTrue(diag.contains("swController"));
         assertTrue(diag.contains("meta"));
         String identity = PortalDesktopPolicy.desktopIdentityScript();
-        assertTrue(identity.contains("'width',1280"));
+        assertTrue(identity.contains("'width',1080"));
         assertTrue(identity.contains("'mobile',false"));
         // Identity runs at document-start as part of viewport pin.
         assertTrue(PortalDesktopPolicy.viewportScript(360)
                 .startsWith(identity));
+    }
+
+    @Test
+    public void videoInlineScriptForcesPlaysinlineAndMetadata() {
+        String script = PortalDesktopPolicy.videoInlineScript();
+        assertTrue(script.contains("playsinline"));
+        assertTrue(script.contains("preload"));
+        assertTrue(script.contains("metadata"));
+        assertTrue(script.contains("MutationObserver"));
     }
 }
