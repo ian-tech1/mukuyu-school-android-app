@@ -17,7 +17,7 @@ import org.junit.Test;
  * Guards for the 2026-12-22 parity clone tranche: unified 16dp
  * shadow cards, a distinct backdrop palette for every one of
  * the 17 staff sections, the centred max-width page column,
- * phone header completeness, and portal dialogs (no raw
+ * one-row phone header, and portal dialogs (no raw
  * AlertDialog.Builder) in ParityScreens/LearnersModule. No
  * Robolectric in the unit setup, so view wiring is pinned in
  * source like the other parity guards; the pure width/palette
@@ -109,26 +109,32 @@ public final class ParityCloneTest {
                 column.contains("Gravity.CENTER_HORIZONTAL"));
     }
 
-    @Test public void phoneHeaderKeepsEveryPortalControl()
+    @Test public void phoneHeaderIsOneRow()
             throws Exception {
         String shell = shellFile("NativeShellActivity.java");
         int start = shell.indexOf("private View brandHeader()");
         int end = shell.indexOf("private void showQuickDisplay()");
         assertTrue(start >= 0 && end > start);
         String header = shell.substring(start, end);
-        // Offline copy + Display exist at wide AND phone widths,
-        // and the module label is added on phone too.
+        // New offline system (2026-12-23): one header row at
+        // every width, like the website. Colour and Display are
+        // both in that row — labelled wide, icon-only on phone —
+        // and the old second phone row is gone.
+        assertEquals(1, count(header,
+                "headerPill(header, \"palette\","
+                        + " wide ? \"Colour\" : null"));
+        assertEquals(1, count(header,
+                "headerPill(header, \"sliders\","
+                        + " wide ? \"Display\" : null"));
+        assertFalse("no second phone header row",
+                header.contains("phoneRow"));
+        assertEquals("header row added to wrap exactly once",
+                1, count(header, "wrap.addView(header,"));
+        // Wide-only centre cluster stays wide-only in the row.
         assertEquals(1, count(header,
                 "headerPill(header, \"hard-drive\", \"Offline copy\""));
-        assertEquals(1, count(header,
-                "headerPill(phoneRow, \"hard-drive\", \"Offline copy\""));
-        assertEquals(1, count(header,
-                "headerPill(header, \"sliders\", \"Display\""));
-        assertEquals(1, count(header,
-                "headerPill(phoneRow, \"sliders\", \"Display\""));
-        assertTrue(header.contains("LinearLayout phoneRow"));
         assertTrue(header.contains(
-                "phoneRow.addView(headerModule, phoneModuleParams);"));
+                "header.addView(headerModule, moduleParams);"));
         assertFalse("header must not hide pills in a scroller",
                 header.contains("HorizontalScrollView"));
     }
