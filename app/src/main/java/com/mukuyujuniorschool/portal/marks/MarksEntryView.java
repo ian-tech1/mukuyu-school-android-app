@@ -916,7 +916,11 @@ public final class MarksEntryView extends ScrollView {
         if (value == Math.floor(value)) {
             return String.format(Locale.US, "%d", value.longValue());
         }
-        return String.format(Locale.US, "%.1f", value);
+        // Preserve fraction marks exactly (30/70 = 42.857...):
+        // rounding to 1dp here rewrote copied/stored marks.
+        return java.math.BigDecimal.valueOf(value)
+                .setScale(6, java.math.RoundingMode.HALF_UP)
+                .stripTrailingZeros().toPlainString();
     }
 
     private int dp(int value) {
