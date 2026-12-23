@@ -8,13 +8,13 @@ package com.mukuyujuniorschool.portal;
  * the UA, viewport and fit geometry at phone widths are unit-tested.
  */
 public final class PortalDesktopPolicy {
-    // 1080, not 1280: forced geometry sizes the WebView at
-    // canvas*density px and height container/scale, so raster area
-    // grows with canvas^2. At 1280/density-2 that was ~2560x5300px;
-    // Overview tiles stayed grey/unpainted while scrolling on the
-    // Redmi and the renderer starved (video 2026-12-23). 1080 is
-    // still above the portal's 1024 desktop breakpoint and cuts
-    // raster area ~29% with larger, more readable text.
+    // 1080 physical px, not 1080*density: forced geometry sizes
+    // the WebView at the canvas width in PHYSICAL pixels and
+    // height container/scale. Multiplying by density made a
+    // ~2160x4200px raster on a 720px phone; Overview tiles stayed
+    // grey/unpainted while scrolling on the Redmi and the renderer
+    // starved (video 2026-12-23). 1080 is still above the portal's
+    // 1024 desktop breakpoint, at a quarter of that raster area.
     public static final int DESKTOP_CANVAS_WIDTH_PX = 1080;
     public static final String DESKTOP_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -56,7 +56,7 @@ public final class PortalDesktopPolicy {
     /**
      * Width whose fit scale the viewport meta may pin. Normally the
      * container/view width (meta initial-scale is the fit). When
-     * the forced 1080dp layout width is active, the View's own
+     * the forced 1080px layout width is active, the View's own
      * scaleX/scaleY is the one scale authority, so the meta must
      * describe the 1080 canvas itself (initial-scale 1) -- pinning
      * container/1080 in the meta as well double-scales/conflicts.
@@ -533,27 +533,50 @@ public final class PortalDesktopPolicy {
     // client was installed, intercept fetch timeout on slow data,
     // SPA head replacement), leaving innerWidth at phone width.
     // The one signal Chromium cannot ignore is the WebView's own
-    // laid-out width: size the view at the 1080dp desktop canvas
+    // laid-out width: size the view at the 1080 physical-px desktop canvas
     // and scale it down to the phone with View scaleX/scaleY
     // (touch mapping follows the view transform). CSS breakpoints
     // then evaluate at 1080 regardless of the served meta. Applied
     // only after innerWidth verification proves the meta path
     // failed, so the larger raster surface is never paid when the
     // normal desktop viewport already works.
-    public static int desktopLayoutWidthPx(float density) {
-        return Math.round(DESKTOP_CANVAS_WIDTH_PX
-                * (density > 0 ? density : 1f));
+    /** Physical-pixel canvas width: never multiplied by density. */
+    public static int desktopLayoutWidthPx() {
+        return DESKTOP_CANVAS_WIDTH_PX;
     }
-    public static float desktopViewScale(int containerWidthPx,
-            float density) {
+    public static float desktopViewScale(int containerWidthPx) {
         if (containerWidthPx <= 0) return 1f;
         return Math.min(1f, containerWidthPx
-                / (float) desktopLayoutWidthPx(density));
+                / (float) desktopLayoutWidthPx());
+    }
+    /**
+     * Persist forced layout only once a meaningful page has
+     * actually painted in it. Persisting on apply trapped devices
+     * whose forced canvas only ever rendered grey: every cold
+     * start re-entered the blank layout before any proof.
+     */
+    public static boolean shouldPersistForcedDesktopLayout(
+            boolean forcedLayout, boolean meaningfulVisualPaint) {
+        return forcedLayout && meaningfulVisualPaint;
     }
     public static int desktopLayoutHeightPx(int containerHeightPx,
             float scale) {
         if (containerHeightPx <= 0 || scale <= 0) return containerHeightPx;
-        return Math.round(containerHeightPx / scale);
+        // Ceil, never round down: a short canvas left a cream
+        // strip (or worse, half-height page) below the portal.
+        return (int) Math.ceil(containerHeightPx / scale);
+    }
+
+    /** Foreground idle time before auto offline setup may open. */
+    public static final long OFFLINE_SETUP_IDLE_MS = 45_000L;
+
+    /**
+     * Remaining deferral before offline setup may interrupt:
+     * 0 once the portal has been untouched for the idle window.
+     */
+    public static long offlineSetupDeferDelayMs(long idleMs) {
+        if (idleMs >= OFFLINE_SETUP_IDLE_MS) return 0L;
+        return OFFLINE_SETUP_IDLE_MS - Math.max(0L, idleMs);
     }
     /** Recovery stages: 0 verify, 1 SW-purge reload done,
      *  2 forced layout width applied. */
@@ -777,7 +800,7 @@ public final class PortalDesktopPolicy {
             boolean visualStateReady, int meaningfulTextLength,
             int elementCount) {
         return visualStateReady
-                && (meaningfulTextLength >= 20 || elementCount >= 20);
+                && (meaningfulTextLength >= 20 && elementCount >= 20);
     }
 
     /** Bounded blank-page watchdog: poll, then honest panel. */
@@ -786,10 +809,21 @@ public final class PortalDesktopPolicy {
     }
 
     public static String meaningfulContentScript() {
+        // Count only elements actually laid out in the viewport:
+        // total DOM count passes on the grey Overview frame (tabs
+        // + Music painted, header/cards still grey tiles) because
+        // the full DOM exists before raster. Visible-rect count
+        // is capped scan for low-end cost.
         return "(function(){try{var b=document.body;"
                 + "var t=b?(b.innerText||b.textContent||''):'';"
+                + "var els=b?b.querySelectorAll('*'):[];var vis=0;"
+                + "var vh=window.innerHeight||0,vw=window.innerWidth||0;"
+                + "for(var i=0;i<els.length&&i<400;i++){"
+                + "var r=els[i].getBoundingClientRect();"
+                + "if(r.width>2&&r.height>2&&r.bottom>0&&r.right>0"
+                + "&&r.top<vh&&r.left<vw)vis++;}"
                 + "return JSON.stringify({text:t.trim().length,"
-                + "elements:b?b.querySelectorAll('*').length:0});}"
+                + "elements:vis});}"
                 + "catch(e){return '{\"text\":0,\"elements\":0}';}})()";
     }
 
