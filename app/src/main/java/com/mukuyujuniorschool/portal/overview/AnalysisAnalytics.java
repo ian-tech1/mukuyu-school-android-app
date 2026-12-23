@@ -51,6 +51,9 @@ public final class AnalysisAnalytics {
         public Double totalMarks;
         public Integer totalPoints;
         public int position;
+        /** Level of the selected assessment mean (not Average). */
+        public String level;
+        public Integer levelPoints;
         public List<Double> subjectScores = new ArrayList<Double>();
         public List<Integer> subjectPoints = new ArrayList<Integer>();
         public List<String> subjectLevels = new ArrayList<String>();
@@ -165,6 +168,19 @@ public final class AnalysisAnalytics {
         if ("__unset__".equals(scope.examId)) {
             scope.examId = ctx.exams.isEmpty() ? null
                     : ctx.exams.get(0).id;
+        } else if (scope.examId != null) {
+            // Stale/deleted/inactive-for-this-term exam (saved
+            // settings, term switch): resolve to the first active
+            // exam instead of blanking every row while labelling
+            // it "Average".
+            boolean active = false;
+            for (NamedRow exam : ctx.exams) {
+                if (scope.examId.equals(exam.id)) active = true;
+            }
+            if (!active) {
+                scope.examId = ctx.exams.isEmpty() ? null
+                        : ctx.exams.get(0).id;
+            }
         }
 
         Result out = new Result();
@@ -253,6 +269,10 @@ public final class AnalysisAnalytics {
             LearnerRowOut row = new LearnerRowOut();
             row.board = board;
             row.value = valueOf(board, scope.examId);
+            row.level = row.value == null ? null
+                    : OverviewAnalytics.bandCodeFor(row.value, ctx.bands);
+            row.levelPoints = OverviewAnalytics.pointsFor(
+                    input, ctx.bands, row.value);
             row.totalMarks = totalMarks(board, scope.examId);
             row.totalPoints = totalPoints(input, ctx, board, scope.examId);
             row.rankingScore = pointsMode
@@ -966,7 +986,7 @@ public final class AnalysisAnalytics {
                             : String.format(Locale.US, "%.2f",
                                     row.totalMarks))
                     .append(',').append(OverviewAnalytics.csvCell(
-                            board.level))
+                            row.level))
                     .append('\n');
         }
         return csv.toString();
