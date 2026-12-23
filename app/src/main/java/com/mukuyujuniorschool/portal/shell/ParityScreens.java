@@ -805,8 +805,18 @@ final class ParityScreens {
         int requestSeq;
 
         AnalysisState(NativeShellActivity host) {
-            yearId = host.selection.yearId;
-            termId = host.selection.termId;
+            // Inherit the shell period only when the user picked
+            // it explicitly; a stale persisted 1990/Term 1 from an
+            // older build must fall through to PeriodFallback
+            // (latest period with marks) instead of blanking
+            // Analysis. Grade/stream inherit so Analysis opens on
+            // the class being viewed, not a default grade.
+            yearId = host.selection.yearExplicit
+                    ? host.selection.yearId : null;
+            termId = host.selection.termExplicit
+                    ? host.selection.termId : null;
+            gradeId = host.selection.gradeId;
+            streamId = host.selection.streamId;
             android.content.SharedPreferences view = host
                     .getSharedPreferences("mukuyu.analysis.view.settings",
                             android.content.Context.MODE_PRIVATE);
@@ -1003,12 +1013,18 @@ final class ParityScreens {
                 namedOptions(result.years), state.yearId,
                 id -> {
                     state.yearId = id;
+                    host.selection.yearId = id;
+                    host.selection.yearExplicit = true;
+                    host.persistSelection();
                     reload.run();
                 }));
         periodBar.addView(analysisSpinner(state, "Academic term",
                 namedOptions(result.terms), state.termId,
                 id -> {
                     state.termId = id;
+                    host.selection.termId = id;
+                    host.selection.termExplicit = true;
+                    host.persistSelection();
                     reload.run();
                 }));
         TextView periodLine = PortalUi.muted(host, result.periodLine);
@@ -3514,7 +3530,8 @@ final class ParityScreens {
                     repository = new com.mukuyujuniorschool.portal.reports
                             .ReportRepository(database, host.accountId,
                                     com.mukuyujuniorschool.portal.reports
-                                            .ReportFlags.fromContext(host));
+                                            .ReportFlags.forEnrolledDevice(
+                                                    host, true));
             com.mukuyujuniorschool.portal.reports.ReportRepository.Options
                     options = new com.mukuyujuniorschool.portal.reports
                             .ReportRepository.Options();
@@ -3650,7 +3667,8 @@ final class ParityScreens {
                     repository = new com.mukuyujuniorschool.portal.reports
                             .ReportRepository(database, host.accountId,
                                     com.mukuyujuniorschool.portal.reports
-                                            .ReportFlags.fromContext(host));
+                                            .ReportFlags.forEnrolledDevice(
+                                                    host, true));
             com.mukuyujuniorschool.portal.reports.ReportRepository.Options
                     options = new com.mukuyujuniorschool.portal.reports
                             .ReportRepository.Options();
