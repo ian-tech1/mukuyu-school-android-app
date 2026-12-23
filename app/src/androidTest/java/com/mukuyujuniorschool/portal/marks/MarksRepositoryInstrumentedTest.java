@@ -343,6 +343,11 @@ public final class MarksRepositoryInstrumentedTest {
                 new MarksRepository.Entry("l1", "80"),
                 new MarksRepository.Entry("l2", "60")),
                 System.currentTimeMillis());
+        StreamEntity movedTo = new StreamEntity();
+        movedTo.id = "st2"; movedTo.gradeId = "g1"; movedTo.name = "West";
+        meta(movedTo);
+        db.structureDao().upsertStreams(
+                Collections.singletonList(movedTo));
         db.getOpenHelper().getWritableDatabase().execSQL(
                 "UPDATE learners SET stream_id = 'st2'"
                         + " WHERE account_id = ? AND id = 'l2'",
