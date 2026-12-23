@@ -923,6 +923,7 @@ final class ParityScreens {
                                 state.yearId = result.yearId;
                                 state.termId = result.termId;
                                 state.gradeId = result.gradeId;
+                                state.streamId = result.streamId;
                                 state.examId = result.examId;
                                 renderAnalysis(state, result, status,
                                         body);
@@ -1016,8 +1017,8 @@ final class ParityScreens {
         periodBar.addView(periodLine);
         body.addView(periodBar);
         TextView unmarkedHelp = PortalUi.muted(host,
-                "No marks means no score recorded for this year, term "
-                        + "and active assessments. This option changes "
+                "No marks means no score recorded for the selected "
+                        + "assessment (or Average). This option changes "
                         + "downloads only; the screen roster and counts "
                         + "remain unchanged.");
         unmarkedHelp.setTextSize(12);
@@ -1164,6 +1165,12 @@ final class ParityScreens {
                 id -> {
                     state.levelFilter = id;
                     renderRankingTable(state, result, rankingHost);
+                    android.view.View showingView =
+                            body.findViewWithTag("analysis-showing");
+                    if (showingView instanceof TextView) {
+                        updateShowing(state, result,
+                                (TextView) showingView);
+                    }
                 }));
         List<String[]> sortOptions = new ArrayList<String[]>();
         sortOptions.add(new String[]{"performance", "Best to lowest"});
@@ -2586,7 +2593,7 @@ final class ParityScreens {
                 final String gradeId = selection.gradeId;
                 final String streamId = selection.streamId;
                 loadDb(status, database -> database.learnerDao()
-                                .classRosterCount(host.accountId, gradeId,
+                                .activeClassRosterCount(host.accountId, gradeId,
                                         streamId),
                         count -> rosterLine.setText(count
                                 + " learner(s) in this stream will be "
@@ -2713,7 +2720,7 @@ final class ParityScreens {
             List<com.mukuyujuniorschool.portal.structured.LearnerEntity>
                     roster = new ArrayList<
                     com.mukuyujuniorschool.portal.structured.LearnerEntity>(
-                    database.learnerDao().classRosterPage(host.accountId,
+                    database.learnerDao().activeClassRosterPage(host.accountId,
                             selection.gradeId, selection.streamId,
                             20000, 0));
             java.util.Collections.sort(roster,
@@ -3000,7 +3007,46 @@ final class ParityScreens {
         loadDb(status, database -> {
             ProgressData data = new ProgressData();
             List<com.mukuyujuniorschool.portal.structured.ExamEntity>
-                    exams = database.structureDao().exams(host.accountId);
+                    allExams = database.structureDao().exams(host.accountId);
+            // Scope to the selected term like Analysis/Reports
+            // (website activeExamsForPeriod): when term_assessments
+            // are configured, only active exams are columns; none
+            // configured (or pre-v4 replica) = all exams. Dedupe
+            // by exam id so a duplicated configured row cannot
+            // create a duplicate column / double-counted Change.
+            java.util.Set<String> configuredActive = null;
+            try {
+                java.util.List<com.mukuyujuniorschool.portal.structured
+                        .TermAssessmentEntity> configured = database
+                        .v4Dao().termAssessments(host.accountId,
+                                selection.yearId, selection.termId);
+                if (!configured.isEmpty()) {
+                    configuredActive =
+                            new java.util.HashSet<String>();
+                    for (com.mukuyujuniorschool.portal.structured
+                            .TermAssessmentEntity row : configured) {
+                        if (row.active) configuredActive.add(row.examId);
+                    }
+                }
+            } catch (Exception ignored) {
+                configuredActive = null;
+            }
+            List<com.mukuyujuniorschool.portal.structured.ExamEntity>
+                    exams = new ArrayList<com.mukuyujuniorschool
+                            .portal.structured.ExamEntity>();
+            java.util.Set<String> seenExamIds =
+                    new java.util.HashSet<String>();
+            for (com.mukuyujuniorschool.portal.structured.ExamEntity
+                    exam : allExams) {
+                if (exam.id == null || !seenExamIds.add(exam.id)) {
+                    continue;
+                }
+                if (configuredActive != null
+                        && !configuredActive.contains(exam.id)) {
+                    continue;
+                }
+                exams.add(exam);
+            }
             Map<String, String> gradeNames =
                     new java.util.HashMap<String, String>();
             for (com.mukuyujuniorschool.portal.structured.GradeEntity grade
@@ -3016,6 +3062,10 @@ final class ParityScreens {
             // learner|exam -> recorded scores (missing excluded)
             Map<String, List<Double>> scores =
                     new java.util.HashMap<String, List<Double>>();
+            // One value per (learner, subject, exam): a duplicate
+            // row must not double-weight a subject in the mean.
+            java.util.Set<String> seenMarks =
+                    new java.util.HashSet<String>();
             for (com.mukuyujuniorschool.portal.structured.ExamEntity exam
                     : exams) {
                 data.examLabels.add(safe(selection.yearLabel) + " \u00b7 "
@@ -3028,6 +3078,10 @@ final class ParityScreens {
                     if (mark.score == null) continue;
                     if (subjectId != null
                             && !subjectId.equals(mark.subjectId)) {
+                        continue;
+                    }
+                    if (!seenMarks.add(mark.learnerId + "|"
+                            + mark.subjectId + "|" + exam.id)) {
                         continue;
                     }
                     String key = mark.learnerId + "|" + exam.id;
