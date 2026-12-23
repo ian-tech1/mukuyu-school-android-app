@@ -643,6 +643,21 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void containerResizeRefitsAndScaledHeightCovers() {
+        assertTrue(PortalDesktopPolicy
+                .shouldRefitForContainerChange(720, 1200, 720, 1600));
+        assertFalse(PortalDesktopPolicy
+                .shouldRefitForContainerChange(720, 1600, 720, 1600));
+        for (int h : new int[]{800, 1200, 1450, 1600}) {
+            float scale = PortalDesktopPolicy.desktopViewScale(720);
+            assertTrue(PortalDesktopPolicy
+                    .scaledVisualHeightPx(h, scale) >= h);
+        }
+        assertEquals(316, PortalDesktopPolicy.offlineDrawerWidthDp(360));
+        assertEquals(320, PortalDesktopPolicy.offlineDrawerWidthDp(1080));
+    }
+
+    @Test
     public void videoInlineScriptForcesPlaysinlineAndMetadata() {
         String script = PortalDesktopPolicy.videoInlineScript();
         assertTrue(script.contains("playsinline"));
