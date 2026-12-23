@@ -25,7 +25,8 @@ public final class MarksCalculatorTest {
         assertEquals("AE2", MarksCalculator.gradeFor(21.0, MarksCalculator.SEEDED_BANDS));
         assertEquals("BE1", MarksCalculator.gradeFor(11.0, MarksCalculator.SEEDED_BANDS));
         assertEquals("BE2", MarksCalculator.gradeFor(1.0, MarksCalculator.SEEDED_BANDS));
-        assertNull(MarksCalculator.gradeFor(0.0, MarksCalculator.SEEDED_BANDS));
+        assertEquals("BE2", MarksCalculator.gradeFor(0.0, MarksCalculator.SEEDED_BANDS));
+        assertEquals("BE2", MarksCalculator.gradeFor(0.5, MarksCalculator.SEEDED_BANDS));
         assertNull(MarksCalculator.gradeFor(null, MarksCalculator.SEEDED_BANDS));
     }
 
@@ -58,17 +59,28 @@ public final class MarksCalculatorTest {
 
     @Test
     public void competitionPositionsWithTies() {
-        // Averages 90, 80, 80, 70 -> positions 1, 2, 2, 4.
+        // Totals 90, 80, 160, 70 -> order C,A,B,D positions 1,2,3,4.
         List<MarksCalculator.LearnerResult> merit = MarksCalculator.rank(Arrays.asList(
                 MarksCalculator.result("a", "A", scores(90.0), MarksCalculator.SEEDED_BANDS),
                 MarksCalculator.result("b", "B", scores(80.0), MarksCalculator.SEEDED_BANDS),
                 MarksCalculator.result("c", "C", scores(70.0, 90.0),
                         MarksCalculator.SEEDED_BANDS),
                 MarksCalculator.result("d", "D", scores(70.0), MarksCalculator.SEEDED_BANDS)));
+        assertEquals("C", merit.get(0).fullName);
         assertEquals(1, merit.get(0).position);
         assertEquals(2, merit.get(1).position);
-        assertEquals(2, merit.get(2).position);
+        assertEquals(3, merit.get(2).position);
         assertEquals(4, merit.get(3).position);
+    }
+
+    @Test
+    public void rankingUsesTotalMarksNotAverage() {
+        List<MarksCalculator.LearnerResult> merit = MarksCalculator.rank(Arrays.asList(
+                MarksCalculator.result("a", "OneSubject", scores(100.0), MarksCalculator.SEEDED_BANDS),
+                MarksCalculator.result("b", "FiveSubjects", scores(80.0,80.0,80.0,80.0,80.0), MarksCalculator.SEEDED_BANDS)));
+        assertEquals("FiveSubjects", merit.get(0).fullName);
+        assertEquals(1, merit.get(0).position);
+        assertEquals(2, merit.get(1).position);
     }
 
     @Test
