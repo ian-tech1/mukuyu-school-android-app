@@ -839,7 +839,7 @@ public final class LearnerRepository {
                         + " AND status = 'archived'"
                         + " AND (full_name LIKE ? ESCAPE '\\'"
                         + " OR admission_number LIKE ? ESCAPE '\\')"
-                        + " ORDER BY full_name LIMIT 200",
+                        + " ORDER BY full_name LIMIT 50",
                 new Object[]{accountId, pattern, pattern});
         try {
             java.util.Map<String, String> gradeNames = gradeNames();

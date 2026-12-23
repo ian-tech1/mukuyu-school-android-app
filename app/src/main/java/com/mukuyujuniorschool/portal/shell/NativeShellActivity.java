@@ -557,6 +557,14 @@ public final class NativeShellActivity extends Activity {
 
     public void selectRoute(String routeKey, boolean pushBackStack) {
         if (routeKey == null) return;
+        if ("updates".equals(routeKey)) {
+            // Drawer tab, not a shell route: manual check /
+            // download / install fallback for auto-update. Keep
+            // the current route underneath so Back returns here.
+            startActivity(new Intent(this,
+                    com.mukuyujuniorschool.portal.UpdatesActivity.class));
+            return;
+        }
         if (!ShellRoutes.isInternalRoute(routeKey)) {
             ShellTabs.Tab tab = ShellTabs.byRouteKey(routeKey);
             if (tab == null || !tab.visibleFor(role)) return;
@@ -2610,7 +2618,7 @@ public final class NativeShellActivity extends Activity {
         headerModule.setTextColor(BrandTokens.INK);
         headerModule.setSingleLine(true);
         headerModule.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        if (wide) {
+        {
             LinearLayout.LayoutParams moduleParams =
                     new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -3073,9 +3081,6 @@ public final class NativeShellActivity extends Activity {
         nav.addView(menuRow("Sync and conflicts",
                 isSyncRoute(selectedRouteKey), -1, false,
                 () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
-        nav.addView(menuRow("Updates", false, -1, false,
-                () -> startActivity(new Intent(this,
-                        com.mukuyujuniorschool.portal.UpdatesActivity.class))));
         nav.addView(menuRow("Downloads", false, -1, false,
                 () -> startActivity(new Intent(this,
                         com.mukuyujuniorschool.portal.DownloadsActivity.class))));
@@ -3384,6 +3389,7 @@ public final class NativeShellActivity extends Activity {
         out.date = prefs.getString(prefix + "date", null);
         out.learnerId = prefs.getString(prefix + "learnerId", null);
         out.learnerLabel = prefs.getString(prefix + "learnerLabel", null);
+        out.periodExplicit = prefs.getBoolean(prefix + "periodExplicit", false);
         return out;
     }
 
@@ -3405,6 +3411,7 @@ public final class NativeShellActivity extends Activity {
                 .putString(prefix + "date", selection.date)
                 .putString(prefix + "learnerId", selection.learnerId)
                 .putString(prefix + "learnerLabel", selection.learnerLabel)
+                .putBoolean(prefix + "periodExplicit", selection.periodExplicit)
                 .apply();
     }
 

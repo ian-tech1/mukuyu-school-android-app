@@ -30,7 +30,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:text="Android app updates"
+            android:text="Download / update app"
             android:textColor="@color/brand_navy"
             android:textSize="30sp" />
         <LinearLayout
@@ -94,7 +94,7 @@
                 android:background="@drawable/portal_button_primary"
                 android:enabled="false"
                 android:stateListAnimator="@null"
-                android:text="Update now"
+                android:text="Download &amp; install update"
                 android:textAllCaps="false"
                 android:textColor="@color/brand_on_navy"
                 android:textSize="14sp" />

@@ -21,6 +21,7 @@ public enum NativePortalTab {
     SCHOOL_SERVICES("services", "School Services"),
     PARENTS_FEEDBACK("parent-feedback", "Parents Feedback"),
     SETTINGS("settings", "Settings"),
+    UPDATES("updates", "Download / update app"),
     MY_RESULTS("results", "My results");
 
     private final String routeKey;
@@ -39,11 +40,11 @@ public enum NativePortalTab {
         String role = workspace.role;
         if ("student".equals(role) || "parent".equals(role)) {
             return (this == MY_RESULTS && workspace.canViewFamilyResults()) || this == NOTIFICATIONS || this == NEWSLETTERS
-                || this == TIMETABLE || this == SCHOOL_SERVICES || this == SETTINGS;
+                || this == TIMETABLE || this == SCHOOL_SERVICES || this == SETTINGS || this == UPDATES;
         }
         if (this == OVERVIEW || this == LEARNERS || this == ENTER_MARKS || this == TIMETABLE
             || this == SCHOOL_SERVICES || this == PARENTS_FEEDBACK || this == NOTIFICATIONS
-            || this == NEWSLETTERS || this == SETTINGS) return true;
+            || this == NEWSLETTERS || this == SETTINGS || this == UPDATES) return true;
         if (this == ANALYSIS) return workspace.canView("analysis");
         if (this == REPORT_CARDS) return workspace.canView("reports");
         if (this == MARK_LISTS) return workspace.canView("marklists");

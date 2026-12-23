@@ -538,7 +538,7 @@ public final class LearnersModule implements ShellTabModule {
                 @Override public SearchPage run() {
                     SearchPage page = new SearchPage();
                     page.yearOptions = repository.cohortYearOptions();
-                    page.results = repository.search(query, year, 200, 0);
+                    page.results = repository.search(query, year, 50, 0);
                     return page;
                 }
             }, new Done<SearchPage>() {
@@ -564,7 +564,7 @@ public final class LearnersModule implements ShellTabModule {
                 @Override public SearchPage run() {
                     SearchPage page = new SearchPage();
                     page.yearOptions = repository.cohortYearOptions();
-                    page.results = repository.search(query, year, 200, 0);
+                    page.results = repository.search(query, year, 50, 0);
                     return page;
                 }
             }, new Done<SearchPage>() {

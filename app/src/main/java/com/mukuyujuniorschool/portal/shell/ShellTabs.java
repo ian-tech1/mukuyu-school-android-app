@@ -67,6 +67,10 @@ public final class ShellTabs {
         tabs.add(new Tab("staff", "Staff", false, "super_admin", "admin"));
         tabs.add(new Tab("mail", "Mail log", false, "super_admin"));
         tabs.add(new Tab("settings", "Settings", false));
+        // Manual fallback if automatic update does not run:
+        // visible to every signed-in role, opens UpdatesActivity
+        // (check / download / install) instead of a shell route.
+        tabs.add(new Tab("updates", "Download / update app", false));
         return Collections.unmodifiableList(tabs);
     }
 
@@ -75,17 +79,18 @@ public final class ShellTabs {
         if ("student".equals(role)) {
             return new String[]{"results", "textbooks", "documents",
                     "notifications", "newsletters", "timetable",
-                    "services", "settings"};
+                    "services", "settings", "updates"};
         }
         if ("parent".equals(role)) {
             return new String[]{"results", "documents", "notifications",
-                    "newsletters", "timetable", "services", "settings"};
+                    "newsletters", "timetable", "services", "settings",
+                    "updates"};
         }
         return new String[]{"home", "textbooks", "learners", "marks",
                 "timetable", "services", "documents", "parent-feedback",
                 "notifications", "newsletters", "analysis", "reports",
                 "marklists", "students-progress", "staff", "mail",
-                "settings"};
+                "settings", "updates"};
     }
 
     public static List<Tab> visibleFor(String role) {

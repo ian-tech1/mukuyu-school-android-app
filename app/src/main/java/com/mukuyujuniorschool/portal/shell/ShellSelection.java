@@ -28,6 +28,8 @@ public final class ShellSelection {
     public String date;
     public String learnerId;
     public String learnerLabel;
+    /** True only when user picked year/term; auto defaults heal to active period. */
+    public boolean periodExplicit;
 
     public ShellSelection copy() {
         ShellSelection out = new ShellSelection();
@@ -39,6 +41,7 @@ public final class ShellSelection {
         out.termId = termId; out.termLabel = termLabel;
         out.date = date;
         out.learnerId = learnerId; out.learnerLabel = learnerLabel;
+        out.periodExplicit = periodExplicit;
         return out;
     }
 
@@ -113,6 +116,14 @@ public final class ShellSelection {
         return join(gradeLabel, streamLabel);
     }
 
+    /** Snap auto/stale period to school active defaults; keep explicit user pick. */
+    public boolean healPeriod(String defYearId,String defYearLabel,String defTermId,String defTermLabel){
+        if(periodExplicit) return false; boolean changed=false;
+        if(defYearId!=null && !defYearId.equals(yearId)){yearId=defYearId;yearLabel=defYearLabel;changed=true;}
+        if(defTermId!=null && !defTermId.equals(termId)){termId=defTermId;termLabel=defTermLabel;changed=true;}
+        return changed;
+    }
+
     public void writeTo(Bundle bundle, String prefix) {
         bundle.putString(prefix + "gradeId", gradeId);
         bundle.putString(prefix + "gradeLabel", gradeLabel);
@@ -129,6 +140,7 @@ public final class ShellSelection {
         bundle.putString(prefix + "date", date);
         bundle.putString(prefix + "learnerId", learnerId);
         bundle.putString(prefix + "learnerLabel", learnerLabel);
+        bundle.putBoolean(prefix + "periodExplicit", periodExplicit);
     }
 
     public static ShellSelection readFrom(Bundle bundle, String prefix) {
@@ -149,6 +161,7 @@ public final class ShellSelection {
         out.date = bundle.getString(prefix + "date");
         out.learnerId = bundle.getString(prefix + "learnerId");
         out.learnerLabel = bundle.getString(prefix + "learnerLabel");
+        out.periodExplicit = bundle.getBoolean(prefix + "periodExplicit", false);
         return out;
     }
 

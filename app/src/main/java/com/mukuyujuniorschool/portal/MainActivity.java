@@ -387,6 +387,11 @@ public class MainActivity extends Activity {
         loadingOverlay = findViewById(R.id.loading_overlay);
         appRoot.setBackgroundColor(STABLE_BACKGROUND);
         webContainer.setBackgroundColor(STABLE_BACKGROUND);
+        // Forced desktop canvas is larger than the container and
+        // scaled down by transform; never clip it to the
+        // container's untransformed bounds (cream blank below).
+        webContainer.setClipChildren(false);
+        webContainer.setClipToPadding(false);
         portalWebView.setBackgroundColor(STABLE_BACKGROUND);
         loadingOverlay.setBackgroundColor(STABLE_BACKGROUND);
         offlinePanel.setBackgroundColor(STABLE_BACKGROUND);
@@ -1219,6 +1224,7 @@ public class MainActivity extends Activity {
                         PortalDesktopPolicy.videoInlineScript(), null);
                 injectNativeAndroidPresentation(view);
                 injectBlobDownloadHook(view);
+                injectUpdatesDrawerTab(view);
                 injectWorkspaceCacheBridge(view);
             }
         }
@@ -2167,6 +2173,16 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
+    /** Adds the Download / update app tab under the online
+     *  dashboard drawer tabs (after Settings). */
+    private void injectUpdatesDrawerTab(WebView view) {
+        String capability = downloadBridgeCapability;
+        if (view != portalWebView || capability == null
+                || !isTrustedUrl(view.getUrl())) return;
+        view.evaluateJavascript(PortalDesktopPolicy
+                .updatesDrawerTabScript(JSONObject.quote(capability)), null);
+    }
+
     private void injectBlobDownloadHook(WebView view) {
         String capability = downloadBridgeCapability;
         if (view != portalWebView || capability == null || !isTrustedUrl(view.getUrl())) return;
@@ -2177,6 +2193,7 @@ public class MainActivity extends Activity {
             + "for(var i=0;i<methods.length;i++){(function(k){if(typeof nativeBridge[k]==='function')facade[k]=function(){return nativeBridge[k].apply(nativeBridge,arguments)}})(methods[i])}"
             + "facade.showMessage=function(message){return nativeBridge.showMessage(capability,message)};"
             + "facade.getInstallationId=function(){return nativeBridge.getInstallationId(capability)};"
+            + "facade.openUpdates=function(){return nativeBridge.openUpdates(capability)};"
             + "facade.saveBase64=function(name,mime,encoded){if(typeof encoded!=='string'||encoded.length>" + MAX_DATA_URL_ENCODED_CHARS + "){facade.showMessage('The generated file exceeds the safe mobile size limit.');return false}"
             + "var type=mime||'application/octet-stream',url='data:'+type+';base64,'+encoded,reservation=nativeBridge.reserveInlineBlobFetch(capability,url);"
             + "if(!reservation){facade.showMessage('The generated file could not be prepared for saving.');return false}fetchGenerated(url,name||'Mukuyu-download',type,reservation);return true};"
@@ -2690,10 +2707,17 @@ public class MainActivity extends Activity {
         int targetW = PortalDesktopPolicy.desktopLayoutWidthPx();
         int targetH = PortalDesktopPolicy
                 .desktopLayoutHeightPx(containerH, scale);
+        if (params instanceof FrameLayout.LayoutParams) {
+            ((FrameLayout.LayoutParams) params).gravity =
+                    android.view.Gravity.TOP
+                            | android.view.Gravity.LEFT;
+        }
         // Only touch layout when geometry actually changes: calling
         // setLayoutParams every layout pass re-requested layout,
         // repainting/flashing and blocking the UI thread (ANR).
-        if (params.width != targetW || params.height != targetH) {
+        boolean layoutChanged = params.width != targetW
+                || params.height != targetH;
+        if (layoutChanged) {
             params.width = targetW;
             params.height = targetH;
             view.setLayoutParams(params);
@@ -2701,18 +2725,43 @@ public class MainActivity extends Activity {
         // Always pin pivot+scale: a conditional update left a
         // stale scaleY from an earlier geometry, so the scaled
         // page filled only the top half with cream below (video).
+        // Scale from the ACTUAL measured size, not the assumed
+        // target: screenshots still showed ~21% cream blank,
+        // proving measured height != target on device (parent
+        // measure cap/insets/stale geometry). Measured-derived
+        // scale makes visual height == container by construction.
         view.setPivotX(0f);
         view.setPivotY(0f);
-        if (Math.abs(view.getScaleX() - scale) > 0.001f) {
-            view.setScaleX(scale);
+        float scaleX = PortalDesktopPolicy.fillScaleForMeasuredPx(
+                containerW, view.getWidth(), scale);
+        float scaleY = PortalDesktopPolicy.fillScaleForMeasuredPx(
+                containerH, view.getHeight(), scale);
+        if (Math.abs(view.getScaleX() - scaleX) > 0.001f) {
+            view.setScaleX(scaleX);
         }
-        if (Math.abs(view.getScaleY() - scale) > 0.001f) {
-            view.setScaleY(scale);
+        if (Math.abs(view.getScaleY() - scaleY) > 0.001f) {
+            view.setScaleY(scaleY);
         }
-        if (params instanceof FrameLayout.LayoutParams) {
-            ((FrameLayout.LayoutParams) params).gravity =
-                    android.view.Gravity.TOP
-                            | android.view.Gravity.LEFT;
+        android.util.Log.i("MukuyuDesktop", "geometry container="
+                + containerW + "x" + containerH + " target="
+                + targetW + "x" + targetH + " measured="
+                + view.getWidth() + "x" + view.getHeight()
+                + " scaleX=" + scaleX + " scaleY=" + scaleY
+                + " visual=" + PortalDesktopPolicy.visualSizePx(
+                        view.getWidth(), scaleX) + "x"
+                + PortalDesktopPolicy.visualSizePx(
+                        view.getHeight(), scaleY));
+        if (layoutChanged) {
+            // Measured size is stale until the pending layout
+            // pass; re-derive scale once it lands (only touches
+            // scale if it actually differs, so no flash loop).
+            view.post(() -> {
+                if (!isFinishing() && !isDestroyed()
+                        && desktopLayoutForced
+                        && view == portalWebView) {
+                    applyForcedDesktopGeometry(view);
+                }
+            });
         }
         view.setInitialScale(100);
     }
@@ -2752,7 +2801,7 @@ public class MainActivity extends Activity {
             // Fill the whole canvas height like the website: a
             // short body left the bottom half cream/blank.
             + "html,body{min-height:100%!important;}"
-            + "body{min-height:100dvh;overflow-x:auto!important;}"
+            + "body{min-height:100dvh!important;overflow-x:auto!important;}"
             + "[role=dialog],dialog,.modal,.modal-dialog,[class*=modal],[class*=popover]{"
             + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow:auto!important;}"
             // Drawer like website (360 CSS px max, never most of
@@ -2898,6 +2947,16 @@ public class MainActivity extends Activity {
             }
             scheduleInlineBlobFetchTimeout(requestId);
             return url;
+        }
+
+        /** Drawer "Download / update app" tab: manual fallback. */
+        @JavascriptInterface
+        public boolean openUpdates(String capability) {
+            if (!isValidDownloadBridgeCall(capability)) return false;
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) openUpdatePage();
+            });
+            return true;
         }
 
         @JavascriptInterface
@@ -3276,10 +3335,12 @@ public class MainActivity extends Activity {
     // it lives in the options menu (Menu key / openOptionsMenu),
     // mirroring the offline drawer's Full screen row.
     private static final int MENU_FULLSCREEN = 7001;
+    private static final int MENU_UPDATES = 7002;
 
     @Override public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, MENU_FULLSCREEN, 0,
                 fullscreen ? "Exit full screen" : "Full screen");
+        menu.add(0, MENU_UPDATES, 1, "Download / update app");
         return true;
     }
 
@@ -3295,6 +3356,10 @@ public class MainActivity extends Activity {
     @Override public boolean onOptionsItemSelected(MenuItem item) {
         if (item.getItemId() == MENU_FULLSCREEN) {
             setFullscreen(!fullscreen);
+            return true;
+        }
+        if (item.getItemId() == MENU_UPDATES) {
+            openUpdatePage();
             return true;
         }
         return super.onOptionsItemSelected(item);

@@ -147,6 +147,8 @@ public final class PortalBackground extends View {
                 return new int[]{0xFF2E7182, 0xFF416CE5, 0xFFD852CF};
             case "settings":
                 return new int[]{0xFF416CE5, 0xFF7C5CD6, 0xFF19C4E7};
+            case "updates":
+                return new int[]{0xFF2FBF9B, 0xFF416CE5, 0xFFD852CF};
             case "results":
                 return new int[]{0xFF19C4E7, 0xFF2FBF9B, 0xFFF4C96B};
             case "home":

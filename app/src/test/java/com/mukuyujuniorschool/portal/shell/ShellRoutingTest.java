@@ -59,7 +59,7 @@ public final class ShellRoutingTest {
         assertTrue(ShellTabs.byRouteKey("results").visibleFor("parent"));
         assertFalse(ShellTabs.byRouteKey("results").visibleFor("teacher"));
         assertEquals("Enter marks", ShellTabs.byRouteKey("marks").title);
-        assertEquals(18, ShellTabs.ALL.size());
+        assertEquals(19, ShellTabs.ALL.size());
         // Portal drawer order for staff (portal-spec.md section 2).
         StringBuilder order = new StringBuilder();
         for (ShellTabs.Tab tab : ShellTabs.visibleFor("super_admin")) {
@@ -69,7 +69,7 @@ public final class ShellRoutingTest {
         assertEquals("home,textbooks,learners,marks,timetable,services,"
                 + "documents,parent-feedback,notifications,newsletters,"
                 + "analysis,reports,marklists,students-progress,staff,"
-                + "mail,settings",
+                + "mail,settings,updates",
                 order.toString());
         // Family drawer order differs online: results first, then
         // comms, documents, timetable, services, settings.
@@ -79,7 +79,7 @@ public final class ShellRoutingTest {
             student.append(tab.routeKey);
         }
         assertEquals("results,textbooks,documents,notifications,"
-                + "newsletters,timetable,services,settings",
+                + "newsletters,timetable,services,settings,updates",
                 student.toString());
         StringBuilder parent = new StringBuilder();
         for (ShellTabs.Tab tab : ShellTabs.visibleFor("parent")) {
@@ -87,7 +87,7 @@ public final class ShellRoutingTest {
             parent.append(tab.routeKey);
         }
         assertEquals("results,documents,notifications,newsletters,"
-                + "timetable,services,settings", parent.toString());
+                + "timetable,services,settings,updates", parent.toString());
     }
 
     @Test
@@ -116,6 +116,24 @@ public final class ShellRoutingTest {
             assertEquals(core, TabRouter.Resolution.NATIVE,
                     router.resolve(core, false));
         }
+    }
+
+    @Test
+    public void updatesTabVisibleToEveryRoleAfterSettings() {
+        // Manual download/update fallback under the dashboard
+        // tabs (Ian 2026-12-23), whatever the role.
+        assertEquals("Download / update app",
+                ShellTabs.byRouteKey("updates").title);
+        for (String role : new String[]{"super_admin", "admin",
+                "teacher", "parent", "student"}) {
+            java.util.List<ShellTabs.Tab> visible =
+                    ShellTabs.visibleFor(role);
+            assertEquals(role + " last tab is updates", "updates",
+                    visible.get(visible.size() - 1).routeKey);
+            assertEquals(role + " settings before updates", "settings",
+                    visible.get(visible.size() - 2).routeKey);
+        }
+        assertFalse(ShellTabs.byRouteKey("updates").visibleFor(null));
     }
 
     @Test
