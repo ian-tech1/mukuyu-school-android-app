@@ -134,8 +134,41 @@ public final class CachedSessionTest {
                 manager.validateSession("test-account-2", null, null));
         assertEquals(SessionStatus.SCOPE_MISMATCH, manager.validateSession(
                 "test-account-1", "school-2", "teacher"));
-        assertEquals(SessionStatus.SCOPE_MISMATCH, manager.validateSession(
+        // Stale-scope session is cleared, so PIN unlock establishes
+        // a fresh scope instead of looping setup -> shell -> setup.
+        assertEquals(SessionStatus.NONE, manager.validateSession(
                 "test-account-1", "school-1", "parent"));
+        manager.unlock(TEST_PIN);
+        assertEquals(SessionStatus.VALID, manager.validateSession(
+                "test-account-1", null, "parent"));
+    }
+
+    @Test
+    public void onlineLoginRenewalRestoresExpiredSession()
+            throws Exception {
+        // MainActivity ALREADY_READY sequence on trusted online
+        // login: recordServerContact first, then establishSession.
+        InMemoryOfflineAuthStorage storage = new InMemoryOfflineAuthStorage();
+        FakeClock clock = new FakeClock(T0);
+        OfflineAuthManager manager = enrolled(storage, clock);
+        manager.unlock(TEST_PIN);
+        clock.advance(13L * HOUR); // past the 12h session TTL
+        assertEquals(SessionStatus.EXPIRED,
+                manager.validateSession("test-account-1", null, null));
+        assertTrue(manager.recordServerContact("test-account-1",
+                clock.wall, RoleCategory.STAFF));
+        assertTrue(manager.establishSession("test-account-1", null,
+                "teacher"));
+        assertEquals(SessionStatus.VALID, manager.validateSession(
+                "test-account-1", "", "teacher"));
+        // A different detected account renews/creates nothing.
+        manager.clearSession();
+        assertFalse(manager.recordServerContact("someone-else",
+                clock.wall, RoleCategory.STAFF));
+        assertFalse(manager.establishSession("someone-else", null,
+                "teacher"));
+        assertEquals(SessionStatus.NONE,
+                manager.validateSession("test-account-1", null, null));
     }
 
     @Test
