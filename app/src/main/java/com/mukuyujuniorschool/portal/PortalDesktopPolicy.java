@@ -562,7 +562,21 @@ public final class PortalDesktopPolicy {
     public static int desktopLayoutHeightPx(int containerHeightPx,
             float scale) {
         if (containerHeightPx <= 0 || scale <= 0) return containerHeightPx;
-        return Math.round(containerHeightPx / scale);
+        // Ceil, never round down: a short canvas left a cream
+        // strip (or worse, half-height page) below the portal.
+        return (int) Math.ceil(containerHeightPx / scale);
+    }
+
+    /** Foreground idle time before auto offline setup may open. */
+    public static final long OFFLINE_SETUP_IDLE_MS = 45_000L;
+
+    /**
+     * Remaining deferral before offline setup may interrupt:
+     * 0 once the portal has been untouched for the idle window.
+     */
+    public static long offlineSetupDeferDelayMs(long idleMs) {
+        if (idleMs >= OFFLINE_SETUP_IDLE_MS) return 0L;
+        return OFFLINE_SETUP_IDLE_MS - Math.max(0L, idleMs);
     }
     /** Recovery stages: 0 verify, 1 SW-purge reload done,
      *  2 forced layout width applied. */
@@ -795,10 +809,21 @@ public final class PortalDesktopPolicy {
     }
 
     public static String meaningfulContentScript() {
+        // Count only elements actually laid out in the viewport:
+        // total DOM count passes on the grey Overview frame (tabs
+        // + Music painted, header/cards still grey tiles) because
+        // the full DOM exists before raster. Visible-rect count
+        // is capped scan for low-end cost.
         return "(function(){try{var b=document.body;"
                 + "var t=b?(b.innerText||b.textContent||''):'';"
+                + "var els=b?b.querySelectorAll('*'):[];var vis=0;"
+                + "var vh=window.innerHeight||0,vw=window.innerWidth||0;"
+                + "for(var i=0;i<els.length&&i<400;i++){"
+                + "var r=els[i].getBoundingClientRect();"
+                + "if(r.width>2&&r.height>2&&r.bottom>0&&r.right>0"
+                + "&&r.top<vh&&r.left<vw)vis++;}"
                 + "return JSON.stringify({text:t.trim().length,"
-                + "elements:b?b.querySelectorAll('*').length:0});}"
+                + "elements:vis});}"
                 + "catch(e){return '{\"text\":0,\"elements\":0}';}})()";
     }
 
