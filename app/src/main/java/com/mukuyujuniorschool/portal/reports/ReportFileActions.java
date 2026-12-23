@@ -1,5 +1,6 @@
 package com.mukuyujuniorschool.portal.reports;
 
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -55,19 +56,42 @@ public final class ReportFileActions {
     }
 
     public static String sanitiseFileName(String fileName) {
+        return sanitiseFileName(fileName, MIME_PDF);
+    }
+
+    /** Extension follows the real type: CSV/XLSX never become .pdf. */
+    public static String sanitiseFileName(String fileName, String mimeType) {
+        String ext = extensionFor(mimeType, fileName);
         String name = fileName == null ? "" : fileName.trim();
         name = name.replaceAll("[^A-Za-z0-9._-]+", "-");
         name = name.replaceAll("^-+|-+$", "");
-        if (name.isEmpty() || ".pdf".equalsIgnoreCase(name)) {
-            name = "mukuyu-report-card.pdf";
+        String lower = name.toLowerCase(java.util.Locale.US);
+        for (String known : new String[]{".pdf", ".csv", ".xlsx", ".xls"}) {
+            if (lower.endsWith(known) && !known.equals(ext)) {
+                name = name.substring(0, name.length() - known.length());
+                break;
+            }
         }
-        if (!name.toLowerCase(java.util.Locale.US).endsWith(".pdf")) {
-            name = name + ".pdf";
+        if (name.isEmpty() || ext.equalsIgnoreCase(name)) {
+            name = "mukuyu-report" + ext;
+        }
+        if (!name.toLowerCase(java.util.Locale.US).endsWith(ext)) {
+            name = name + ext;
         }
         if (name.length() > 120) {
-            name = name.substring(0, 116) + ".pdf";
+            name = name.substring(0, 120 - ext.length()) + ext;
         }
         return name;
+    }
+
+    static String extensionFor(String mimeType, String fileName) {
+        String mime = mimeType == null ? "" : mimeType.toLowerCase(java.util.Locale.US);
+        if (mime.contains("csv")) return ".csv";
+        if (mime.contains("spreadsheetml") || mime.contains("excel")) return ".xlsx";
+        String lower = fileName == null ? "" : fileName.toLowerCase(java.util.Locale.US);
+        if (lower.endsWith(".csv")) return ".csv";
+        if (lower.endsWith(".xlsx")) return ".xlsx";
+        return ".pdf";
     }
 
     public static Uri uriFor(Context context, File file) {
@@ -94,7 +118,9 @@ public final class ReportFileActions {
     public static Intent shareIntent(Context context, File file, String title) {
         Intent intent = new Intent(Intent.ACTION_SEND);
         intent.setType(MIME_PDF);
-        intent.putExtra(Intent.EXTRA_STREAM, uriFor(context, file));
+        android.net.Uri uri = uriFor(context, file);
+        intent.putExtra(Intent.EXTRA_STREAM, uri);
+        intent.setClipData(ClipData.newRawUri("", uri));
         if (title != null && !title.trim().isEmpty()) {
             intent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
         }
@@ -136,7 +162,7 @@ public final class ReportFileActions {
 
     public static Uri saveToDownloads(Context context, File source,
             String fileName, String mimeType) throws IOException {
-        String name = sanitiseFileName(fileName);
+        String name = sanitiseFileName(fileName, mimeType);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return saveViaMediaStore(context, source, name, mimeType);
         }
@@ -203,12 +229,14 @@ public final class ReportFileActions {
     private static File uniqueFile(File dir, String name) {
         File target = new File(dir, name);
         if (!target.exists()) return target;
-        String base = name.substring(0, name.length() - 4);
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
         for (int i = 2; i < 1000; i++) {
-            target = new File(dir, base + " (" + i + ").pdf");
+            target = new File(dir, base + " (" + i + ")" + ext);
             if (!target.exists()) return target;
         }
-        return new File(dir, base + "-" + System.currentTimeMillis() + ".pdf");
+        return new File(dir, base + "-" + System.currentTimeMillis() + ext);
     }
 
     private static void copy(File source, OutputStream out) throws IOException {
