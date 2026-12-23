@@ -23,6 +23,8 @@ public class NativePortalFoundationTest {
         assertTrue(tabs.contains(NativePortalTab.STUDENTS_PROGRESS));
         assertFalse(tabs.contains(NativePortalTab.STAFF));
         assertFalse(tabs.contains(NativePortalTab.MY_RESULTS));
+        assertTrue(tabs.contains(NativePortalTab.UPDATES));
+        assertEquals("Download / update app", NativePortalTab.UPDATES.title());
     }
 
     @Test
@@ -46,6 +48,7 @@ public class NativePortalFoundationTest {
         assertTrue(tabs.contains(NativePortalTab.TIMETABLE));
         assertFalse(tabs.contains(NativePortalTab.OVERVIEW));
         assertFalse(tabs.contains(NativePortalTab.ENTER_MARKS));
+        assertTrue(tabs.contains(NativePortalTab.UPDATES));
     }
 
     @Test

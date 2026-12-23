@@ -698,4 +698,17 @@ public final class PortalDesktopPolicyTest {
         assertTrue(script.contains("metadata"));
         assertTrue(script.contains("MutationObserver"));
     }
+
+    @Test
+    public void updatesDrawerTabScriptClonesSettingsRow() {
+        String script = PortalDesktopPolicy
+                .updatesDrawerTabScript("\"cap-123\"");
+        assertTrue(script.contains("mukuyu-download-update-tab"));
+        assertTrue(script.contains("Download / update app"));
+        assertTrue(script.contains("Settings"));
+        assertTrue(script.contains("openUpdates(capability)"));
+        assertTrue(script.contains("cap-123"));
+        assertTrue(script.contains("insertBefore"));
+        assertTrue(script.contains("MutationObserver"));
+    }
 }
