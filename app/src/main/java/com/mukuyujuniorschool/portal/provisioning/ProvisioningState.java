@@ -41,7 +41,30 @@ public final class ProvisioningState {
         load();
     }
 
+    /**
+     * READY is sticky for the enrolled account: a later re-setup,
+     * resume or repair attempt that stops at CAPABILITIES/LOGIN/
+     * BOOTSTRAP (or fails) must not destroy verified offline access
+     * while the downloaded records, PIN and outbox are still on the
+     * phone. That downgrade was a cold-start airplane dead end:
+     * MainActivity only routes offline on READY, so one failed
+     * online re-setup made the whole offline app unreachable.
+     * A transition naming a DIFFERENT account still applies (new
+     * enrolment owns the device from then on).
+     */
+    private boolean readyPreservedFor(String nextAccountId) {
+        return stage == Stage.READY && accountId != null
+                && (nextAccountId == null
+                        || nextAccountId.equals(accountId));
+    }
+
     public synchronized void transition(Stage next, String accountId, String role) {
+        if (next != Stage.READY && readyPreservedFor(accountId)) {
+            if (role != null) this.role = role;
+            updatedAt = SyncTime.nowIso();
+            save();
+            return;
+        }
         stage = next;
         if (accountId != null) this.accountId = accountId;
         if (role != null) this.role = role;
@@ -52,11 +75,43 @@ public final class ProvisioningState {
     }
 
     public synchronized void fail(String code, String message) {
+        if (readyPreservedFor(null)) {
+            // Keep READY; record why the refresh/resume failed so
+            // status surfaces can name it without locking the user
+            // out of records already verified on this phone.
+            failureCode = code;
+            failureMessage = message;
+            updatedAt = SyncTime.nowIso();
+            save();
+            return;
+        }
         stage = Stage.FAILED;
         failureCode = code;
         failureMessage = message;
         updatedAt = SyncTime.nowIso();
         save();
+    }
+
+    /**
+     * True when records already downloaded on this phone may open
+     * offline (cached session or PIN still gate the shell itself):
+     * verified READY, or a resumable/FAILED stage left by a later
+     * failed refresh on a device whose shell was already enabled by
+     * an earlier READY and whose PIN record still belongs to this
+     * account. An unfinished FIRST download (shell never enabled)
+     * never qualifies, so partial data is not presented as ready.
+     */
+    public boolean canOpenDownloadedRecordsOffline(boolean shellEnabled,
+            String pinEnrolledAccountId) {
+        if (accountId == null || !accountId.equals(pinEnrolledAccountId)) {
+            return false;
+        }
+        // Shell was enabled by an earlier READY: any later stage
+        // (incl. CAPABILITIES/LOGIN from an interrupted online
+        // re-setup) still has the downloaded records + PIN, so
+        // offline must open them, never strand on setup.
+        return stage == Stage.READY
+                || (shellEnabled && stage != Stage.NOT_STARTED);
     }
 
     /** True when a previous run stopped mid-provisioning and can resume. */
