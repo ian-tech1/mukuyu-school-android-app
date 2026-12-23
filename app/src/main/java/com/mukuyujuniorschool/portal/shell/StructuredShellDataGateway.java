@@ -495,7 +495,7 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                     termRows.add(new PeriodFallback.Row(row.id,
                             row.name, row.sortOrder, false));
                 }
-                com.mukuyujuniorschool.portal.structured.SchoolProfileEntity profile =
+                com.mukuyujuniorschool.portal.structured.SchoolProfileEntity schoolProfile =
                         database().structureDao().schoolProfile(accountId);
                 java.util.Set<String> markPeriods =
                         new java.util.HashSet<String>();
@@ -506,8 +506,8 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                 }
                 String[] period = PeriodFallback.resolve(yearRows,
                         termRows,
-                        profile == null ? null : profile.activeYearId,
-                        profile == null ? null : profile.activeTermId,
+                        schoolProfile == null ? null : schoolProfile.activeYearId,
+                        schoolProfile == null ? null : schoolProfile.activeTermId,
                         markPeriods, AttendanceRepository.todayNairobi());
                 String term = null;
                 String year = null;
