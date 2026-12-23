@@ -63,8 +63,73 @@ public final class PortalDesktopPolicy {
      */
     public static int viewportWidthDpFor(boolean forcedLayout,
                                          int containerWidthDp) {
-        return forcedLayout ? DESKTOP_CANVAS_WIDTH_PX
-                : containerWidthDp;
+        // ONE scale authority in every mode: the viewport meta
+        // (width=1080, initial-scale=containerDp/1080). The old
+        // forced mode sized the View at 1080 PHYSICAL px (=540dp
+        // at density 2) with meta width=1080/initial-scale=1 plus
+        // a View transform: Chromium's visual viewport stayed
+        // ~540x740 CSS px, so media queries chose the mobile
+        // single column and 100dvh ended at ~2/3 of the taller
+        // canvas -- the bottom ~30% cream blank in Ian's
+        // 2026-12-23 19:11 screenshot (720x1640). Meta-only fit
+        // makes layout AND visual viewport 1080 CSS px wide and
+        // containerDpH/fitScale tall, so dvh fills the container.
+        return containerWidthDp;
+    }
+
+    /** Overview mode re-scales independently of the meta fit;
+     *  stacking it on the meta was a second scale authority. */
+    public static boolean desktopLoadWithOverviewMode() {
+        return false;
+    }
+
+    /** 0 = let the viewport meta's initial-scale rule; a
+     *  setInitialScale percent on top double-scales/conflicts. */
+    public static int desktopInitialScalePercent() {
+        return 0;
+    }
+
+    /**
+     * CSS viewport height under the meta fit: container height
+     * in dp divided by the fit scale. Redmi 720x1480px container
+     * at density 2: 360x740dp, fit 1/3, CSS viewport 1080x2220,
+     * and 2220 * 1/3 * density 2 = 1480 physical px -- exactly
+     * the container height, no cream strip. The old forced
+     * canvas gave dvh=740 CSS px inside a 1110 CSS px tall
+     * canvas: a 370 CSS px (~30%) blank below the app shell.
+     */
+    public static int desktopCssViewportHeightPx(
+            int containerWidthDp, int containerHeightDp) {
+        double fit = fitScaleForWidthDp(containerWidthDp);
+        if (fit <= 0 || containerHeightDp <= 0) return 0;
+        return (int) Math.ceil(containerHeightDp / fit);
+    }
+
+    /** Physical px the CSS viewport height paints to. */
+    public static int desktopVisualHeightPx(int containerWidthDp,
+            int containerHeightDp, float density) {
+        double fit = fitScaleForWidthDp(containerWidthDp);
+        if (fit <= 0 || density <= 0) return 0;
+        return (int) Math.round(desktopCssViewportHeightPx(
+                containerWidthDp, containerHeightDp) * fit * density);
+    }
+
+    /**
+     * Viewport meta for the forced canvas itself: width is the
+     * canvas width (1080, or the wider container width when the
+     * container is wider than 1080 -- see desktopLayoutWidthPx)
+     * at initial-scale 1. The View transform is the one fit
+     * authority; a meta still describing 1080 inside a widened
+     * canvas would leave the page laid out narrower than the
+     * view (blank strip / overview rescale), and pinning
+     * container/canvas here as well would double-scale.
+     */
+    public static String viewportContentForForcedCanvasPx(
+            int canvasWidthPx) {
+        return "width=" + Math.max(DESKTOP_CANVAS_WIDTH_PX,
+                canvasWidthPx)
+                + ", initial-scale=1.0000, minimum-scale=0.1, "
+                + "maximum-scale=5, user-scalable=yes";
     }
 
     public static int initialScalePercentForWidthDp(int widthDp) {
@@ -96,8 +161,20 @@ public final class PortalDesktopPolicy {
      * Everything else is preserved byte for byte.
      */
     public static String rewriteHtmlViewport(String html, int widthDp) {
+        return rewriteHtmlViewportWithContent(html,
+                viewportContentForWidthDp(widthDp));
+    }
+
+    /** Forced-canvas variant: meta describes the canvas width. */
+    public static String rewriteHtmlViewportForForcedCanvasPx(
+            String html, int canvasWidthPx) {
+        return rewriteHtmlViewportWithContent(html,
+                viewportContentForForcedCanvasPx(canvasWidthPx));
+    }
+
+    private static String rewriteHtmlViewportWithContent(
+            String html, String content) {
         if (html == null) return null;
-        String content = viewportContentForWidthDp(widthDp);
         int n = html.length();
         // Edits as {start, end} spans plus replacement text, applied
         // left to right at the end; spans never overlap.
@@ -533,10 +610,12 @@ public final class PortalDesktopPolicy {
     // client was installed, intercept fetch timeout on slow data,
     // SPA head replacement), leaving innerWidth at phone width.
     // The one signal Chromium cannot ignore is the WebView's own
-    // laid-out width: size the view at the 1080 physical-px desktop canvas
-    // and scale it down to the phone with View scaleX/scaleY
+    // laid-out width: size the view at the desktop canvas
+    // (1080 physical px, widened to a wider container) and scale
+    // it to the container with ONE uniform View scaleX==scaleY
     // (touch mapping follows the view transform). CSS breakpoints
-    // then evaluate at 1080 regardless of the served meta. Applied
+    // then evaluate at the canvas width regardless of served
+    // meta. Applied
     // only after innerWidth verification proves the meta path
     // failed, so the larger raster surface is never paid when the
     // normal desktop viewport already works.
@@ -544,10 +623,38 @@ public final class PortalDesktopPolicy {
     public static int desktopLayoutWidthPx() {
         return DESKTOP_CANVAS_WIDTH_PX;
     }
-    public static float desktopViewScale(int containerWidthPx) {
+    /**
+     * Canvas width for a concrete container: 1080, widened to the
+     * container itself when the container is wider (landscape /
+     * tablet). A fixed 1080 canvas in a wider container could
+     * only fill it by stretching scaleX past scaleY (the old
+     * measured-fill did exactly that); widening the canvas keeps
+     * one uniform scale and gives CSS the real wider desktop
+     * width instead of a distorted 1080.
+     */
+    public static int desktopLayoutWidthPx(int containerWidthPx) {
+        return Math.max(DESKTOP_CANVAS_WIDTH_PX, containerWidthPx);
+    }
+    /**
+     * The ONE forced-geometry scale, applied identically to
+     * scaleX and scaleY: containerW / canvasW. Derived only
+     * from the current container width and the target canvas --
+     * never from the view's measured size, which is stale
+     * between a container resize (keyboard/rotation) and the
+     * next layout pass and differs per axis, so measured-derived
+     * scaleX/scaleY stretched the page anisotropically and then
+     * left a cream blank / crop when the real layout landed.
+     * With targetH = ceil(containerH / scale), the scaled canvas
+     * covers the container exactly in width and to within one
+     * scaled pixel in height, at any container size.
+     */
+    public static float desktopUniformScale(int containerWidthPx) {
         if (containerWidthPx <= 0) return 1f;
-        return Math.min(1f, containerWidthPx
-                / (float) desktopLayoutWidthPx());
+        return containerWidthPx
+                / (float) desktopLayoutWidthPx(containerWidthPx);
+    }
+    public static float desktopViewScale(int containerWidthPx) {
+        return desktopUniformScale(containerWidthPx);
     }
     /**
      * Persist forced layout only once a meaningful page has
@@ -563,8 +670,8 @@ public final class PortalDesktopPolicy {
     public static long desktopRasterAreaPx(int containerWidthPx,
             int containerHeightPx) {
         if (containerWidthPx <= 0 || containerHeightPx <= 0) return 0L;
-        float scale = desktopViewScale(containerWidthPx);
-        return (long) desktopLayoutWidthPx()
+        float scale = desktopUniformScale(containerWidthPx);
+        return (long) desktopLayoutWidthPx(containerWidthPx)
                 * desktopLayoutHeightPx(containerHeightPx, scale);
     }
     /**
@@ -597,27 +704,30 @@ public final class PortalDesktopPolicy {
         return (int) Math.ceil(
                 desktopLayoutHeightPx(containerHeightPx, scale) * scale);
     }
-    /**
-     * Scale that makes the ACTUAL measured view size fill the
-     * container exactly, in physical pixels (density never enters:
-     * both sizes are already px). The assumed-target scale
-     * (container/1080) only fills when the view really measures
-     * the target size; device screenshots still showed a ~21%
-     * cream blank below the page, i.e. measured height differed
-     * from target (parent measure cap / insets / stale geometry).
-     * Deriving scale from the measured size guarantees
-     * measured * scale == container by construction, whatever
-     * capped the measure. Falls back to the assumed scale before
-     * first layout (measured <= 0).
-     */
-    public static float fillScaleForMeasuredPx(int containerPx,
-            int measuredPx, float assumedScale) {
-        if (containerPx <= 0 || measuredPx <= 0) return assumedScale;
-        return containerPx / (float) measuredPx;
-    }
+    // NOTE: no measured-size fill scale. Deriving scaleX/scaleY
+    // independently from the measured view size (228176d) filled
+    // the container only by stretching each axis by a different
+    // factor, and the measured size it read was stale across
+    // keyboard/rotation resizes, so the fill became a cream
+    // blank or crop once layout landed. Geometry is target +
+    // uniform scale only (desktopUniformScale); measured size is
+    // logged against target for diagnosis, never fed back.
     /** Visual size after transform, rounded to nearest px. */
     public static int visualSizePx(int measuredPx, float scale) {
         return Math.round(measuredPx * scale);
+    }
+    /**
+     * Bottom gap (container px) below the scaled canvas, pivot
+     * and translation pinned at 0: containerH - (top +
+     * targetH*scale). Must be <= 0 (canvas covers the bottom
+     * edge). A stale scale even 0.0005 low leaves a visible
+     * blank strip over a ~2100px canvas, so the transform is
+     * pinned exactly, never within a tolerance.
+     */
+    public static float bottomGapPx(int containerHeightPx,
+            int viewTopPx, int targetHeightPx, float scale) {
+        return containerHeightPx
+                - (viewTopPx + targetHeightPx * scale);
     }
     /** Offline drawer mirrors website: at most 320dp, never more
      *  than 88% of the screen (360dp filled a 360dp phone). */
@@ -651,8 +761,10 @@ public final class PortalDesktopPolicy {
         return "(function(){try{var m=document.querySelector("
             + "'meta[name=viewport]');var vv=window.visualViewport;"
             + "return JSON.stringify({innerWidth:window.innerWidth,"
+            + "innerHeight:window.innerHeight,"
             + "clientWidth:document.documentElement.clientWidth,"
             + "visualWidth:vv?Math.round(vv.width):0,"
+            + "visualHeight:vv?Math.round(vv.height):0,"
             + "visualScale:vv?vv.scale:0,"
             + "screenWidth:window.screen?screen.width:0,"
             + "dpr:window.devicePixelRatio,"
@@ -983,8 +1095,20 @@ public final class PortalDesktopPolicy {
     }
 
     public static String viewportScript(int widthDp) {
+        return viewportScriptWithContent(
+                viewportContentForWidthDp(widthDp));
+    }
+
+    /** Forced-canvas variant: meta describes the canvas width. */
+    public static String viewportScriptForForcedCanvasPx(
+            int canvasWidthPx) {
+        return viewportScriptWithContent(
+                viewportContentForForcedCanvasPx(canvasWidthPx));
+    }
+
+    private static String viewportScriptWithContent(String content) {
         return desktopIdentityScript()
-                + "(function(){var c='" + viewportContentForWidthDp(widthDp) + "';"
+                + "(function(){var c='" + content + "';"
                 + "window.__mukuyuViewportContent=c;"
                 + "function apply(){var c=window.__mukuyuViewportContent;"
                 + "var ms=document.getElementsByTagName('meta');"

@@ -130,13 +130,13 @@ public class MainActivity extends Activity {
             desktopScriptHandlers = new java.util.WeakHashMap<>();
     private int desktopRecoveryStage;
     private volatile boolean desktopLayoutForced;
-    private boolean desktopGeometryListenerInstalled;
+    private boolean forcedDesktopInstalled;
+    // Container width (dp) the meta fit was last pinned for
+    // (UI thread only); a width change re-pins once, height-only
+    // changes (keyboard/insets) never touch the meta.
+    private int lastForcedCanvasWidthPx;
     private boolean desktopVerifiedThisProcess;
     private long lastDesktopVerifyAt;
-    // Single pending zero-size geometry wait (see
-    // applyForcedDesktopGeometry): never a post loop.
-    private boolean forcedGeometryWaitPending;
-    private View.OnLayoutChangeListener forcedGeometryWaitListener;
     // Renderer-death recovery bookkeeping (UI thread only): a
     // bounded streak so a page that kills its renderer cannot
     // recreate/flash in a loop.
@@ -398,6 +398,11 @@ public class MainActivity extends Activity {
         // Refit forced desktop geometry on every container resize:
         // insets/keyboard/rotation changing container height after
         // geometry was computed left a cream blank strip below.
+        // This is the ONLY container geometry listener: a second
+        // one installed when forced layout first applied made
+        // every resize refit (and re-log) twice. It reads the
+        // current portalWebView, so renderer-death replacement
+        // needs no re-install.
         webContainer.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, orr, ob) -> {
                     if (desktopLayoutForced && portalWebView != null
@@ -784,7 +789,8 @@ public class MainActivity extends Activity {
         // pinch zoom for the wide canvas. The Android app intentionally
         // does not switch to the site's phone breakpoint.
         settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
+        settings.setLoadWithOverviewMode(
+                PortalDesktopPolicy.desktopLoadWithOverviewMode());
         settings.setSupportZoom(true);
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
@@ -2245,8 +2251,13 @@ public class MainActivity extends Activity {
      */
     private void applyDesktopInitialScale(WebView view) {
         if (view == null) return;
-        view.setInitialScale(PortalDesktopPolicy
-                .initialScalePercentForWidthDp(viewportWidthDp(view)));
+        // Meta is the ONE scale authority (width=1080,
+        // initial-scale=containerDp/1080). A setInitialScale
+        // percent stacked on it double-scaled/conflicted and
+        // left a phone-width visual viewport (mobile column +
+        // 100dvh cream blank). 0 clears any earlier percent.
+        view.setInitialScale(
+                PortalDesktopPolicy.desktopInitialScalePercent());
     }
 
     /**
@@ -2259,6 +2270,14 @@ public class MainActivity extends Activity {
         boolean forced = desktopLayoutForced && view == portalWebView;
         return PortalDesktopPolicy.viewportWidthDpFor(
                 forced, currentWidthDp(view));
+    }
+
+    /** Viewport pin script: forced layout pins the canvas width
+     *  itself at scale 1 (View transform fits it); otherwise the
+     *  container fit scale. */
+    private String desktopViewportScript(WebView view) {
+        return PortalDesktopPolicy.viewportScript(
+                viewportWidthDp(view));
     }
 
     private int currentWidthDp(View view) {
@@ -2314,8 +2333,7 @@ public class MainActivity extends Activity {
             removeDesktopDocumentStartScript(view);
             ScriptHandler handler =
                     WebViewCompat.addDocumentStartJavaScript(view,
-                            PortalDesktopPolicy.viewportScript(
-                                    viewportWidthDp(view)),
+                            desktopViewportScript(view),
                             origins);
             desktopScriptHandlers.put(view, handler);
         } catch (Exception ignored) {
@@ -2508,8 +2526,11 @@ public class MainActivity extends Activity {
             }
             String html = new String(body, StandardCharsets.UTF_8);
             desktopInterceptRewritten.incrementAndGet();
-            String rewritten = PortalDesktopPolicy.rewriteHtmlViewport(
-                    html, viewportWidthDp(view));
+            // Forced: served meta describes the canvas itself
+            // (widened past 1080 in a wider container), scale 1.
+            String rewritten = PortalDesktopPolicy
+                    .rewriteHtmlViewport(html,
+                            viewportWidthDp(view));
             return new WebResourceResponse("text/html", "UTF-8", status,
                     "OK", headers, new java.io.ByteArrayInputStream(
                             rewritten.getBytes(StandardCharsets.UTF_8)));
@@ -2607,163 +2628,116 @@ public class MainActivity extends Activity {
                             view.evaluateJavascript(PortalDesktopPolicy
                                     .desktopRecoveryScript(), null);
                         } else if (next == 2) {
-                            // Stage 2: meta path proven failed on
-                            // this device; force the layout width
-                            // itself (no reload needed, resize
-                            // reflows CSS to desktop breakpoints).
-                            forceDesktopLayoutWidth(view);
-                            verifyDesktopInnerWidth(view, url, true);
+                            // Stage 2: single-mechanism meta fit
+                            // (match-parent, no transform/overview)
+                            // + one reload with pin installed.
+                            forceDesktopLayoutWidth(view, true);
                         }
                     });
         }, 700);
     }
 
-    /**
-     * Size the WebView at the 1080 physical-px canvas, scale it
-     * down to the container. Layout/CSS width becomes 1080
-     * regardless of served viewport meta, SW or SPA head; View
-     * scaling maps touches. Recomputed on container resize
-     * (rotation/keyboard) while forced.
-     */
     private void forceDesktopLayoutWidth(WebView view) {
-        if (view == null || webContainer == null) return;
-        desktopLayoutForced = true;
-        // NOT persisted here: only a meaningful visual paint in
-        // this canvas earns persistence (watchdog success path).
-        // Persisting on apply re-entered a grey-only layout on
-        // every cold start with no way out.
-        // View transform is the fit authority from now on, even
-        // before the container has a size to compute it from.
-        view.setInitialScale(100);
-        applyForcedDesktopGeometry(view);
-        if (desktopGeometryListenerInstalled) {
-            // Replacement WebView after render-process recovery:
-            // the listener already exists (it reads portalWebView),
-            // but this fresh view still needs its document-start
-            // script AND the responsive-viewport pin applied --
-            // skipping the pin left the replacement on the served
-            // mobile viewport until a later page event.
-            installDesktopDocumentStartScript(view);
-            applyResponsiveViewport(view);
-            return;
-        }
-        desktopGeometryListenerInstalled = true;
-        webContainer.addOnLayoutChangeListener(
-                (v, l, t, r, b, ol, ot, orr, ob) -> {
-                    // Never capture a WebView: after render-process
-                    // recovery that instance is dead/destroyed and
-                    // the replacement would never be refit.
-                    if (desktopLayoutForced && portalWebView != null
-                            && (r - l != orr - ol || b - t != ob - ot)) {
-                        applyForcedDesktopGeometry(portalWebView);
-                    }
-                });
-        installDesktopDocumentStartScript(view);
-        applyResponsiveViewport(view);
+        forceDesktopLayoutWidth(view, false);
     }
 
+    /**
+     * Stage-2 desktop fit. Root cause of the 2026-12-23 19:11
+     * screenshot (mobile single column, bottom ~30% cream): the
+     * old forced canvas sized the View at 1080 PHYSICAL px
+     * (540dp at density 2) x containerH/0.667, pinned meta
+     * width=1080/initial-scale=1, enabled overview mode and
+     * scaled the View by 0.667 -- three scale authorities.
+     * Chromium's visual viewport stayed ~540x740 CSS px inside
+     * a 1080x1110 CSS px canvas, so breakpoints chose mobile
+     * and the portal's 100dvh shell ended 370 CSS px short of
+     * the canvas bottom, painting cream below it.
+     *
+     * Fix: ONE mechanism. The WebView stays MATCH_PARENT inside
+     * the inset-padded container (so its height is exactly the
+     * visible container height), no View transform, overview
+     * mode off, no setInitialScale percent, and the viewport
+     * meta alone fits width=1080 at
+     * initial-scale=containerDp/1080. Layout and visual
+     * viewport are then both 1080 CSS px wide and
+     * containerDpH/fitScale tall (Redmi: 1080x2220 CSS px
+     * painting to exactly 720x1480 physical px), so desktop
+     * breakpoints apply and 100dvh fills the full height.
+     * Raster stays at screen resolution, so the grey-tile
+     * starvation of the 2160px canvas does not return.
+     */
+    private void forceDesktopLayoutWidth(WebView view,
+            boolean reloadOnce) {
+        if (view == null || webContainer == null) return;
+        desktopLayoutForced = true;
+        // NOT persisted here: only a meaningful visual paint
+        // earns persistence (watchdog success path).
+        applyForcedDesktopGeometry(view);
+        installDesktopDocumentStartScript(view);
+        applyResponsiveViewport(view);
+        forcedDesktopInstalled = true;
+        if (reloadOnce) {
+            // Escalation from a live mobile layout: meta mutation
+            // after parse cannot always undo the fixed layout
+            // viewport, so reload ONCE with the document-start
+            // pin + intercept already describing the meta fit.
+            // Bounded: stage 2 is terminal, verification after
+            // this reload never reloads again.
+            view.reload();
+        }
+    }
+
+    /**
+     * Keep the forced WebView exactly container-sized with no
+     * transform, and re-pin the meta fit when the container
+     * width (dp) changes. Height-only changes (keyboard,
+     * insets) need no meta work: MATCH_PARENT follows the
+     * container and dvh follows the visual viewport. Also
+     * clears any stale 1080px-canvas layout/transform left by
+     * an older build in this process (renderer replacement).
+     */
     private void applyForcedDesktopGeometry(WebView view) {
         if (isFinishing() || isDestroyed()) return;
         if (webContainer == null || view == null
                 || view != portalWebView
                 || view.getParent() != webContainer) return;
-        int containerW = webContainer.getWidth();
-        int containerH = webContainer.getHeight();
-        if (containerW <= 0 || containerH <= 0) {
-            // Wait for the layout that gives the container a size.
-            // The old unconditional post() re-ran immediately while
-            // still zero-size: a busy UI-thread loop until layout
-            // (and forever if the container stayed hidden). One
-            // pending layout listener only; it removes itself,
-            // re-checks destroyed, and fits the CURRENT portal
-            // WebView (the captured one may have been replaced).
-            if (forcedGeometryWaitPending) return;
-            forcedGeometryWaitPending = true;
-            forcedGeometryWaitListener =
-                    new View.OnLayoutChangeListener() {
-                        @Override public void onLayoutChange(View v,
-                                int l, int t, int r, int b,
-                                int ol, int ot, int orr, int ob) {
-                            if (r - l <= 0 || b - t <= 0) return;
-                            webContainer.removeOnLayoutChangeListener(
-                                    forcedGeometryWaitListener);
-                            forcedGeometryWaitListener = null;
-                            forcedGeometryWaitPending = false;
-                            if (isFinishing() || isDestroyed()) return;
-                            if (portalWebView != null) {
-                                applyForcedDesktopGeometry(portalWebView);
-                            }
-                        }
-                    };
-            webContainer.addOnLayoutChangeListener(
-                    forcedGeometryWaitListener);
-            return;
-        }
-        // Physical-pixel canvas (1080px), never 1080*density:
-        // the density-multiplied raster starved the renderer
-        // into grey unpainted tiles on the Redmi.
-        float scale = PortalDesktopPolicy.desktopViewScale(containerW);
-        ViewGroup.LayoutParams params = view.getLayoutParams();
-        int targetW = PortalDesktopPolicy.desktopLayoutWidthPx();
-        int targetH = PortalDesktopPolicy
-                .desktopLayoutHeightPx(containerH, scale);
-        if (params instanceof FrameLayout.LayoutParams) {
-            ((FrameLayout.LayoutParams) params).gravity =
-                    android.view.Gravity.TOP
-                            | android.view.Gravity.LEFT;
-        }
-        // Only touch layout when geometry actually changes: calling
-        // setLayoutParams every layout pass re-requested layout,
-        // repainting/flashing and blocking the UI thread (ANR).
-        boolean layoutChanged = params.width != targetW
-                || params.height != targetH;
-        if (layoutChanged) {
-            params.width = targetW;
-            params.height = targetH;
-            view.setLayoutParams(params);
-        }
-        // Always pin pivot+scale: a conditional update left a
-        // stale scaleY from an earlier geometry, so the scaled
-        // page filled only the top half with cream below (video).
-        // Scale from the ACTUAL measured size, not the assumed
-        // target: screenshots still showed ~21% cream blank,
-        // proving measured height != target on device (parent
-        // measure cap/insets/stale geometry). Measured-derived
-        // scale makes visual height == container by construction.
         view.setPivotX(0f);
         view.setPivotY(0f);
-        float scaleX = PortalDesktopPolicy.fillScaleForMeasuredPx(
-                containerW, view.getWidth(), scale);
-        float scaleY = PortalDesktopPolicy.fillScaleForMeasuredPx(
-                containerH, view.getHeight(), scale);
-        if (Math.abs(view.getScaleX() - scaleX) > 0.001f) {
-            view.setScaleX(scaleX);
+        if (view.getScaleX() != 1f) view.setScaleX(1f);
+        if (view.getScaleY() != 1f) view.setScaleY(1f);
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        if (params != null
+                && (params.width != ViewGroup.LayoutParams.MATCH_PARENT
+                    || params.height
+                        != ViewGroup.LayoutParams.MATCH_PARENT)) {
+            params.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            params.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            if (params instanceof FrameLayout.LayoutParams) {
+                ((FrameLayout.LayoutParams) params).gravity =
+                        android.view.Gravity.TOP
+                                | android.view.Gravity.LEFT;
+            }
+            view.setLayoutParams(params);
         }
-        if (Math.abs(view.getScaleY() - scaleY) > 0.001f) {
-            view.setScaleY(scaleY);
-        }
+        view.getSettings().setLoadWithOverviewMode(
+                PortalDesktopPolicy.desktopLoadWithOverviewMode());
+        applyDesktopInitialScale(view);
+        int containerW = webContainer.getWidth();
+        int containerH = webContainer.getHeight();
+        int widthDp = currentWidthDp(view);
         android.util.Log.i("MukuyuDesktop", "geometry container="
-                + containerW + "x" + containerH + " target="
-                + targetW + "x" + targetH + " measured="
-                + view.getWidth() + "x" + view.getHeight()
-                + " scaleX=" + scaleX + " scaleY=" + scaleY
-                + " visual=" + PortalDesktopPolicy.visualSizePx(
-                        view.getWidth(), scaleX) + "x"
-                + PortalDesktopPolicy.visualSizePx(
-                        view.getHeight(), scaleY));
-        if (layoutChanged) {
-            // Measured size is stale until the pending layout
-            // pass; re-derive scale once it lands (only touches
-            // scale if it actually differs, so no flash loop).
-            view.post(() -> {
-                if (!isFinishing() && !isDestroyed()
-                        && desktopLayoutForced
-                        && view == portalWebView) {
-                    applyForcedDesktopGeometry(view);
-                }
-            });
+                + containerW + "x" + containerH + " widthDp="
+                + widthDp + " cssViewport=1080x"
+                + PortalDesktopPolicy.desktopCssViewportHeightPx(
+                        widthDp, Math.round(containerH
+                                / Math.max(0.1f, getResources()
+                                    .getDisplayMetrics().density)))
+                + " matchParent scale=1 overview=false");
+        if (widthDp > 0 && widthDp != lastForcedCanvasWidthPx) {
+            lastForcedCanvasWidthPx = widthDp;
+            installDesktopDocumentStartScript(view);
+            applyResponsiveViewport(view);
         }
-        view.setInitialScale(100);
     }
 
     private void applyResponsiveViewport(WebView view) {
@@ -2775,12 +2749,11 @@ public class MainActivity extends Activity {
         // (commit-visible, rotation) updates the pinned width
         // without stacking observers or a stale closure. No narrow
         // redesign.
-        // Forced layout: meta describes the 1080 canvas at scale 1
-        // and the View transform is the sole fit authority; using
-        // the container width here pinned a second, conflicting
-        // initial-scale inside the already-scaled view.
-        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(
-                viewportWidthDp(view)), null);
+        // Forced layout: meta describes the canvas (1080, or the
+        // wider container width) at scale 1 and the View transform
+        // is the sole fit authority; pinning a container fit
+        // initial-scale here double-scaled inside the scaled view.
+        view.evaluateJavascript(desktopViewportScript(view), null);
     }
 
     /** Applies only inside the native app; normal browser/PWA behavior is unchanged. */

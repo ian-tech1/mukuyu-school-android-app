@@ -165,9 +165,16 @@ public final class ParityCloneTest {
         String force = main.substring(start,
                 main.indexOf("private void applyForcedDesktopGeometry",
                         start));
-        // Both paths (first install + replacement after renderer
-        // death) pin the viewport: two call sites in this method.
-        assertEquals(2, count(force, "applyResponsiveViewport(view)"));
+        // a0f1c65 unified first install, escalation and replacement
+        // after renderer death into this one path: exactly one
+        // viewport pin here, reached from every entry point.
+        assertEquals(1, count(force, "applyResponsiveViewport(view)"));
+        assertTrue(main.contains(
+                "forceDesktopLayoutWidth(portalWebView)"));
+        assertTrue(main.contains(
+                "forceDesktopLayoutWidth(replacement)"));
+        assertTrue(main.contains(
+                "forceDesktopLayoutWidth(view, true)"));
         // Dead fullscreen/display toggle (bottom bar removed, menu
         // toggle instead): no unwired button or toggle method.
         // HTML5 custom-view fullscreen via setFullscreen stays.

@@ -435,8 +435,24 @@ public final class PortalDesktopPolicyTest {
         // PHYSICAL px (never 1080*density=2160: that raster
         // starved the renderer into grey tiles).
         assertEquals(1080, PortalDesktopPolicy.desktopLayoutWidthPx());
+        // Canvas widens to a wider container instead of stretching
+        // a fixed 1080 canvas to fill it; never below 1080.
+        assertEquals(1080,
+                PortalDesktopPolicy.desktopLayoutWidthPx(720));
+        assertEquals(1080,
+                PortalDesktopPolicy.desktopLayoutWidthPx(1080));
+        assertEquals(1600,
+                PortalDesktopPolicy.desktopLayoutWidthPx(1600));
+        assertEquals(1080,
+                PortalDesktopPolicy.desktopLayoutWidthPx(0));
         assertEquals(0.66667f,
                 PortalDesktopPolicy.desktopViewScale(720), 0.0001f);
+        assertEquals(0.66667f,
+                PortalDesktopPolicy.desktopUniformScale(720), 0.0001f);
+        // Wide container: scale 1 on the widened canvas, not
+        // 1600/1080 on X with ~1 on Y.
+        assertEquals(1f,
+                PortalDesktopPolicy.desktopUniformScale(1600), 0.0001f);
         // Scaled height fills the container exactly.
         int h = PortalDesktopPolicy.desktopLayoutHeightPx(1400, 0.66667f);
         assertEquals(1400f, h * 0.66667f, 1f);
@@ -468,26 +484,54 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
-    public void forcedViewportMetaUsesCanvasNotContainer() {
-        // Forced layout: View scaleX is the one fit authority, so
-        // the meta pins the 1080 canvas at initial-scale 1 whatever
-        // the container width is -- not container/1080 again.
-        assertEquals(1080,
+    public void forcedViewportMetaIsTheOneScaleAuthority() {
+        // Screenshot regression 2026-12-23 19:11 (720x1640):
+        // mobile single column + bottom ~30% cream. Old forced
+        // mode stacked View transform + overview + meta
+        // width=1080/initial-scale=1 inside a 1080 PHYSICAL px
+        // (540dp) view, leaving a ~540x740 CSS visual viewport
+        // in a 1080x1110 canvas: mobile breakpoints and a
+        // 100dvh shell ending 370 CSS px short. Now the meta
+        // fit alone rules, forced or not.
+        assertEquals(360,
                 PortalDesktopPolicy.viewportWidthDpFor(true, 360));
-        assertEquals(1080,
-                PortalDesktopPolicy.viewportWidthDpFor(true, 800));
-        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(
-                PortalDesktopPolicy.viewportWidthDpFor(true, 360))
-                .contains("width=1080, initial-scale=1.0000"));
-        assertEquals(100, PortalDesktopPolicy
-                .initialScalePercentForWidthDp(
-                        PortalDesktopPolicy.viewportWidthDpFor(true, 360)));
-        // Unforced: container width still drives the meta fit.
         assertEquals(360,
                 PortalDesktopPolicy.viewportWidthDpFor(false, 360));
         assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(
-                PortalDesktopPolicy.viewportWidthDpFor(false, 360))
-                .contains("initial-scale=0.3333"));
+                PortalDesktopPolicy.viewportWidthDpFor(true, 360))
+                .contains("width=1080, initial-scale=0.3333"));
+        assertFalse(PortalDesktopPolicy.desktopLoadWithOverviewMode());
+        assertEquals(0,
+                PortalDesktopPolicy.desktopInitialScalePercent());
+        // Redmi container 720x1480 physical px at density 2
+        // (1640 screen minus status/nav insets): CSS viewport
+        // 1080x2220 paints to exactly the container height.
+        assertEquals(2220, PortalDesktopPolicy
+                .desktopCssViewportHeightPx(360, 740));
+        assertEquals(1480, PortalDesktopPolicy
+                .desktopVisualHeightPx(360, 740, 2f));
+        // Full-height proof across containers/densities: the
+        // CSS viewport height always paints to container height
+        // (within 1px), never the old ~2/3 cream blank.
+        float[][] cases = {
+                {360, 740, 2f}, {390, 760, 2.625f},
+                {412, 800, 2.625f}, {360, 400, 2f},
+                {800, 360, 2f}, {1080, 700, 1f},
+        };
+        for (float[] c : cases) {
+            int containerHpx = Math.round(c[1] * c[2]);
+            int visualH = PortalDesktopPolicy
+                    .desktopVisualHeightPx((int) c[0], (int) c[1], c[2]);
+            assertTrue(visualH >= containerHpx - 1
+                    && visualH <= containerHpx + 1);
+            assertTrue(PortalDesktopPolicy
+                    .desktopCssViewportHeightPx((int) c[0], (int) c[1])
+                    >= 0);
+        }
+        assertEquals(0, PortalDesktopPolicy
+                .desktopCssViewportHeightPx(0, 740));
+        assertTrue(PortalDesktopPolicy.desktopDiagnosticsScript()
+                .contains("innerHeight"));
     }
 
     @Test
@@ -598,8 +642,10 @@ public final class PortalDesktopPolicyTest {
                 PortalDesktopPolicy.desktopRasterAreaPx(720, 1400));
         assertTrue(PortalDesktopPolicy.desktopRasterAreaPx(720, 1400) * 3
                 < 2160L * 4200L);
-        // Landscape/desktop container: no downscale, area bounded.
-        assertEquals(1080L * 720L,
+        // Landscape/desktop container: canvas widens to the
+        // container at scale 1 (real wider desktop layout, no
+        // anisotropic stretch of a 1080 canvas).
+        assertEquals(1600L * 720L,
                 PortalDesktopPolicy.desktopRasterAreaPx(1600, 720));
         assertEquals(0L, PortalDesktopPolicy.desktopRasterAreaPx(0, 1400));
         assertEquals(0L, PortalDesktopPolicy.desktopRasterAreaPx(720, 0));
@@ -658,36 +704,99 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
-    public void measuredScaleFillsContainerExactly() {
-        // Proof: visual height == container for every container,
-        // whatever the view actually measured (target, capped at
-        // container, or the ~79% height in Ian's screenshots).
-        // Physical px only: density (1.5/2/2.625/3) never enters.
-        for (int containerH : new int[]{800, 1200, 1470, 1600, 2205}) {
-            float assumed = PortalDesktopPolicy.desktopViewScale(720);
-            int target = PortalDesktopPolicy
-                    .desktopLayoutHeightPx(containerH, assumed);
-            for (int measured : new int[]{target, containerH,
-                    (int) (containerH * 0.79f), containerH / 2}) {
-                float scaleY = PortalDesktopPolicy
-                        .fillScaleForMeasuredPx(
-                                containerH, measured, assumed);
-                assertEquals(containerH, PortalDesktopPolicy
-                        .visualSizePx(measured, scaleY));
-            }
-            // Assumed-target math alone also covers, never short:
-            // ceil(h/scale)*scale in [h, h+scale).
-            int visual = PortalDesktopPolicy
-                    .scaledVisualHeightPx(containerH, assumed);
-            assertTrue(visual >= containerH
-                    && visual <= containerH + 1);
+    public void uniformScaleCoversContainerWithoutStretch() {
+        // One scale for both axes, from current container + target
+        // canvas only -- never from measured size, which is stale
+        // across keyboard/rotation resizes and stretched each
+        // axis independently (cream blank/crop, wide-container
+        // distortion). Target * scale covers the container:
+        // width exact, height ceiled to within one scaled px.
+        int[][] containers = {
+                {720, 1400}, {720, 800}, {1080, 1920},
+                {1600, 720}, {2400, 1080}, {412, 915},
+        };
+        for (int[] c : containers) {
+            int containerW = c[0];
+            int containerH = c[1];
+            int targetW = PortalDesktopPolicy
+                    .desktopLayoutWidthPx(containerW);
+            float scale = PortalDesktopPolicy
+                    .desktopUniformScale(containerW);
+            // scaleX == scaleY == containerW/targetW by
+            // construction; desktopViewScale is the same value.
+            assertEquals(containerW / (float) targetW, scale, 0.0001f);
+            assertEquals(scale, PortalDesktopPolicy
+                    .desktopViewScale(containerW), 0.0001f);
+            assertTrue(targetW >= 1080 && scale <= 1f);
+            assertEquals(containerW, PortalDesktopPolicy
+                    .visualSizePx(targetW, scale));
+            int targetH = PortalDesktopPolicy
+                    .desktopLayoutHeightPx(containerH, scale);
+            int visualH = PortalDesktopPolicy
+                    .visualSizePx(targetH, scale);
+            assertTrue(visualH >= containerH
+                    && visualH <= containerH + 1);
+            // Aspect preserved: canvas aspect == container aspect
+            // up to the height ceil (no anisotropic stretch).
+            assertEquals(containerW / (double) containerH,
+                    targetW / (double) targetH, 0.01d);
         }
-        // Width likewise; pre-layout fallback keeps assumed scale.
-        float scaleX = PortalDesktopPolicy
-                .fillScaleForMeasuredPx(720, 1080, 1f);
-        assertEquals(720, PortalDesktopPolicy.visualSizePx(1080, scaleX));
-        assertEquals(0.5f, PortalDesktopPolicy
-                .fillScaleForMeasuredPx(720, 0, 0.5f), 0.0001f);
+        // Keyboard (height-only): same width, same scale, shorter
+        // target height still covers the shorter container.
+        float portrait = PortalDesktopPolicy.desktopUniformScale(720);
+        assertEquals(portrait, PortalDesktopPolicy
+                .desktopUniformScale(720), 0f);
+        assertTrue(PortalDesktopPolicy
+                .scaledVisualHeightPx(800, portrait) >= 800);
+        // Rotation to a wider-than-1080 container: canvas widens,
+        // scale goes to 1 -- never 1600/1080 on X alone.
+        assertEquals(1600,
+                PortalDesktopPolicy.desktopLayoutWidthPx(1600));
+        assertEquals(1f, PortalDesktopPolicy
+                .desktopUniformScale(1600), 0f);
+        // Pre-layout fallback.
+        assertEquals(1f, PortalDesktopPolicy
+                .desktopUniformScale(0), 0f);
+        // Bottom edge covered at odd sizes too, and a stale
+        // scale within the old 0.001 tolerance would gap.
+        for (int[] c : new int[][]{{719, 1399}, {721, 1451},
+                {720, 1640}, {1081, 701}}) {
+            float sc = PortalDesktopPolicy
+                    .desktopUniformScale(c[0]);
+            int th = PortalDesktopPolicy
+                    .desktopLayoutHeightPx(c[1], sc);
+            assertTrue(PortalDesktopPolicy.bottomGapPx(
+                    c[1], 0, th, sc) <= 0f);
+            assertTrue(PortalDesktopPolicy.bottomGapPx(
+                    c[1], 0, th, sc - 0.0005f) > 0f);
+        }
+    }
+
+    @Test
+    public void forcedViewportMetaDescribesCanvasWidth() {
+        // Meta width == canvas width at scale 1, including the
+        // widened canvas; a 1080 meta inside a 1600 canvas would
+        // lay the page out narrower than the view.
+        assertTrue(PortalDesktopPolicy
+                .viewportContentForForcedCanvasPx(1080)
+                .contains("width=1080, initial-scale=1.0000"));
+        assertTrue(PortalDesktopPolicy
+                .viewportContentForForcedCanvasPx(720)
+                .contains("width=1080, initial-scale=1.0000"));
+        assertTrue(PortalDesktopPolicy
+                .viewportContentForForcedCanvasPx(1600)
+                .contains("width=1600, initial-scale=1.0000"));
+        assertTrue(PortalDesktopPolicy
+                .viewportScriptForForcedCanvasPx(1600)
+                .contains("width=1600, initial-scale=1.0000"));
+        String html = "<html><head><meta name=\"viewport\" "
+                + "content=\"width=device-width\"></head></html>";
+        assertTrue(PortalDesktopPolicy
+                .rewriteHtmlViewportForForcedCanvasPx(html, 1600)
+                .contains("width=1600, initial-scale=1.0000"));
+        assertTrue(PortalDesktopPolicy
+                .rewriteHtmlViewportForForcedCanvasPx(html, 1080)
+                .contains("width=1080, initial-scale=1.0000"));
     }
 
     @Test
