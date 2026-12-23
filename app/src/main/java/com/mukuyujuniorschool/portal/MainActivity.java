@@ -239,6 +239,8 @@ public class MainActivity extends Activity {
     private volatile long lastUserTouchAtMs;
     private volatile boolean activityForeground;
     private String pendingAutoInitAccountId;
+    /** Latest account seen in a trusted login handoff. */
+    private volatile String latestDetectedAccountId;
     // Anonymous Runnable (not a lambda): it re-posts itself, and a
     // field-initializer lambda referencing its own field is a
     // compile-time self-reference error. `this` here is the Runnable.
@@ -246,6 +248,12 @@ public class MainActivity extends Activity {
         @Override public void run() {
             String accountId = pendingAutoInitAccountId;
             if (accountId == null || isFinishing() || isDestroyed()) return;
+            if (!accountId.equals(latestDetectedAccountId)) {
+                // Account switched while deferred: never open setup
+                // for the stale account.
+                pendingAutoInitAccountId = null;
+                return;
+            }
             long idleMs = android.os.SystemClock.elapsedRealtime()
                     - lastUserTouchAtMs;
             long waitMs = PortalDesktopPolicy
@@ -3339,6 +3347,9 @@ public class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        // Keyboard/hardware-key use is portal use: it resets the
+        // offline-setup idle deferral just like touch.
+        noteUserInteraction();
         if (event.getKeyCode() == KeyEvent.KEYCODE_MENU
                 && event.getAction() == KeyEvent.ACTION_DOWN) {
             openOptionsMenu();
@@ -3457,8 +3468,31 @@ public class MainActivity extends Activity {
      * Legacy WebView behaviour is unchanged while not enrolled.
      */
     private void openOfflineSetup() {
-        startActivity(new Intent(this,
-            com.mukuyujuniorschool.portal.provisioning.OfflineSetupActivity.class));
+        // Manual open supersedes any deferred automatic open:
+        // cancel it so returning to the portal cannot be followed
+        // by a second, surprise setup launch.
+        cancelDeferredAutoInitSetup();
+        Intent setup = new Intent(this,
+            com.mukuyujuniorschool.portal.provisioning.OfflineSetupActivity.class);
+        setup.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        startActivity(setup);
+    }
+
+    /** Cancel the deferred setup callback and forget its account. */
+    private void cancelDeferredAutoInitSetup() {
+        updateHandler.removeCallbacks(deferredAutoInitSetup);
+        pendingAutoInitAccountId = null;
+    }
+
+    /** (Re)post the deferred setup check after a full idle stretch. */
+    private void scheduleDeferredAutoInitSetup() {
+        updateHandler.removeCallbacks(deferredAutoInitSetup);
+        updateHandler.postDelayed(deferredAutoInitSetup,
+                PortalDesktopPolicy.OFFLINE_SETUP_IDLE_MS);
+    }
+
+    private void noteUserInteraction() {
+        lastUserTouchAtMs = android.os.SystemClock.elapsedRealtime();
     }
 
     /**
@@ -3478,8 +3512,19 @@ public class MainActivity extends Activity {
 
     private void maybeAutoInitOffline(final String detectedAccountId,
             boolean deferralElapsed) {
-        if (detectedAccountId == null
-                || detectedAccountId.equals(autoInitTriggeredFor)) return;
+        if (detectedAccountId == null) return;
+        latestDetectedAccountId = detectedAccountId;
+        if (pendingAutoInitAccountId != null
+                && !detectedAccountId.equals(
+                        pendingAutoInitAccountId)) {
+            // A different account signed in while setup was
+            // deferred for the previous one: cancel the stale
+            // deferral whatever this account's action turns out
+            // to be (ready/mismatch/wait included).
+            cancelDeferredAutoInitSetup();
+        }
+        if (!deferralElapsed
+                && detectedAccountId.equals(autoInitTriggeredFor)) return;
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()
                     || detectedAccountId.equals(autoInitTriggeredFor)) return;
@@ -3508,13 +3553,8 @@ public class MainActivity extends Activity {
                         if (detectedAccountId.equals(
                                 pendingAutoInitAccountId)) break;
                         pendingAutoInitAccountId = detectedAccountId;
-                        lastUserTouchAtMs = Math.max(lastUserTouchAtMs,
-                                android.os.SystemClock.elapsedRealtime());
-                        updateHandler.removeCallbacks(
-                                deferredAutoInitSetup);
-                        updateHandler.postDelayed(deferredAutoInitSetup,
-                                PortalDesktopPolicy
-                                        .OFFLINE_SETUP_IDLE_MS);
+                        noteUserInteraction();
+                        scheduleDeferredAutoInitSetup();
                         break;
                     }
                     autoInitTriggeredFor = detectedAccountId;
@@ -3526,6 +3566,7 @@ public class MainActivity extends Activity {
                     setup.putExtra(com.mukuyujuniorschool.portal.provisioning
                             .OfflineSetupActivity.EXTRA_DETECTED_ACCOUNT_ID,
                             detectedAccountId);
+                    setup.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
                     startActivity(setup);
                     break;
                 }
@@ -4159,6 +4200,10 @@ public class MainActivity extends Activity {
         unregisterNetworkCallback();
         updateHandler.removeCallbacks(deferredStartupWork);
         updateHandler.removeCallbacks(periodicUpdateCheck);
+        // No deferred setup launch while stopped (setup/file
+        // picker/background). Pending account is kept; onResume
+        // resets idle and reschedules it.
+        updateHandler.removeCallbacks(deferredAutoInitSetup);
         super.onStop();
     }
 
@@ -4185,13 +4230,32 @@ public class MainActivity extends Activity {
 
     @Override public boolean dispatchTouchEvent(
             android.view.MotionEvent event) {
-        lastUserTouchAtMs = android.os.SystemClock.elapsedRealtime();
+        noteUserInteraction();
         return super.dispatchTouchEvent(event);
+    }
+
+    @Override public void onUserInteraction() {
+        super.onUserInteraction();
+        noteUserInteraction();
+    }
+
+    @Override public boolean dispatchGenericMotionEvent(
+            android.view.MotionEvent event) {
+        noteUserInteraction();
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override protected void onResume() {
         super.onResume();
         activityForeground = true;
+        // Returning to the portal restarts the idle stretch: time
+        // spent in setup/file picker/background never counts
+        // toward opening setup, and a pending deferral removed
+        // in onStop is rescheduled from now.
+        noteUserInteraction();
+        if (pendingAutoInitAccountId != null) {
+            scheduleDeferredAutoInitSetup();
+        }
         // Refit after returning (setup/file picker/keyboard may
         // have changed container height while paused; a stale
         // half-height geometry left cream below the page).
@@ -4206,6 +4270,7 @@ public class MainActivity extends Activity {
         if (popupWebView != null) popupWebView.onResume();
     }
     @Override protected void onPause() {
+        activityForeground = false;
         long cookieFlushStarted = android.os.SystemClock.elapsedRealtime();
         CookieManager.getInstance().flush();
         long cookieFlushMs = android.os.SystemClock.elapsedRealtime() - cookieFlushStarted;
