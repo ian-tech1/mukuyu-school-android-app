@@ -106,17 +106,19 @@ public final class MarksImportParser {
                         + "Paste values only.");
                 continue;
             }
+            if (scoreText.trim().isEmpty()) {
+                // Blank = missing, skipped before matching: a blank
+                // line for an unknown/inactive learner must not abort
+                // importing the real marks. Never zero, never a clear.
+                result.skippedMissing++;
+                continue;
+            }
             RosterEntry match = match(roster, key);
             if (match == null) {
                 result.errors.add("Line " + lineNo + ": \"" + key
                         + "\" does not match one learner in this class "
                         + "on this device. Check the admission number or "
                         + "name; nothing was imported.");
-                continue;
-            }
-            if (scoreText.trim().isEmpty()) {
-                // Missing mark: excluded, never zero, never a clear.
-                result.skippedMissing++;
                 continue;
             }
             try {
