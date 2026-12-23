@@ -238,23 +238,28 @@ public class MainActivity extends Activity {
     private volatile long lastUserTouchAtMs;
     private volatile boolean activityForeground;
     private String pendingAutoInitAccountId;
-    private final Runnable deferredAutoInitSetup = () -> {
-        String accountId = pendingAutoInitAccountId;
-        if (accountId == null || isFinishing() || isDestroyed()) return;
-        long idleMs = android.os.SystemClock.elapsedRealtime()
-                - lastUserTouchAtMs;
-        long waitMs = PortalDesktopPolicy
-                .offlineSetupDeferDelayMs(idleMs);
-        if (!activityForeground || waitMs > 0) {
-            updateHandler.postDelayed(deferredAutoInitSetup,
-                    Math.max(15_000L, waitMs));
-            return;
+    // Anonymous Runnable (not a lambda): it re-posts itself, and a
+    // field-initializer lambda referencing its own field is a
+    // compile-time self-reference error. `this` here is the Runnable.
+    private final Runnable deferredAutoInitSetup = new Runnable() {
+        @Override public void run() {
+            String accountId = pendingAutoInitAccountId;
+            if (accountId == null || isFinishing() || isDestroyed()) return;
+            long idleMs = android.os.SystemClock.elapsedRealtime()
+                    - lastUserTouchAtMs;
+            long waitMs = PortalDesktopPolicy
+                    .offlineSetupDeferDelayMs(idleMs);
+            if (!activityForeground || waitMs > 0) {
+                updateHandler.postDelayed(this,
+                        Math.max(15_000L, waitMs));
+                return;
+            }
+            pendingAutoInitAccountId = null;
+            // Re-decide at fire time: enrolment may have completed,
+            // the account may have changed, or we may be offline now.
+            autoInitTriggeredFor = null;
+            maybeAutoInitOffline(accountId, true);
         }
-        pendingAutoInitAccountId = null;
-        // Re-decide at fire time: enrolment may have completed,
-        // the account may have changed, or we may be offline now.
-        autoInitTriggeredFor = null;
-        maybeAutoInitOffline(accountId, true);
     };
     private Button offlinePanelButton;
     private long lastDownloadId = -1L;
