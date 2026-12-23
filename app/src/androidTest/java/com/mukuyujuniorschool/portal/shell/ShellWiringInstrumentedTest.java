@@ -374,22 +374,33 @@ public final class ShellWiringInstrumentedTest {
         instrumentation.waitForIdleSync();
         assertEquals("home", activity.selectedRouteKey());
 
-        // Online-style bottom utility bar is enabled on the READY
-        // surface, and portal drawer navigation reaches Learners.
+        // New offline system (2026-12-23): the website has no
+        // bottom bar, so the READY surface has no Home bottom-bar
+        // button either — navigation is the portal drawer, which
+        // reaches Overview (home) and Learners.
         instrumentation.runOnMainSync(
                 () -> activity.selectRoute(ShellRoutes.FIRST_SYNC, false));
         instrumentation.waitForIdleSync();
         final Button[] home = new Button[1];
         instrumentation.runOnMainSync(() -> home[0] = findButton(
                 activity.getWindow().getDecorView(), "Home"));
-        assertTrue(home[0] != null && home[0].isEnabled());
+        assertTrue("no Home bottom-bar button", home[0] == null);
         instrumentation.runOnMainSync(
                 () -> activity.selectRoute(ShellRoutes.MORE, false));
         instrumentation.waitForIdleSync();
+        final Button[] overview = new Button[1];
         final Button[] learners = new Button[1];
-        instrumentation.runOnMainSync(() -> learners[0] = findButton(
-                activity.getWindow().getDecorView(), "Learners"));
+        instrumentation.runOnMainSync(() -> {
+            overview[0] = findButton(
+                    activity.getWindow().getDecorView(), "Overview");
+            learners[0] = findButton(
+                    activity.getWindow().getDecorView(), "Learners");
+        });
+        assertTrue(overview[0] != null && overview[0].isEnabled());
         assertTrue(learners[0] != null && learners[0].isEnabled());
+        instrumentation.runOnMainSync(() -> overview[0].performClick());
+        instrumentation.waitForIdleSync();
+        assertEquals("home", activity.selectedRouteKey());
         finishActivity(activity);
     }
 
