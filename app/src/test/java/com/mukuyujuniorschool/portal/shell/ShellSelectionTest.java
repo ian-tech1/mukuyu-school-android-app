@@ -68,6 +68,18 @@ public final class ShellSelectionTest {
     }
 
     @Test
+    public void staleAutoPeriodHealsToActiveButExplicitPickKept() {
+        ShellSelection s = completeMarks();
+        s.yearId = "y1990"; s.yearLabel = "1990";
+        s.termId = "t1"; s.termLabel = "Term 1"; s.periodExplicit = false;
+        assertTrue(s.healPeriod("y2026", "2026", "t3", "Term 3"));
+        assertEquals("2026", s.yearLabel); assertEquals("Term 3", s.termLabel);
+        s.periodExplicit = true;
+        assertFalse(s.healPeriod("y1990", "1990", "t1", "Term 1"));
+        assertEquals("2026", s.yearLabel);
+    }
+
+    @Test
     public void internalRoutesAndExternalModuleNamesAreStable() {
         assertTrue(ShellRoutes.isInternalRoute(ShellRoutes.SYNC_CENTRE));
         assertTrue(ShellRoutes.isInternalRoute(ShellRoutes.CONFLICTS));
