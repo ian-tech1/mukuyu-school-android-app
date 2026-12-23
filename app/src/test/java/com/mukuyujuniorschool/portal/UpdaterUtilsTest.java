@@ -95,4 +95,11 @@ public class UpdaterUtilsTest {
         assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "v2", "https://evil.example/app.apk", sums));
         assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "v2", "https://github.com/ian-tech1/wrong-repo/releases/download/tag/app.apk", sums));
     }
+    @Test public void autoInstallAttemptGate() {
+        long now = 1_700_000_000_000L;
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1", "", 0L, now));
+        assertFalse(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1", "android-v2.0.330.1", now - 1000L, now));
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1", "android-v2.0.330.1", now - 25L*60*60*1000, now));
+        assertFalse(UpdaterUtils.shouldAutoInstall(null, "", 0L, now));
+    }
 }
