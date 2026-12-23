@@ -48,13 +48,29 @@ public final class UpdaterUtils {
         return releaseCode > 0 && installedVersionCode > 0 && releaseCode > installedVersionCode;
     }
 
-    /** Auto-install attempt gate: same tag at most once per day,
-     *  so a declined/failed install never loops prompts. */
+    /** Auto-install attempt gate: same tag handed to the installer
+     *  (or declined there) at most once per day, so prompts never
+     *  loop. A download/verify failure is NOT an attempt: it only
+     *  cools down briefly, so one transient network drop cannot
+     *  disable automatic update for that release for 24 hours. */
     public static boolean shouldAutoInstall(String tag, String attemptedTag,
             long attemptedAt, long now) {
+        return shouldAutoInstall(tag, attemptedTag, attemptedAt,
+                null, 0L, now);
+    }
+
+    public static boolean shouldAutoInstall(String tag, String attemptedTag,
+            long attemptedAt, String failedTag, long failedAt, long now) {
         if (tag == null || tag.isEmpty()) return false;
-        if (!tag.equals(attemptedTag)) return true;
-        return now - attemptedAt >= 24L * 60L * 60L * 1000L;
+        if (tag.equals(attemptedTag)
+                && now - attemptedAt < 24L * 60L * 60L * 1000L) {
+            return false;
+        }
+        if (tag.equals(failedTag)
+                && now - failedAt < 60L * 60L * 1000L) {
+            return false;
+        }
+        return true;
     }
 
     /**

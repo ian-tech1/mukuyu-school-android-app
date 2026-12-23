@@ -45,6 +45,20 @@ public final class UpdateManager {
     // easily exhausted on shared carrier NAT when every launch checks unconditionally.
     static final long CHECK_REUSE_WINDOW_MS = 15L * 60L * 1000L;
     private static final int MAX_RELEASE_PAGES = 20;
+    // Bounds for the unattended auto-update path: a malformed or
+    // compromised release asset must not OOM the app (metadata /
+    // checksum bodies are read fully into memory) or fill device
+    // storage (the APK streams to the cache directory). Both caps are
+    // far above the real release sizes (a 100-release page is ~1 MB;
+    // the universal APK is tens of MB).
+    private static final int MAX_METADATA_BYTES = 16 * 1024 * 1024;
+    private static final long MAX_APK_BYTES = 256L * 1024L * 1024L;
+    // Serialises download+verify+install across every UpdateManager
+    // instance (auto-update in MainActivity, manual install in
+    // UpdatesActivity): they share one cache file, so concurrent runs
+    // could interleave writes and install bytes other than the ones
+    // that were checksum/signature-verified.
+    private static final Object INSTALL_LOCK = new Object();
     private final Context context;
     private final SharedPreferences prefs;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
@@ -163,11 +177,19 @@ public final class UpdateManager {
      * "install unknown apps" permission must be granted once, and
      * if this app is not yet installer of record Android may show
      * one confirmation dialog (handled by InstallResultReceiver).
-     * Same tag is attempted at most once per day.
+     * Same tag is handed to the installer at most once per day;
+     * a failed download/verify retries after a short cooldown.
      */
     public void autoUpdateIfAvailable() {
         checkForUpdates(true, result -> {
             if (result == null || result.metadata == null) return;
+            // Never auto-install from the stale-cache fallback: if the
+            // fresh check failed (offline API, rate limit, yanked
+            // release) result.metadata is however old the cache is,
+            // and silently installing a superseded/yanked build is
+            // worse than waiting for the next successful check. The
+            // manual Updates screen may still offer cached metadata.
+            if (result.error != null) return;
             Metadata metadata = result.metadata;
             if (!UpdaterUtils.isUpdateAvailable(metadata.tag,
                     getInstalledVersionName(),
@@ -177,6 +199,8 @@ public final class UpdateManager {
                 if (!UpdaterUtils.shouldAutoInstall(metadata.tag,
                         prefs.getString("auto_attempted_tag", ""),
                         prefs.getLong("auto_attempted_at", 0L),
+                        prefs.getString("auto_failed_tag", ""),
+                        prefs.getLong("auto_failed_at", 0L),
                         System.currentTimeMillis())) return;
                 autoInstallInFlight = true;
             }
@@ -208,13 +232,35 @@ public final class UpdateManager {
                 }
                 return;
             }
-            prefs.edit().putString("auto_attempted_tag", metadata.tag)
-                    .putLong("auto_attempted_at",
-                            System.currentTimeMillis()).apply();
+            // Record the attempt only once the verified APK has
+            // actually been handed to PackageInstaller. Recording
+            // it before the download meant one transient network
+            // failure (or process death mid-download) blocked this
+            // release for 24h; a download/verify failure instead
+            // gets a short cooldown (see UpdaterUtils). A declined
+            // confirmation is throttled by InstallResultReceiver
+            // writing the same attempted stamp.
             downloadAndInstall(metadata, new Callback() {
                 @Override public void onResult(Result r) {
                     synchronized (UpdateManager.class) {
                         autoInstallInFlight = false;
+                    }
+                    if (r != null && r.error == null) {
+                        prefs.edit().putString("auto_attempted_tag",
+                                        metadata.tag)
+                                .putLong("auto_attempted_at",
+                                        System.currentTimeMillis())
+                                .apply();
+                    } else {
+                        android.util.Log.w("MukuyuUpdate",
+                                "Auto-update download failed: "
+                                        + (r == null ? "no result"
+                                                : r.error));
+                        prefs.edit().putString("auto_failed_tag",
+                                        metadata.tag)
+                                .putLong("auto_failed_at",
+                                        System.currentTimeMillis())
+                                .apply();
                     }
                 }
             });
@@ -226,17 +272,27 @@ public final class UpdateManager {
             callbackOnMain(callback, new Result(null, false, "Release metadata is incomplete or not HTTPS.")); return;
         }
         executor.execute(() -> {
-            try {
+            // Whole download-verify-install sequence under one lock:
+            // the bytes streamed into the PackageInstaller session
+            // must be exactly the bytes verifyApk checked, with no
+            // concurrent (manual vs auto) run rewriting latest.apk
+            // in between.
+            synchronized (INSTALL_LOCK) {
                 File apk = new File(context.getCacheDir(), "updates/latest.apk");
-                File parent = apk.getParentFile();
-                if (parent != null && !parent.exists() && !parent.mkdirs()) throw new IOException("Unable to create update cache.");
-                String publishedChecksum = downloadChecksum(metadata.checksumUrl);
-                downloadFile(metadata.apkUrl, apk, callback);
-                verifyApk(apk, publishedChecksum);
-                launchInstaller(apk);
-                callbackOnMain(callback, new Result(metadata, false, null));
-            } catch (Exception exception) {
-                callbackOnMain(callback, new Result(null, false, exception.getMessage() == null ? "Update verification failed." : exception.getMessage()));
+                try {
+                    File parent = apk.getParentFile();
+                    if (parent != null && !parent.exists() && !parent.mkdirs()) throw new IOException("Unable to create update cache.");
+                    String publishedChecksum = downloadChecksum(metadata.checksumUrl);
+                    downloadFile(metadata.apkUrl, apk, callback);
+                    verifyApk(apk, publishedChecksum);
+                    launchInstaller(apk, metadata.tag);
+                    callbackOnMain(callback, new Result(metadata, false, null));
+                } catch (Exception exception) {
+                    // Do not leave a partial/oversized/unverified APK
+                    // occupying the cache.
+                    try { if (apk.exists()) apk.delete(); } catch (Exception ignored) { }
+                    callbackOnMain(callback, new Result(null, false, exception.getMessage() == null ? "Update verification failed." : exception.getMessage()));
+                }
             }
         });
     }
@@ -420,7 +476,17 @@ public final class UpdateManager {
         return signatures[0].toByteArray();
     }
 
-    private void launchInstaller(File apk) throws IOException {
+    private void launchInstaller(File apk, String tag)
+            throws IOException {
+        // Streaming the APK into the session + fsync is tens of MB
+        // of IO: it must never run on the main thread (ANR). The
+        // only caller is downloadAndInstall's executor; fail loudly
+        // rather than freeze the UI if that ever changes.
+        if (android.os.Looper.myLooper()
+                == android.os.Looper.getMainLooper()) {
+            throw new IOException(
+                    "Installer must run off the main thread.");
+        }
         // PackageInstaller session (install-over, data preserved).
         // USER_ACTION_NOT_REQUIRED is honoured when Android allows
         // it (app is installer of record); otherwise the system
@@ -437,9 +503,10 @@ public final class UpdateManager {
                     .USER_ACTION_NOT_REQUIRED);
         }
         int sessionId = installer.createSession(params);
-        PackageInstaller.Session session =
-                installer.openSession(sessionId);
+        boolean committed = false;
+        PackageInstaller.Session session = null;
         try {
+            session = installer.openSession(sessionId);
             try (InputStream in = new BufferedInputStream(
                     new FileInputStream(apk));
                  java.io.OutputStream out = session.openWrite(
@@ -453,7 +520,8 @@ public final class UpdateManager {
             }
             Intent resultIntent = new Intent(context,
                     InstallResultReceiver.class)
-                    .setAction(InstallResultReceiver.ACTION);
+                    .setAction(InstallResultReceiver.ACTION)
+                    .putExtra(InstallResultReceiver.EXTRA_TAG, tag);
             int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= 31) {
                 flags |= android.app.PendingIntent.FLAG_MUTABLE;
@@ -462,8 +530,17 @@ public final class UpdateManager {
                     android.app.PendingIntent.getBroadcast(
                             context, sessionId, resultIntent, flags);
             session.commit(pending.getIntentSender());
+            committed = true;
         } finally {
-            session.close();
+            if (session != null) session.close();
+            if (!committed) {
+                // Abandon, don't just close: a closed-but-uncommitted
+                // session keeps its staged APK copy on disk, so
+                // repeated failed auto-installs would accumulate
+                // staged sessions and fill storage.
+                try { installer.abandonSession(sessionId); }
+                catch (Exception ignored) { }
+            }
         }
     }
 
@@ -508,7 +585,12 @@ public final class UpdateManager {
             try (InputStream input = connection.getInputStream(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[32 * 1024];
                 int count;
-                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                while ((count = input.read(buffer)) != -1) {
+                    if (output.size() + count > MAX_METADATA_BYTES) {
+                        throw new IOException("Update metadata is unexpectedly large.");
+                    }
+                    output.write(buffer, 0, count);
+                }
                 if (etagPreferenceKey != null) {
                     String etag = connection.getHeaderField("ETag");
                     if (etag != null && !etag.isEmpty()) prefs.edit().putString(etagPreferenceKey, etag).apply();
@@ -523,9 +605,16 @@ public final class UpdateManager {
         try {
             if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) throw new IOException("APK download returned HTTP " + connection.getResponseCode());
             long total = connection.getContentLengthLong(), downloaded = 0;
+            if (total > MAX_APK_BYTES) throw new IOException("Update APK is unexpectedly large.");
             try (InputStream input = new BufferedInputStream(connection.getInputStream()); FileOutputStream output = new FileOutputStream(target)) {
                 byte[] buffer = new byte[64 * 1024]; int count;
-                while ((count = input.read(buffer)) != -1) { output.write(buffer, 0, count); downloaded += count; callback.onProgress(downloaded, total); }
+                while ((count = input.read(buffer)) != -1) {
+                    downloaded += count;
+                    // Content-Length can lie or be absent; enforce
+                    // the cap on bytes actually received.
+                    if (downloaded > MAX_APK_BYTES) throw new IOException("Update APK is unexpectedly large.");
+                    output.write(buffer, 0, count); callback.onProgress(downloaded, total);
+                }
             }
         } finally { connection.disconnect(); }
     }

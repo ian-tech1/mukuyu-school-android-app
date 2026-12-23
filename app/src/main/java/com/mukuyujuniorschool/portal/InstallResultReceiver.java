@@ -9,6 +9,7 @@ import android.content.pm.PackageInstaller;
 public final class InstallResultReceiver extends BroadcastReceiver {
     public static final String ACTION =
             "com.mukuyujuniorschool.portal.INSTALL_RESULT";
+    public static final String EXTRA_TAG = "update_tag";
 
     @Override public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
@@ -29,6 +30,19 @@ public final class InstallResultReceiver extends BroadcastReceiver {
         } else {
             android.util.Log.w("MukuyuUpdate",
                     "Self-update failed status=" + status);
+            // Declined/aborted/failed at the installer: throttle
+            // this tag for a day so automatic update does not
+            // re-download and re-prompt on every launch. (Download
+            // failures never reach here; they cool down briefly.)
+            String tag = intent.getStringExtra(EXTRA_TAG);
+            if (tag != null && !tag.isEmpty()) {
+                context.getSharedPreferences("android_updater",
+                                Context.MODE_PRIVATE).edit()
+                        .putString("auto_attempted_tag", tag)
+                        .putLong("auto_attempted_at",
+                                System.currentTimeMillis())
+                        .apply();
+            }
         }
     }
 }

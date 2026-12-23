@@ -46,6 +46,20 @@ public final class PortalDesktopPolicy {
                 + ", minimum-scale=0.1, maximum-scale=5, user-scalable=yes";
     }
 
+    /**
+     * Width whose fit scale the viewport meta may pin. Normally the
+     * container/view width (meta initial-scale is the fit). When
+     * the forced 1280dp layout width is active, the View's own
+     * scaleX/scaleY is the one scale authority, so the meta must
+     * describe the 1280 canvas itself (initial-scale 1) -- pinning
+     * container/1280 in the meta as well double-scales/conflicts.
+     */
+    public static int viewportWidthDpFor(boolean forcedLayout,
+                                         int containerWidthDp) {
+        return forcedLayout ? DESKTOP_CANVAS_WIDTH_PX
+                : containerWidthDp;
+    }
+
     public static int initialScalePercentForWidthDp(int widthDp) {
         return Math.max(1, (int) Math.round(fitScaleForWidthDp(widthDp) * 100d));
     }

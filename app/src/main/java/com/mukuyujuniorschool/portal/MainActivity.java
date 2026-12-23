@@ -22,6 +22,9 @@ import android.os.Environment;
 import android.os.Message;
 import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -126,10 +129,14 @@ public class MainActivity extends Activity {
     private final java.util.WeakHashMap<WebView, ScriptHandler>
             desktopScriptHandlers = new java.util.WeakHashMap<>();
     private int desktopRecoveryStage;
-    private boolean desktopLayoutForced;
+    private volatile boolean desktopLayoutForced;
     private boolean desktopGeometryListenerInstalled;
     private boolean desktopVerifiedThisProcess;
     private long lastDesktopVerifyAt;
+    // Single pending zero-size geometry wait (see
+    // applyForcedDesktopGeometry): never a post loop.
+    private boolean forcedGeometryWaitPending;
+    private View.OnLayoutChangeListener forcedGeometryWaitListener;
     // Renderer-death recovery bookkeeping (UI thread only): a
     // bounded streak so a page that kills its renderer cannot
     // recreate/flash in a loop.
@@ -1216,6 +1223,8 @@ public class MainActivity extends Activity {
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT));
         configureWebView(replacement, true);
+        // The dead view's desktop proof does not transfer.
+        resetDesktopVerification();
         if (desktopLayoutForced) {
             // Same forced 1280 canvas as before the crash, applied
             // before load: no mobile->resize flash on recovery.
@@ -1416,14 +1425,6 @@ public class MainActivity extends Activity {
             // a WebView that rejects it still gets the desktop UA
             // string and viewport pinning.
         }
-    }
-
-    private void toggleDisplayMode() {
-        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
-            .edit().putBoolean(KEY_DESKTOP_MODE, true).apply();
-        Toast.makeText(this,
-            "Desktop view is fixed to match the school portal on a computer.",
-            Toast.LENGTH_LONG).show();
     }
 
     private void hideCustomView() {
@@ -1935,7 +1936,19 @@ public class MainActivity extends Activity {
     private void applyDesktopInitialScale(WebView view) {
         if (view == null) return;
         view.setInitialScale(PortalDesktopPolicy
-                .initialScalePercentForWidthDp(currentWidthDp(view)));
+                .initialScalePercentForWidthDp(viewportWidthDp(view)));
+    }
+
+    /**
+     * Width for viewport-meta / initial-scale purposes. Forced
+     * layout: the 1280 canvas (scale 1 in the meta; the View
+     * transform alone fits it to the container). Otherwise the
+     * view/container width, whose fit scale the meta pins.
+     */
+    private int viewportWidthDp(WebView view) {
+        boolean forced = desktopLayoutForced && view == portalWebView;
+        return PortalDesktopPolicy.viewportWidthDpFor(
+                forced, currentWidthDp(view));
     }
 
     private int currentWidthDp(View view) {
@@ -1992,7 +2005,7 @@ public class MainActivity extends Activity {
             ScriptHandler handler =
                     WebViewCompat.addDocumentStartJavaScript(view,
                             PortalDesktopPolicy.viewportScript(
-                                    currentWidthDp(view)),
+                                    viewportWidthDp(view)),
                             origins);
             desktopScriptHandlers.put(view, handler);
         } catch (Exception ignored) {
@@ -2186,7 +2199,7 @@ public class MainActivity extends Activity {
             String html = new String(body, StandardCharsets.UTF_8);
             desktopInterceptRewritten.incrementAndGet();
             String rewritten = PortalDesktopPolicy.rewriteHtmlViewport(
-                    html, currentWidthDp(view));
+                    html, viewportWidthDp(view));
             return new WebResourceResponse("text/html", "UTF-8", status,
                     "OK", headers, new java.io.ByteArrayInputStream(
                             rewritten.getBytes(StandardCharsets.UTF_8)));
@@ -2199,20 +2212,44 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** A replacement WebView / new configuration has proven
+     *  nothing yet: forget the old verification and its throttle. */
+    private void resetDesktopVerification() {
+        desktopVerifiedThisProcess = false;
+        lastDesktopVerifyAt = 0L;
+    }
+
     /** Settings can claim desktop while SW/cache/SPA still lays out
      * mobile. Verify actual innerWidth; one cache-clear reload only,
      * never loop, never during a load/POST navigation. */
+
     private void verifyDesktopInnerWidth(final WebView view,
             final String url) {
+        verifyDesktopInnerWidth(view, url, false);
+    }
+
+    private void verifyDesktopInnerWidth(final WebView view,
+            final String url, boolean bypassThrottle) {
         if (view == null || desktopVerifiedThisProcess) return;
+        // Never consume the throttle for a page that cannot be
+        // verified (config change on blank/untrusted): the next
+        // trusted pageFinished must still verify immediately.
+        if (!isTrustedUrl(url)) return;
+        if (isFinishing() || isDestroyed()) return;
         long now = System.currentTimeMillis();
-        if (now - lastDesktopVerifyAt < 10_000L) return;
+        // Stage-2 escalation re-verifies immediately: it must not
+        // be swallowed by the throttle timestamp its own stage-1
+        // verification just set.
+        if (!bypassThrottle && now - lastDesktopVerifyAt < 10_000L) return;
         lastDesktopVerifyAt = now;
         view.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
             if (view != portalWebView || !isTrustedUrl(view.getUrl())) return;
             view.evaluateJavascript(
                     PortalDesktopPolicy.desktopDiagnosticsScript(),
                     value -> {
+                        if (isFinishing() || isDestroyed()
+                                || view != portalWebView) return;
                         String diagnostics = String.valueOf(value);
                         int inner = 0;
                         try {
@@ -2265,7 +2302,7 @@ public class MainActivity extends Activity {
                             // itself (no reload needed, resize
                             // reflows CSS to desktop breakpoints).
                             forceDesktopLayoutWidth(view);
-                            verifyDesktopInnerWidth(view, url);
+                            verifyDesktopInnerWidth(view, url, true);
                         }
                     });
         }, 700);
@@ -2283,9 +2320,19 @@ public class MainActivity extends Activity {
         desktopLayoutForced = true;
         getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit()
                 .putBoolean("desktop_layout_forced", true).apply();
+        // View transform is the fit authority from now on, even
+        // before the container has a size to compute it from.
+        view.setInitialScale(100);
         applyForcedDesktopGeometry(view);
         if (desktopGeometryListenerInstalled) {
+            // Replacement WebView after render-process recovery:
+            // the listener already exists (it reads portalWebView),
+            // but this fresh view still needs its document-start
+            // script AND the responsive-viewport pin applied --
+            // skipping the pin left the replacement on the served
+            // mobile viewport until a later page event.
             installDesktopDocumentStartScript(view);
+            applyResponsiveViewport(view);
             return;
         }
         desktopGeometryListenerInstalled = true;
@@ -2304,13 +2351,40 @@ public class MainActivity extends Activity {
     }
 
     private void applyForcedDesktopGeometry(WebView view) {
+        if (isFinishing() || isDestroyed()) return;
         if (webContainer == null || view == null
                 || view != portalWebView
                 || view.getParent() != webContainer) return;
         int containerW = webContainer.getWidth();
         int containerH = webContainer.getHeight();
         if (containerW <= 0 || containerH <= 0) {
-            webContainer.post(() -> applyForcedDesktopGeometry(view));
+            // Wait for the layout that gives the container a size.
+            // The old unconditional post() re-ran immediately while
+            // still zero-size: a busy UI-thread loop until layout
+            // (and forever if the container stayed hidden). One
+            // pending layout listener only; it removes itself,
+            // re-checks destroyed, and fits the CURRENT portal
+            // WebView (the captured one may have been replaced).
+            if (forcedGeometryWaitPending) return;
+            forcedGeometryWaitPending = true;
+            forcedGeometryWaitListener =
+                    new View.OnLayoutChangeListener() {
+                        @Override public void onLayoutChange(View v,
+                                int l, int t, int r, int b,
+                                int ol, int ot, int orr, int ob) {
+                            if (r - l <= 0 || b - t <= 0) return;
+                            webContainer.removeOnLayoutChangeListener(
+                                    forcedGeometryWaitListener);
+                            forcedGeometryWaitListener = null;
+                            forcedGeometryWaitPending = false;
+                            if (isFinishing() || isDestroyed()) return;
+                            if (portalWebView != null) {
+                                applyForcedDesktopGeometry(portalWebView);
+                            }
+                        }
+                    };
+            webContainer.addOnLayoutChangeListener(
+                    forcedGeometryWaitListener);
             return;
         }
         float density = getResources().getDisplayMetrics().density;
@@ -2346,7 +2420,12 @@ public class MainActivity extends Activity {
         // (commit-visible, rotation) updates the pinned width
         // without stacking observers or a stale closure. No narrow
         // redesign.
-        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(desktopLayoutForced && webContainer != null ? currentWidthDp(webContainer) : currentWidthDp(view)), null);
+        // Forced layout: meta describes the 1280 canvas at scale 1
+        // and the View transform is the sole fit authority; using
+        // the container width here pinned a second, conflicting
+        // initial-scale inside the already-scaled view.
+        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(
+                viewportWidthDp(view)), null);
     }
 
     /** Applies only inside the native app; normal browser/PWA behavior is unchanged. */
@@ -2874,9 +2953,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Fullscreen toggle restored without the removed bottom bar:
+    // it lives in the options menu (Menu key / openOptionsMenu),
+    // mirroring the offline drawer's Full screen row.
+    private static final int MENU_FULLSCREEN = 7001;
+
+    @Override public boolean onCreateOptionsMenu(Menu menu) {
+        menu.add(0, MENU_FULLSCREEN, 0,
+                fullscreen ? "Exit full screen" : "Full screen");
+        return true;
+    }
+
+    @Override public boolean onPrepareOptionsMenu(Menu menu) {
+        MenuItem item = menu.findItem(MENU_FULLSCREEN);
+        if (item != null) {
+            item.setTitle(fullscreen
+                    ? "Exit full screen" : "Full screen");
+        }
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == MENU_FULLSCREEN) {
+            setFullscreen(!fullscreen);
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_MENU
+                && event.getAction() == KeyEvent.ACTION_DOWN) {
+            openOptionsMenu();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     private void setFullscreen(boolean enabled) {
         fullscreen = enabled;
         topBar.setVisibility(View.GONE);
+        invalidateOptionsMenu();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
@@ -2897,8 +3014,17 @@ public class MainActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         } else {
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            // Restore the full configureSystemBars flag set, not
+            // just LAYOUT_STABLE, or pre-API-30 devices keep stale
+            // insets padding and clip the portal header/drawer.
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
+        if (appRoot != null) appRoot.requestApplyInsets();
+        // Container size changed: refit desktop geometry/viewport.
+        if (portalWebView != null) postDesktopRefit(portalWebView);
     }
 
     private void loadPortalHome() {
@@ -3724,6 +3850,14 @@ public class MainActivity extends Activity {
         // split-screen).
         postDesktopRefit(portalWebView);
         postDesktopRefit(popupWebView);
+        // New width/orientation/density: previous innerWidth proof
+        // (and its throttle) no longer applies. Re-verify the live
+        // page; recovery stages stay bounded as before.
+        resetDesktopVerification();
+        if (portalWebView != null && mainFrameLoadingUrl == null) {
+            verifyDesktopInnerWidth(portalWebView,
+                    portalWebView.getUrl());
+        }
     }
 
     @Override
