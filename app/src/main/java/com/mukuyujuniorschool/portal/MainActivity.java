@@ -390,6 +390,24 @@ public class MainActivity extends Activity {
         portalWebView.setBackgroundColor(STABLE_BACKGROUND);
         loadingOverlay.setBackgroundColor(STABLE_BACKGROUND);
         offlinePanel.setBackgroundColor(STABLE_BACKGROUND);
+        // Refit forced desktop geometry on every container resize:
+        // insets/keyboard/rotation changing container height after
+        // geometry was computed left a cream blank strip below.
+        webContainer.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, orr, ob) -> {
+                    if (desktopLayoutForced && portalWebView != null
+                            && PortalDesktopPolicy
+                                .shouldRefitForContainerChange(
+                                    orr - ol, ob - ot, r - l, b - t)) {
+                        v.post(() -> {
+                            if (desktopLayoutForced
+                                    && portalWebView != null
+                                    && !isFinishing() && !isDestroyed()) {
+                                applyForcedDesktopGeometry(portalWebView);
+                            }
+                        });
+                    }
+                });
         offlineMessage = findViewById(R.id.offline_message);
         connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
@@ -2735,8 +2753,12 @@ public class MainActivity extends Activity {
             // short body left the bottom half cream/blank.
             + "html,body{min-height:100%!important;}"
             + "body{min-height:100dvh;overflow-x:auto!important;}"
-            + "[role=dialog],dialog,.modal,.modal-dialog,.drawer,[class*=modal],[class*=drawer],[class*=popover]{"
+            + "[role=dialog],dialog,.modal,.modal-dialog,[class*=modal],[class*=popover]{"
             + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow:auto!important;}"
+            // Drawer like website (360 CSS px max, never most of
+            // the screen); splash fills viewport, not cropped.
+            + "aside,.drawer,[class*=drawer],[class*=sidebar]{box-sizing:border-box!important;max-width:min(360px,88vw)!important;}"
+            + "[class*=splash],[class*=landing],[class*=hero]{min-height:100dvh!important;max-width:100vw!important;overflow:hidden!important;}"
             + "#offline-cache-panel{position:fixed!important;right:max(12px,env(safe-area-inset-right))!important;top:max(64px,calc(env(safe-area-inset-top) + 56px))!important;bottom:auto!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 88px - env(safe-area-inset-bottom))!important;overflow-y:auto!important;overscroll-behavior:contain!important;}"
             + "[role=dialog] button,dialog button,.modal button,.drawer button{max-width:100%;}"
             + "';(document.head||document.documentElement).appendChild(style);}"

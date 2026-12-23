@@ -584,6 +584,25 @@ public final class PortalDesktopPolicy {
         // strip (or worse, half-height page) below the portal.
         return (int) Math.ceil(containerHeightPx / scale);
     }
+    /** Refit forced geometry whenever the container itself resizes
+     *  (insets/keyboard/rotation/top-bar): geometry computed for a
+     *  shorter container left a ~25% cream blank below the page. */
+    public static boolean shouldRefitForContainerChange(
+            int oldW, int oldH, int newW, int newH) {
+        return newW > 0 && newH > 0 && (newW != oldW || newH != oldH);
+    }
+    /** Scaled visual height must cover the whole container. */
+    public static int scaledVisualHeightPx(int containerHeightPx,
+            float scale) {
+        return (int) Math.ceil(
+                desktopLayoutHeightPx(containerHeightPx, scale) * scale);
+    }
+    /** Offline drawer mirrors website: at most 320dp, never more
+     *  than 88% of the screen (360dp filled a 360dp phone). */
+    public static int offlineDrawerWidthDp(int screenWidthDp) {
+        if (screenWidthDp <= 0) return 320;
+        return Math.min(320, (int) Math.floor(screenWidthDp * 0.88f));
+    }
 
     /** Foreground idle time before auto offline setup may open. */
     public static final long OFFLINE_SETUP_IDLE_MS = 45_000L;
