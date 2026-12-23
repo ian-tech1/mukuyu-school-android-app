@@ -545,8 +545,11 @@ public final class PortalDesktopPolicyTest {
                 .shouldHideLoadingOverlay(true, 20, 20));
         assertFalse(PortalDesktopPolicy.blankPageWatchdogExpired(39));
         assertTrue(PortalDesktopPolicy.blankPageWatchdogExpired(40));
-        assertTrue(PortalDesktopPolicy.meaningfulContentScript()
+        // Watchdog probe must not force full-page innerText layout.
+        assertFalse(PortalDesktopPolicy.meaningfulContentScript()
                 .contains("innerText"));
+        assertTrue(PortalDesktopPolicy.meaningfulContentScript()
+                .contains("textContent"));
         // Grey Overview frame: full DOM exists, only tabs/Music
         // painted -- total element count must not pass watchdog.
         assertTrue(PortalDesktopPolicy.meaningfulContentScript()
@@ -585,6 +588,58 @@ public final class PortalDesktopPolicyTest {
         // Identity runs at document-start as part of viewport pin.
         assertTrue(PortalDesktopPolicy.viewportScript(360)
                 .startsWith(identity));
+    }
+
+    @Test
+    public void greyScreenRegressionBoundaries() {
+        // Raster area: physical 1080 canvas, never density-scaled.
+        // 720x1400 phone -> 1080x2100, ~1/4 of old 2160x4200.
+        assertEquals(1080L * 2100L,
+                PortalDesktopPolicy.desktopRasterAreaPx(720, 1400));
+        assertTrue(PortalDesktopPolicy.desktopRasterAreaPx(720, 1400) * 3
+                < 2160L * 4200L);
+        // Landscape/desktop container: no downscale, area bounded.
+        assertEquals(1080L * 720L,
+                PortalDesktopPolicy.desktopRasterAreaPx(1600, 720));
+        assertEquals(0L, PortalDesktopPolicy.desktopRasterAreaPx(0, 1400));
+        assertEquals(0L, PortalDesktopPolicy.desktopRasterAreaPx(720, 0));
+        // Watchdog counts only visible, capped-scan elements.
+        String script = PortalDesktopPolicy.meaningfulContentScript();
+        assertTrue(script.contains("i<400"));
+        assertTrue(script.contains("r.width>2&&r.height>2"));
+        assertTrue(script.contains("r.bottom>0&&r.right>0"));
+        assertTrue(script.contains("r.top<vh&&r.left<vw"));
+        assertTrue(script.contains("textContent"));
+        assertTrue(script.contains("{\"text\":0,\"elements\":0}"));
+        // Overlay boundary: 19 is grey/unproven, 20+20 may hide.
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 19, 20));
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 20, 19));
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, -1, -1));
+        // Renderer-gone exact window boundary accumulates; past resets.
+        assertEquals(2, PortalDesktopPolicy.renderProcessGoneStreak(
+                1, PortalDesktopPolicy.RENDER_PROCESS_GONE_WINDOW_MS));
+        assertEquals(1, PortalDesktopPolicy.renderProcessGoneStreak(
+                1, PortalDesktopPolicy.RENDER_PROCESS_GONE_WINDOW_MS + 1));
+        assertEquals(1, PortalDesktopPolicy
+                .renderProcessGoneStreak(-2, 0L));
+        assertFalse(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(-1));
+        assertTrue(PortalDesktopPolicy.shouldRecreateAfterRenderProcessGone(
+                PortalDesktopPolicy.RENDER_PROCESS_GONE_MAX_RECREATE));
+        assertFalse(PortalDesktopPolicy.shouldRecreateAfterRenderProcessGone(
+                PortalDesktopPolicy.RENDER_PROCESS_GONE_MAX_RECREATE + 1));
+        // Forced persist/rollback are opposites on paint proof.
+        assertFalse(PortalDesktopPolicy
+                .shouldRollbackForcedDesktopLayout(false, false));
+        assertFalse(PortalDesktopPolicy
+                .shouldRollbackForcedDesktopLayout(true, true));
+        assertTrue(PortalDesktopPolicy
+                .shouldRollbackForcedDesktopLayout(true, false));
+        assertFalse(PortalDesktopPolicy
+                .shouldPersistForcedDesktopLayout(true, false));
     }
 
     @Test
