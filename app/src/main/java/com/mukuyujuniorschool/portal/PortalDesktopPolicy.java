@@ -908,6 +908,67 @@ public final class PortalDesktopPolicy {
             + "{childList:true,subtree:true});})()";
     }
 
+    /**
+     * Online drawer fallback tab (Ian 2026-12-23): clone the
+     * portal drawer's Settings row as "Download / update app"
+     * directly under the dashboard tabs, opening the native
+     * UpdatesActivity (manual check/download/install) if
+     * automatic update does not run. Capability is the existing
+     * per-document bridge capability, JSON-quoted by the caller;
+     * the native side revalidates it and the trusted page.
+     * Throttled observer re-adds the row after SPA re-renders.
+     */
+    public static String updatesDrawerTabScript(String quotedCapability) {
+        return "(function(){"
+            + "if(window.__mukuyuUpdatesTab){window.__mukuyuUpdatesTab();return;}"
+            + "var capability=" + quotedCapability + ";"
+            + "function txt(e){return (e.textContent||'').trim()"
+            + ".replace(/\\s+/g,' ');}"
+            + "function add(){"
+            + "if(document.getElementById('mukuyu-download-update-tab'))return;"
+            + "var nodes=document.querySelectorAll('button,a,[role=button]');"
+            + "var settings=null;"
+            + "for(var i=0;i<nodes.length&&!settings;i++){"
+            + "if(txt(nodes[i])!=='Settings')continue;"
+            + "var p=nodes[i];"
+            + "for(var d=0;d<8&&p;d++,p=p.parentElement){"
+            + "var t=p.textContent||'';"
+            + "if(/(Overview|My results)/.test(t)"
+            + "&&/(Sign out|Settings)/.test(t)){settings=nodes[i];break;}}}"
+            + "if(!settings||!settings.parentNode)return;"
+            + "var row=settings.cloneNode(true);"
+            + "row.id='mukuyu-download-update-tab';"
+            + "row.removeAttribute('aria-current');"
+            + "row.removeAttribute('href');"
+            + "if(row.className&&typeof row.className==='string')"
+            + "row.className=row.className.split(/\\s+/).filter("
+            + "function(c){return !/(active|selected|current)/i.test(c);})"
+            + ".join(' ');"
+            + "var walker=document.createTreeWalker(row,NodeFilter.SHOW_TEXT);"
+            + "var replaced=false,node;"
+            + "while((node=walker.nextNode())){"
+            + "if(!replaced&&/Settings/.test(node.nodeValue)){"
+            + "node.nodeValue=node.nodeValue.replace('Settings',"
+            + "'Download / update app');replaced=true;}"
+            + "else if(/^\\s*\\d+\\s*$/.test(node.nodeValue))"
+            + "node.nodeValue='';}"
+            + "if(!replaced)row.textContent='Download / update app';"
+            + "row.setAttribute('aria-label','Download / update app');"
+            + "row.addEventListener('click',function(e){"
+            + "e.preventDefault();e.stopPropagation();"
+            + "if(window.MukuyuDownloads&&window.MukuyuDownloads.openUpdates)"
+            + "window.MukuyuDownloads.openUpdates(capability);},true);"
+            + "settings.parentNode.insertBefore(row,settings.nextSibling);}"
+            + "window.__mukuyuUpdatesTab=add;add();"
+            + "if(window.MutationObserver){var pending=false;"
+            + "new MutationObserver(function(){"
+            + "if(pending||document.getElementById("
+            + "'mukuyu-download-update-tab'))return;"
+            + "pending=true;setTimeout(function(){pending=false;add();},800);"
+            + "}).observe(document.documentElement,"
+            + "{childList:true,subtree:true});}})()";
+    }
+
     public static String loginFormVisibilityScript() {
         return "(function(){if(window.__mukuyuLoginCentered)return;"
             + "var p=document.querySelector('input[type=password]');"

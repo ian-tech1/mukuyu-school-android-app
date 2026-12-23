@@ -1224,6 +1224,7 @@ public class MainActivity extends Activity {
                         PortalDesktopPolicy.videoInlineScript(), null);
                 injectNativeAndroidPresentation(view);
                 injectBlobDownloadHook(view);
+                injectUpdatesDrawerTab(view);
                 injectWorkspaceCacheBridge(view);
             }
         }
@@ -2172,6 +2173,16 @@ public class MainActivity extends Activity {
         startActivity(intent);
     }
 
+    /** Adds the Download / update app tab under the online
+     *  dashboard drawer tabs (after Settings). */
+    private void injectUpdatesDrawerTab(WebView view) {
+        String capability = downloadBridgeCapability;
+        if (view != portalWebView || capability == null
+                || !isTrustedUrl(view.getUrl())) return;
+        view.evaluateJavascript(PortalDesktopPolicy
+                .updatesDrawerTabScript(JSONObject.quote(capability)), null);
+    }
+
     private void injectBlobDownloadHook(WebView view) {
         String capability = downloadBridgeCapability;
         if (view != portalWebView || capability == null || !isTrustedUrl(view.getUrl())) return;
@@ -2182,6 +2193,7 @@ public class MainActivity extends Activity {
             + "for(var i=0;i<methods.length;i++){(function(k){if(typeof nativeBridge[k]==='function')facade[k]=function(){return nativeBridge[k].apply(nativeBridge,arguments)}})(methods[i])}"
             + "facade.showMessage=function(message){return nativeBridge.showMessage(capability,message)};"
             + "facade.getInstallationId=function(){return nativeBridge.getInstallationId(capability)};"
+            + "facade.openUpdates=function(){return nativeBridge.openUpdates(capability)};"
             + "facade.saveBase64=function(name,mime,encoded){if(typeof encoded!=='string'||encoded.length>" + MAX_DATA_URL_ENCODED_CHARS + "){facade.showMessage('The generated file exceeds the safe mobile size limit.');return false}"
             + "var type=mime||'application/octet-stream',url='data:'+type+';base64,'+encoded,reservation=nativeBridge.reserveInlineBlobFetch(capability,url);"
             + "if(!reservation){facade.showMessage('The generated file could not be prepared for saving.');return false}fetchGenerated(url,name||'Mukuyu-download',type,reservation);return true};"
@@ -2937,6 +2949,16 @@ public class MainActivity extends Activity {
             return url;
         }
 
+        /** Drawer "Download / update app" tab: manual fallback. */
+        @JavascriptInterface
+        public boolean openUpdates(String capability) {
+            if (!isValidDownloadBridgeCall(capability)) return false;
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) openUpdatePage();
+            });
+            return true;
+        }
+
         @JavascriptInterface
         public void showMessage(String capability, String message) {
             if (!isValidDownloadBridgeCall(capability) || message == null) return;
@@ -3313,10 +3335,12 @@ public class MainActivity extends Activity {
     // it lives in the options menu (Menu key / openOptionsMenu),
     // mirroring the offline drawer's Full screen row.
     private static final int MENU_FULLSCREEN = 7001;
+    private static final int MENU_UPDATES = 7002;
 
     @Override public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, MENU_FULLSCREEN, 0,
                 fullscreen ? "Exit full screen" : "Full screen");
+        menu.add(0, MENU_UPDATES, 1, "Download / update app");
         return true;
     }
 
@@ -3332,6 +3356,10 @@ public class MainActivity extends Activity {
     @Override public boolean onOptionsItemSelected(MenuItem item) {
         if (item.getItemId() == MENU_FULLSCREEN) {
             setFullscreen(!fullscreen);
+            return true;
+        }
+        if (item.getItemId() == MENU_UPDATES) {
+            openUpdatePage();
             return true;
         }
         return super.onOptionsItemSelected(item);
