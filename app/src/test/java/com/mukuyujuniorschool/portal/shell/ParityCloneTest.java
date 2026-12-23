@@ -137,6 +137,60 @@ public final class ParityCloneTest {
                 "header.addView(headerModule, moduleParams);"));
         assertFalse("header must not hide pills in a scroller",
                 header.contains("HorizontalScrollView"));
+        // Phone module label is weighted (bounded) so its
+        // ellipsize engages instead of clipping off-screen.
+        assertTrue(header.contains(
+                "moduleRow.addView(headerModule, PortalUi.weighted());"));
+    }
+
+    @Test public void offlineSetupDeferralLifecycle()
+            throws Exception {
+        String main = source("app/src/main/java/com/"
+                + "mukuyujuniorschool/portal/MainActivity.java");
+        // onStop removes the deferred callback; onResume resets
+        // idle and reschedules a kept pending deferral.
+        int stop = main.indexOf("protected void onStop()");
+        assertTrue(stop >= 0);
+        assertTrue(main.substring(stop,
+                main.indexOf("private void schedulePeriodicSyncIfEnrolled",
+                        stop)).contains(
+                "updateHandler.removeCallbacks(deferredAutoInitSetup);"));
+        int resume = main.indexOf("protected void onResume()");
+        assertTrue(resume >= 0);
+        String resumed = main.substring(resume,
+                main.indexOf("protected void onPause()", resume));
+        assertTrue(resumed.contains("noteUserInteraction();"));
+        assertTrue(resumed.contains(
+                "if (pendingAutoInitAccountId != null) {"));
+        assertTrue(resumed.contains(
+                "scheduleDeferredAutoInitSetup();"));
+        // Manual open cancels the pending automatic open.
+        int open = main.indexOf("private void openOfflineSetup()");
+        assertTrue(open >= 0);
+        assertTrue(main.substring(open,
+                main.indexOf("private void cancelDeferredAutoInitSetup",
+                        open)).contains(
+                "cancelDeferredAutoInitSetup();"));
+        // Touch, keyboard and generic interaction reset idle.
+        assertTrue(main.contains(
+                "public void onUserInteraction()"));
+        int key = main.indexOf(
+                "public boolean dispatchKeyEvent(KeyEvent event)");
+        assertTrue(key >= 0);
+        assertTrue(main.substring(key, key + 400)
+                .contains("noteUserInteraction();"));
+        // Stale account: a different detected account cancels the
+        // pending deferral, and the runnable re-checks at fire.
+        assertTrue(main.contains("latestDetectedAccountId"));
+        assertTrue(main.contains(
+                "!accountId.equals(latestDetectedAccountId)"));
+        // Setup is singleTop in the manifest.
+        String manifest = source("app/src/main/AndroidManifest.xml");
+        int setup = manifest.indexOf(
+                ".provisioning.OfflineSetupActivity");
+        assertTrue(setup >= 0);
+        assertTrue(manifest.substring(setup, setup + 500)
+                .contains("android:launchMode=\"singleTop\""));
     }
 
     @Test public void noRawDialogsInParityScreensOrLearners()

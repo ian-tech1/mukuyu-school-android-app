@@ -378,6 +378,16 @@ public final class FirstSyncCoordinator {
         enrolment.enrolledAt = SyncTime.nowIso();
         enrolment.revokedAt = null;
         db.syncDao().upsertDeviceEnrolment(enrolment);
+        // Single active account per device: enrolling this account
+        // revokes every other account's enrolment, so background
+        // sync can never pick a previous account's token/outbox.
+        // Their structured rows and queued work are preserved, just
+        // not synced until that account re-enrols.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "UPDATE device_enrolment SET revoked_at = ?"
+                        + " WHERE account_id <> ?"
+                        + " AND revoked_at IS NULL",
+                new Object[]{SyncTime.nowIso(), accountId});
 
         AccountProfileEntity profile = new AccountProfileEntity();
         profile.id = accountId;

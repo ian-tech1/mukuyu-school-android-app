@@ -90,4 +90,9 @@ public interface MarksDao {
             String learnerId, String yearId, String termId);
     @Query("SELECT * FROM marks WHERE account_id = :accountId AND is_tombstone = 0")
     List<MarkEntity> marks(String accountId);
+    /** Periods with recorded scores, for the shared period fallback. */
+    @Query("SELECT DISTINCT year_id, term_id FROM marks "
+        + "WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "AND score IS NOT NULL")
+    List<MarkPeriodRow> markPeriods(String accountId);
 }

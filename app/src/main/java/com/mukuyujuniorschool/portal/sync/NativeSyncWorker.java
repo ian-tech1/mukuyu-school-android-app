@@ -172,8 +172,18 @@ public final class NativeSyncWorker extends Worker {
             if (enrolment == null) {
                 android.database.Cursor cursor = db.getOpenHelper()
                         .getWritableDatabase().query(
+                                // Single active account: newest
+                                // unrevoked enrolment wins. Bare
+                                // LIMIT 1 picked an arbitrary (stale)
+                                // account after an account switch and
+                                // synced its outbox under the wrong
+                                // session. Legacy multi-enrolment
+                                // rows self-heal at next enrolment,
+                                // which revokes the others.
                                 "SELECT account_id FROM device_enrolment"
-                                        + " WHERE revoked_at IS NULL LIMIT 1",
+                                        + " WHERE revoked_at IS NULL"
+                                        + " ORDER BY enrolled_at DESC,"
+                                        + " account_id LIMIT 1",
                                 new Object[0]);
                 try {
                     if (cursor.moveToFirst()) {

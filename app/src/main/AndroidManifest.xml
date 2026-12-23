@@ -49,6 +49,7 @@
             android:name=".provisioning.OfflineSetupActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
             android:exported="false"
+            android:launchMode="singleTop"
             android:screenOrientation="unspecified" />
         <activity
             android:name=".shell.NativeShellActivity"

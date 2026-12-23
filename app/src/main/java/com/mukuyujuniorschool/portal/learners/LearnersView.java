@@ -55,6 +55,10 @@ public final class LearnersView extends ScrollView {
         void onRestoreArchived(String learnerId);
         /** Portal archived card: reload archived list from device. */
         void onRefreshArchived(String query);
+        /** Next roster page (same query/filters). */
+        void onLoadMore();
+        /** Next archived page (same archived query). */
+        void onLoadMoreArchived(String query);
     }
 
     /** Honest online-only copy for logins/reset (never faked offline). */
@@ -101,6 +105,8 @@ public final class LearnersView extends ScrollView {
     private String lastYearSelection = LearnerYearFilter.ALL_YEARS;
     private List<LearnerRepository.Summary> lastResults =
             new ArrayList<LearnerRepository.Summary>();
+    private int resultsTotal = -1;
+    private int archivedTotal = -1;
     private boolean bindingFilters;
     private final Button autoCreateButton;
     private final LinearLayout promoteCard;
@@ -196,7 +202,18 @@ public final class LearnersView extends ScrollView {
                     @Override public void onItemSelected(
                             android.widget.AdapterView<?> parent, View view,
                             int position, long id) {
-                        if (!bindingFilters) renderResults();
+                        if (bindingFilters) return;
+                        // Grade/Stream filter in the repository query
+                        // (like Year): filtering only the loaded page
+                        // hid learners beyond the first 50, and the
+                        // stream label ("Grade - Stream") never equals
+                        // a summary stream name anyway.
+                        if (listener != null) {
+                            listener.onSearch(
+                                    searchField.getText().toString());
+                        } else {
+                            renderResults();
+                        }
                     }
                     @Override public void onNothingSelected(
                             android.widget.AdapterView<?> parent) { }
@@ -651,9 +668,39 @@ public final class LearnersView extends ScrollView {
 
     /** Archived learners on this device, with portal Restore rows. */
     public void showArchived(List<LearnerRepository.Summary> archived) {
+        showArchived(archived, archived == null ? 0 : archived.size());
+    }
+
+    public void showArchived(List<LearnerRepository.Summary> archived,
+                             int total) {
         lastArchived = archived == null
-                ? new ArrayList<LearnerRepository.Summary>() : archived;
-        archivedCount.setText(lastArchived.size() + " archived");
+                ? new ArrayList<LearnerRepository.Summary>()
+                : new ArrayList<LearnerRepository.Summary>(archived);
+        archivedTotal = total;
+        renderArchived();
+    }
+
+    /** Append the next archived page; duplicates by id are dropped. */
+    public void appendArchived(List<LearnerRepository.Summary> page,
+                               int total) {
+        archivedTotal = total;
+        if (page != null) {
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            for (LearnerRepository.Summary row : lastArchived) {
+                seen.add(row.id);
+            }
+            for (LearnerRepository.Summary row : page) {
+                if (seen.add(row.id)) lastArchived.add(row);
+            }
+        }
+        renderArchived();
+    }
+
+    private void renderArchived() {
+        archivedCount.setText(archivedTotal > lastArchived.size()
+                ? lastArchived.size() + " of " + archivedTotal
+                        + " archived"
+                : lastArchived.size() + " archived");
         archivedColumn.removeAllViews();
         if (lastArchived.isEmpty()) {
             TextView empty = PortalUi.muted(getContext(),
@@ -696,6 +743,20 @@ public final class LearnersView extends ScrollView {
             row.addView(restore);
             archivedColumn.addView(row);
         }
+        if (archivedTotal > lastArchived.size()) {
+            Button more = PortalUi.secondaryButton(getContext(),
+                    "Show more archived (" + lastArchived.size()
+                            + " of " + archivedTotal + ")");
+            more.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (listener != null) {
+                        listener.onLoadMoreArchived(
+                                archivedSearchField.getText().toString());
+                    }
+                }
+            });
+            archivedColumn.addView(more);
+        }
     }
 
     /** Clear bulk selection after a bulk move/archive. */
@@ -736,14 +797,49 @@ public final class LearnersView extends ScrollView {
     }
 
     public void showResults(List<LearnerRepository.Summary> results) {
+        showResults(results, results == null ? 0 : results.size());
+    }
+
+    public void showResults(List<LearnerRepository.Summary> results,
+                            int total) {
         lastResults = results == null
-                ? new ArrayList<LearnerRepository.Summary>() : results;
+                ? new ArrayList<LearnerRepository.Summary>()
+                : new ArrayList<LearnerRepository.Summary>(results);
+        resultsTotal = total;
         if (!explicitYearOptions) {
             // Host did not supply roster-wide options: derive them
             // from what is loaded rather than offering nothing.
             applyYearOptions(LearnerYearFilter.options(lastResults));
         }
         renderResults();
+    }
+
+    /** Append the next roster page; duplicates by id are dropped. */
+    public void appendResults(List<LearnerRepository.Summary> page,
+                              int total) {
+        resultsTotal = total;
+        if (page != null) {
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            for (LearnerRepository.Summary row : lastResults) {
+                seen.add(row.id);
+            }
+            for (LearnerRepository.Summary row : page) {
+                if (seen.add(row.id)) lastResults.add(row);
+            }
+        }
+        renderResults();
+    }
+
+    /** Selected Grade filter id, or null for All grades. */
+    public String selectedGradeId() {
+        Option option = selected(grades, filterGradeSpinner);
+        return option == null ? null : option.id;
+    }
+
+    /** Selected Stream filter id, or null for All streams. */
+    public String selectedStreamId() {
+        Option option = selected(streams, filterStreamSpinner);
+        return option == null ? null : option.id;
     }
 
     /** Currently selected Year entry (LearnerYearFilter values). */
@@ -778,27 +874,16 @@ public final class LearnersView extends ScrollView {
         Object yearItem = filterYearSpinner.getSelectedItem();
         String yearFilter = yearItem == null
                 ? LearnerYearFilter.ALL_YEARS : yearItem.toString();
-        String gradeFilter = filterLabel(filterGradeSpinner, "All grades");
-        String streamFilter = filterLabel(filterStreamSpinner, "All streams");
+        // Year/Grade/Stream were applied in the repository query;
+        // re-filtering the loaded page here would hide rows again.
+        boolean gradeFilter = selectedGradeId() != null;
+        boolean streamFilter = selectedStreamId() != null;
         List<LearnerRepository.Summary> results =
-                new ArrayList<LearnerRepository.Summary>();
-        for (LearnerRepository.Summary summary : lastResults) {
-            if (!LearnerYearFilter.matches(summary, yearFilter)) {
-                continue;
-            }
-            if (gradeFilter != null && !gradeFilter.equals(summary.gradeName)) {
-                continue;
-            }
-            if (streamFilter != null
-                    && !streamFilter.equals(summary.streamName)) {
-                continue;
-            }
-            results.add(summary);
-        }
+                new ArrayList<LearnerRepository.Summary>(lastResults);
         resultsColumn.removeAllViews();
         if (results.isEmpty()) {
             boolean filtered = !LearnerYearFilter.ALL_YEARS.equals(yearFilter)
-                    || gradeFilter != null || streamFilter != null;
+                    || gradeFilter || streamFilter;
             TextView empty = PortalUi.muted(getContext(),
                     filtered
                             ? "No learners match the Year, Grade and "
@@ -954,8 +1039,13 @@ public final class LearnersView extends ScrollView {
                 android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         resultsColumn.addView(tableScroll);
         TextView count = PortalUi.muted(getContext(),
-                results.size() + (results.size() == 1 ? " learner" : " learners")
-                        + " shown. Scroll the table sideways for all columns. "
+                (resultsTotal > results.size()
+                        ? results.size() + " of " + resultsTotal
+                                + " learners shown. "
+                        : results.size()
+                                + (results.size() == 1 ? " learner"
+                                        : " learners") + " shown. ")
+                        + "Scroll the table sideways for all columns. "
                         + (LearnerYearFilter.ALL_YEARS.equals(yearFilter)
                                 ? ""
                                 : "Year here is the entry cohort saved on "
@@ -966,6 +1056,17 @@ public final class LearnersView extends ScrollView {
         count.setTextSize(12);
         PortalUi.topMargin(count, 8);
         resultsColumn.addView(count);
+        if (resultsTotal > lastResults.size()) {
+            Button more = PortalUi.secondaryButton(getContext(),
+                    "Show more learners (" + lastResults.size()
+                            + " of " + resultsTotal + ")");
+            more.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (listener != null) listener.onLoadMore();
+                }
+            });
+            resultsColumn.addView(more);
+        }
     }
 
     /**

@@ -202,6 +202,52 @@ public final class LearnerRepositoryInstrumentedTest {
     }
 
     @Test
+    public void paginationCoversWholeRosterAndArchived() {
+        // 60 more active in West + 55 archived: beyond one 50 page.
+        for (int i = 0; i < 60; i++) {
+            LearnerEntity row = new LearnerEntity();
+            row.id = "w" + i;
+            row.fullName = String.format("WEST LEARNER %02d", i);
+            row.admissionNumber = "MKS-W-" + i; row.gender = "MALE";
+            row.gradeId = "g1"; row.streamId = "st2";
+            row.status = "active"; meta(row);
+            db.learnerDao().upsertLearner(row);
+        }
+        for (int i = 0; i < 55; i++) {
+            LearnerEntity row = new LearnerEntity();
+            row.id = "arch" + i;
+            row.fullName = String.format("ARCHIVED LEARNER %02d", i);
+            row.admissionNumber = "MKS-A-" + i; row.gender = "FEMALE";
+            row.gradeId = "g1"; row.streamId = "st1";
+            row.status = "archived"; meta(row);
+            db.learnerDao().upsertLearner(row);
+        }
+        // Another account's rows never leak into search/counts.
+        LearnerEntity other = new LearnerEntity();
+        other.id = "other1"; other.fullName = "WEST LEARNER OTHER";
+        other.admissionNumber = "MKS-X-1"; other.gender = "MALE";
+        other.gradeId = "g1"; other.streamId = "st2";
+        other.status = "active"; meta(other);
+        other.accountId = "usr_other";
+        db.learnerDao().upsertLearner(other);
+
+        assertEquals(60, repository.countSearch("", null, "g1", "st2"));
+        assertEquals(50, repository.search("", null, "g1", "st2",
+                50, 0).size());
+        assertEquals(10, repository.search("", null, "g1", "st2",
+                50, 50).size());
+        assertEquals(61, repository.countSearch("", null, null, null));
+
+        AccountProfileEntity account = new AccountProfileEntity();
+        account.id = ACCOUNT; account.fullName = "Teacher One";
+        account.role = "super_admin"; meta(account);
+        db.accountDao().upsertAccountProfile(account);
+        assertEquals(55, repository.countArchived(""));
+        assertEquals(50, repository.archivedLearners("", 50, 0).size());
+        assertEquals(5, repository.archivedLearners("", 50, 50).size());
+    }
+
+    @Test
     public void disabledFlagRefusesWrites() throws Exception {
         LearnerRepository disabled = new LearnerRepository(
                 db, ACCOUNT, "school1", LearnerFlags.disabled());

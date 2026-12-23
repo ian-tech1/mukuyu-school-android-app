@@ -35,6 +35,8 @@ public final class ReportFileActionsTest {
         assertEquals("text/csv", ReportFileActions.mimeForFile(new File("merit.csv")));
         assertTrue(ReportFileActions.mimeForFile(new File("merit.xlsx")).contains("spreadsheetml"));
         assertEquals("application/pdf", ReportFileActions.mimeForFile(new File("card.pdf")));
+        assertEquals("application/octet-stream",
+                ReportFileActions.mimeForFile(new File("notes.txt")));
     }
     @Test public void printPageRangesExpandClampAndDedupe() {
         assertEquals(java.util.Arrays.asList(0, 2, 3),

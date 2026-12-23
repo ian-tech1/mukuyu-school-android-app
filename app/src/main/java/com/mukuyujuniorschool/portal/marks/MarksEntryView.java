@@ -78,6 +78,17 @@ public final class MarksEntryView extends ScrollView {
             new ArrayList<MarksImportParser.RosterEntry>();
     private Listener listener;
     private RemarksListener remarksListener;
+    /** Notified on every unsaved change so the host can stash a
+     *  draft: changing selection/route must never silently discard
+     *  typed marks or remarks. */
+    public interface DirtyListener { void onDirtyChanged(); }
+    private DirtyListener dirtyListener;
+    private final List<String> originalRemarks =
+            new ArrayList<String>();
+    public void setDirtyListener(DirtyListener l) { dirtyListener = l; }
+    private void notifyDirty() {
+        if (dirtyListener != null) dirtyListener.onDirtyChanged();
+    }
 
     public MarksEntryView(Context context) {
         super(context);
@@ -311,6 +322,7 @@ public final class MarksEntryView extends ScrollView {
             // stop marking cells dirty and saves would lose marks.
             applyingProgrammatic = false;
         }
+        refreshAllLevels();
         refreshProgressAndMissing();
         importField.setText("");
         showMessage("Imported " + parsed.entries.size()
@@ -330,6 +342,7 @@ public final class MarksEntryView extends ScrollView {
             java.util.Map<String, String> remarks) {
         remarksColumn.removeAllViews();
         remarkFields.clear();
+        originalRemarks.clear();
         if (remarksListener == null || learnerIds.isEmpty()) {
             remarksColumn.setVisibility(View.GONE);
             return;
@@ -368,6 +381,15 @@ public final class MarksEntryView extends ScrollView {
                 String existing = remarks.get(learnerIds.get(i));
                 if (existing != null) field.setText(existing);
             }
+            originalRemarks.add(field.getText().toString());
+            field.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence a,
+                        int b, int c, int d) { }
+                @Override public void onTextChanged(CharSequence a,
+                        int b, int c, int d) { }
+                @Override public void afterTextChanged(
+                        android.text.Editable a) { notifyDirty(); }
+            });
             remarksColumn.addView(field);
             remarkFields.add(field);
         }
@@ -563,6 +585,7 @@ public final class MarksEntryView extends ScrollView {
                     if (!applyingProgrammatic) {
                         refreshLevel(index);
                         refreshProgressAndMissing();
+                        notifyDirty();
                     }
                 }
             });
@@ -663,6 +686,100 @@ public final class MarksEntryView extends ScrollView {
         return countUnchanged(learnerIds.size(), dirtyFields);
     }
 
+    /** Unsaved score + remark cells (draft-preservation guard). */
+    public int unsavedCount() {
+        int count = 0;
+        for (Boolean dirty : dirtyFields) {
+            if (dirty != null && dirty.booleanValue()) count++;
+        }
+        for (int i = 0; i < remarkFields.size(); i++) {
+            String original = i < originalRemarks.size()
+                    ? originalRemarks.get(i) : "";
+            if (!remarkFields.get(i).getText().toString()
+                    .equals(original)) count++;
+        }
+        return count;
+    }
+
+    /** Dirty score text by learner id, for host draft stash. */
+    public java.util.Map<String, String> draftScores() {
+        java.util.Map<String, String> draft =
+                new java.util.LinkedHashMap<String, String>();
+        for (int i = 0; i < learnerIds.size()
+                && i < fields.size(); i++) {
+            if (i < dirtyFields.size()
+                    && dirtyFields.get(i).booleanValue()) {
+                draft.put(learnerIds.get(i),
+                        fields.get(i).getText().toString());
+            }
+        }
+        return draft;
+    }
+
+    /** Changed remark text by learner id, for host draft stash. */
+    public java.util.Map<String, String> draftRemarks() {
+        java.util.Map<String, String> draft =
+                new java.util.LinkedHashMap<String, String>();
+        for (int i = 0; i < learnerIds.size()
+                && i < remarkFields.size(); i++) {
+            String original = i < originalRemarks.size()
+                    ? originalRemarks.get(i) : "";
+            String text = remarkFields.get(i).getText().toString();
+            if (!text.equals(original)) {
+                draft.put(learnerIds.get(i), text);
+            }
+        }
+        return draft;
+    }
+
+    public String draftMaximum() {
+        return maximumField.getText().toString();
+    }
+
+    /**
+     * Restore a stashed draft onto a freshly loaded sheet of the
+     * same selection. Cells whose stored value now equals the
+     * draft (saved meanwhile) stay clean.
+     */
+    public int applyDraft(java.util.Map<String, String> scores,
+                          java.util.Map<String, String> remarks,
+                          String maximum) {
+        int restored = 0;
+        if (maximum != null && !maximum.trim().isEmpty()) {
+            maximumField.setText(maximum);
+        }
+        if (scores != null) {
+            applyingProgrammatic = true;
+            try {
+                for (int i = 0; i < learnerIds.size()
+                        && i < fields.size(); i++) {
+                    String text = scores.get(learnerIds.get(i));
+                    if (text == null) continue;
+                    fields.get(i).setText(text);
+                    boolean changed = !text.trim()
+                            .equals(originalText(i));
+                    dirtyFields.set(i, Boolean.valueOf(changed));
+                    typedFields.set(i, Boolean.valueOf(changed));
+                    if (changed) restored++;
+                }
+            } finally { applyingProgrammatic = false; }
+        }
+        if (remarks != null) {
+            for (int i = 0; i < learnerIds.size()
+                    && i < remarkFields.size(); i++) {
+                String text = remarks.get(learnerIds.get(i));
+                if (text == null) continue;
+                remarkFields.get(i).setText(text);
+                String original = i < originalRemarks.size()
+                        ? originalRemarks.get(i) : "";
+                if (!text.equals(original)) restored++;
+            }
+        }
+        refreshAllLevels();
+        refreshProgressAndMissing();
+        return restored;
+    }
+
     static int countUnchanged(int total, List<Boolean> dirty) {
         int unchanged = 0;
         for (int i = 0; i < total; i++) {
@@ -743,6 +860,12 @@ public final class MarksEntryView extends ScrollView {
         TextView level = levelViews.get(index);
         level.setText(grade == null ? "\u2014" : grade);
         level.setTextColor(levelColour(grade));
+    }
+
+    /** Programmatic import/fill suppresses the watcher that
+     *  refreshes Level, so refresh every row explicitly. */
+    private void refreshAllLevels() {
+        for (int i = 0; i < fields.size(); i++) refreshLevel(i);
     }
 
     private void refreshProgressAndMissing() {
@@ -882,7 +1005,9 @@ public final class MarksEntryView extends ScrollView {
         } finally {
             applyingProgrammatic = false;
         }
+        refreshAllLevels();
         refreshProgressAndMissing();
+        notifyDirty();
         return copied;
     }
 

@@ -146,17 +146,35 @@ public final class AnalysisAnalytics {
 
         // Portal defaults: current year/term, second grade, first
         // active exam (Average only when chosen or no exams).
-        if (scope.yearId == null) {
-            scope.yearId = input.currentYearId != null
-                    ? input.currentYearId
-                    : input.years.isEmpty() ? null
-                            : input.years.get(0).id;
-        }
-        if (scope.termId == null) {
-            scope.termId = input.currentTermId != null
-                    ? input.currentTermId
-                    : input.terms.isEmpty() ? null
-                            : input.terms.get(0).id;
+        // Missing/stale profile period uses the shell gateway's
+        // shared fallback (latest non-future year/term with
+        // recorded marks), not years.get(0) (future year, name
+        // DESC) or terms.get(0) (Term 1).
+        if (scope.yearId == null || scope.termId == null) {
+            List<PeriodFallback.Row> yearRows =
+                    new ArrayList<PeriodFallback.Row>();
+            for (NamedRow row : input.years) {
+                yearRows.add(new PeriodFallback.Row(row.id,
+                        row.name, row.sortOrder, row.isCurrent));
+            }
+            List<PeriodFallback.Row> termRows =
+                    new ArrayList<PeriodFallback.Row>();
+            for (NamedRow row : input.terms) {
+                termRows.add(new PeriodFallback.Row(row.id,
+                        row.name, row.sortOrder, false));
+            }
+            Set<String> markPeriods = new HashSet<String>();
+            for (MarkRow mark : input.marks) {
+                if (mark.score != null) {
+                    markPeriods.add(PeriodFallback.periodKey(
+                            mark.yearId, mark.termId));
+                }
+            }
+            String[] period = PeriodFallback.resolve(yearRows,
+                    termRows, input.currentYearId,
+                    input.currentTermId, markPeriods, input.today);
+            if (scope.yearId == null) scope.yearId = period[0];
+            if (scope.termId == null) scope.termId = period[1];
         }
         if (scope.gradeId == null && !input.grades.isEmpty()) {
             scope.gradeId = input.grades.size() > 1
