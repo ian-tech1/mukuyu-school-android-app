@@ -179,7 +179,7 @@ public final class PortalDesktopPolicyTest {
                 .contains("initial-scale=0.3815"));
         assertEquals(33, PortalDesktopPolicy
                 .initialScalePercentForWidthDp(360));
-        assertEquals(32, PortalDesktopPolicy
+        assertEquals(38, PortalDesktopPolicy
                 .initialScalePercentForWidthDp(412));
         assertTrue(PortalDesktopPolicy.viewportScript(360)
                 .contains("initial-scale=0.3333"));
@@ -196,7 +196,7 @@ public final class PortalDesktopPolicyTest {
         // No meta: inserted in head. No head: prepended.
         assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
                 "<head><title>x</title></head>", 390)
-                .contains("initial-scale=0.3047"));
+                .contains("initial-scale=0.3611"));
         assertTrue(PortalDesktopPolicy.rewriteHtmlViewport(
                 "<body>x</body>", 390).startsWith("<meta"));
         // Single-quoted / reversed attributes still rewritten.
@@ -431,18 +431,40 @@ public final class PortalDesktopPolicyTest {
 
     @Test
     public void forcedDesktopLayoutWidthGeometry() {
-        // Redmi-class: 720px wide, density 2.0 -> 360dp phone.
-        assertEquals(2160, PortalDesktopPolicy.desktopLayoutWidthPx(2f));
-        assertEquals(0.33333f,
-                PortalDesktopPolicy.desktopViewScale(720, 2f), 0.0001f);
+        // Redmi-class: 720 physical px wide. Canvas is 1080
+        // PHYSICAL px (never 1080*density=2160: that raster
+        // starved the renderer into grey tiles).
+        assertEquals(1080, PortalDesktopPolicy.desktopLayoutWidthPx());
+        assertEquals(0.66667f,
+                PortalDesktopPolicy.desktopViewScale(720), 0.0001f);
         // Scaled height fills the container exactly.
-        int h = PortalDesktopPolicy.desktopLayoutHeightPx(1400, 0.33333f);
-        assertEquals(1400f, h * 0.33333f, 1f);
+        int h = PortalDesktopPolicy.desktopLayoutHeightPx(1400, 0.66667f);
+        assertEquals(1400f, h * 0.66667f, 1f);
         // Desktop-width container: no downscale.
-        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(2160, 2f),
+        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(1080),
                 0.0001f);
-        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(0, 2f),
+        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(0),
                 0.0001f);
+        // Height ceils so scaled canvas always fills container.
+        assertTrue(PortalDesktopPolicy
+                .desktopLayoutHeightPx(1401, 0.66667f) * 0.66667f
+                >= 1401f);
+        // Offline setup deferral: full idle window required.
+        assertEquals(45_000L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(0L));
+        assertEquals(15_000L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(30_000L));
+        assertEquals(0L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(45_000L));
+        assertEquals(0L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(600_000L));
+        // Forced layout persists only after a meaningful paint.
+        assertFalse(PortalDesktopPolicy
+                .shouldPersistForcedDesktopLayout(true, false));
+        assertFalse(PortalDesktopPolicy
+                .shouldPersistForcedDesktopLayout(false, true));
+        assertTrue(PortalDesktopPolicy
+                .shouldPersistForcedDesktopLayout(true, true));
     }
 
     @Test
@@ -515,14 +537,25 @@ public final class PortalDesktopPolicyTest {
                 .shouldHideLoadingOverlay(false, 500, 200));
         assertFalse(PortalDesktopPolicy
                 .shouldHideLoadingOverlay(true, 0, 3));
-        assertTrue(PortalDesktopPolicy
+        assertFalse(PortalDesktopPolicy
                 .shouldHideLoadingOverlay(true, 20, 0));
-        assertTrue(PortalDesktopPolicy
+        assertFalse(PortalDesktopPolicy
                 .shouldHideLoadingOverlay(true, 0, 20));
+        assertTrue(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 20, 20));
         assertFalse(PortalDesktopPolicy.blankPageWatchdogExpired(39));
         assertTrue(PortalDesktopPolicy.blankPageWatchdogExpired(40));
-        assertTrue(PortalDesktopPolicy.meaningfulContentScript()
+        // Watchdog probe must not force full-page innerText layout.
+        assertFalse(PortalDesktopPolicy.meaningfulContentScript()
                 .contains("innerText"));
+        assertTrue(PortalDesktopPolicy.meaningfulContentScript()
+                .contains("textContent"));
+        // Grey Overview frame: full DOM exists, only tabs/Music
+        // painted -- total element count must not pass watchdog.
+        assertTrue(PortalDesktopPolicy.meaningfulContentScript()
+                .contains("getBoundingClientRect"));
+        assertFalse(PortalDesktopPolicy.meaningfulContentScript()
+                .contains("elements:b?b.querySelectorAll"));
     }
 
     @Test
@@ -555,6 +588,58 @@ public final class PortalDesktopPolicyTest {
         // Identity runs at document-start as part of viewport pin.
         assertTrue(PortalDesktopPolicy.viewportScript(360)
                 .startsWith(identity));
+    }
+
+    @Test
+    public void greyScreenRegressionBoundaries() {
+        // Raster area: physical 1080 canvas, never density-scaled.
+        // 720x1400 phone -> 1080x2100, ~1/4 of old 2160x4200.
+        assertEquals(1080L * 2100L,
+                PortalDesktopPolicy.desktopRasterAreaPx(720, 1400));
+        assertTrue(PortalDesktopPolicy.desktopRasterAreaPx(720, 1400) * 3
+                < 2160L * 4200L);
+        // Landscape/desktop container: no downscale, area bounded.
+        assertEquals(1080L * 720L,
+                PortalDesktopPolicy.desktopRasterAreaPx(1600, 720));
+        assertEquals(0L, PortalDesktopPolicy.desktopRasterAreaPx(0, 1400));
+        assertEquals(0L, PortalDesktopPolicy.desktopRasterAreaPx(720, 0));
+        // Watchdog counts only visible, capped-scan elements.
+        String script = PortalDesktopPolicy.meaningfulContentScript();
+        assertTrue(script.contains("i<400"));
+        assertTrue(script.contains("r.width>2&&r.height>2"));
+        assertTrue(script.contains("r.bottom>0&&r.right>0"));
+        assertTrue(script.contains("r.top<vh&&r.left<vw"));
+        assertTrue(script.contains("textContent"));
+        assertTrue(script.contains("{\"text\":0,\"elements\":0}"));
+        // Overlay boundary: 19 is grey/unproven, 20+20 may hide.
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 19, 20));
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, 20, 19));
+        assertFalse(PortalDesktopPolicy
+                .shouldHideLoadingOverlay(true, -1, -1));
+        // Renderer-gone exact window boundary accumulates; past resets.
+        assertEquals(2, PortalDesktopPolicy.renderProcessGoneStreak(
+                1, PortalDesktopPolicy.RENDER_PROCESS_GONE_WINDOW_MS));
+        assertEquals(1, PortalDesktopPolicy.renderProcessGoneStreak(
+                1, PortalDesktopPolicy.RENDER_PROCESS_GONE_WINDOW_MS + 1));
+        assertEquals(1, PortalDesktopPolicy
+                .renderProcessGoneStreak(-2, 0L));
+        assertFalse(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(-1));
+        assertTrue(PortalDesktopPolicy.shouldRecreateAfterRenderProcessGone(
+                PortalDesktopPolicy.RENDER_PROCESS_GONE_MAX_RECREATE));
+        assertFalse(PortalDesktopPolicy.shouldRecreateAfterRenderProcessGone(
+                PortalDesktopPolicy.RENDER_PROCESS_GONE_MAX_RECREATE + 1));
+        // Forced persist/rollback are opposites on paint proof.
+        assertFalse(PortalDesktopPolicy
+                .shouldRollbackForcedDesktopLayout(false, false));
+        assertFalse(PortalDesktopPolicy
+                .shouldRollbackForcedDesktopLayout(true, true));
+        assertTrue(PortalDesktopPolicy
+                .shouldRollbackForcedDesktopLayout(true, false));
+        assertFalse(PortalDesktopPolicy
+                .shouldPersistForcedDesktopLayout(true, false));
     }
 
     @Test
