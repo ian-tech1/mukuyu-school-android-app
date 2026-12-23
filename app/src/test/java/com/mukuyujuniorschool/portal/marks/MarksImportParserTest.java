@@ -38,6 +38,15 @@ public final class MarksImportParserTest {
     }
 
     @Test
+    public void blankScoreForUnknownLearnerDoesNotAbortImport() {
+        MarksImportParser.Result result = MarksImportParser.parse(
+                "ADM999,\nADM002,55", roster());
+        assertTrue(result.errors.toString(), result.ok());
+        assertEquals(1, result.entries.size());
+        assertEquals(1, result.skippedMissing);
+    }
+
+    @Test
     public void recordedZeroImportsAsZero() {
         MarksImportParser.Result result = MarksImportParser.parse(
                 "ADM001,0", roster());
