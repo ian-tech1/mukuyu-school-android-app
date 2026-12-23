@@ -96,6 +96,15 @@ public final class LearnersModule implements ShellTabModule {
         private LearnerRepository repository;
         private boolean busy;
         private String lastQuery = "";
+        private static final int PAGE_SIZE = 50;
+        private int rosterLoaded;
+        private int rosterTotal;
+        private String rosterYear;
+        private String rosterGradeId;
+        private String rosterStreamId;
+        private int archivedLoaded;
+        private int archivedTotal;
+        private String archivedQuery = "";
 
         Session(ShellModuleContext shell, LearnersView view,
                 boolean writesEnabled) {
@@ -481,14 +490,32 @@ public final class LearnersModule implements ShellTabModule {
         }
 
         private void refreshArchived(final String query) {
+            archivedQuery = query == null ? "" : query;
+            archivedLoaded = 0;
+            loadArchivedPage(false);
+        }
+
+        @Override public void onLoadMoreArchived(String query) {
+            if (archivedTotal > 0
+                    && archivedLoaded >= archivedTotal) return;
+            loadArchivedPage(true);
+        }
+
+        private void loadArchivedPage(final boolean append) {
             if (repository == null) return;
+            final String query = archivedQuery;
+            final int offset = append ? archivedLoaded : 0;
             // Read-only refresh runs beside the roster search, so it
             // must not trip the write busy-guard.
             final Object[] holder = new Object[1];
             shell.gateway.runBackground(new Runnable() {
                 @Override public void run() {
                     try {
-                        holder[0] = repository.archivedLearners(query);
+                        holder[0] = new Object[]{
+                                repository.archivedLearners(query,
+                                        PAGE_SIZE, offset),
+                                Integer.valueOf(
+                                        repository.countArchived(query))};
                     } catch (Exception failure) {
                         holder[0] = failure;
                     }
@@ -499,10 +526,19 @@ public final class LearnersModule implements ShellTabModule {
                         showFailure((Exception) holder[0]);
                         return;
                     }
+                    Object[] page = (Object[]) holder[0];
                     @SuppressWarnings("unchecked")
                     List<LearnerRepository.Summary> archived =
-                            (List<LearnerRepository.Summary>) holder[0];
-                    view.showArchived(archived);
+                            (List<LearnerRepository.Summary>) page[0];
+                    archivedTotal = ((Integer) page[1]).intValue();
+                    archivedLoaded = append
+                            ? archivedLoaded + archived.size()
+                            : archived.size();
+                    if (append) {
+                        view.appendArchived(archived, archivedTotal);
+                    } else {
+                        view.showArchived(archived, archivedTotal);
+                    }
                 }
                 @Override public void onError(String message) {
                     view.showMessage(message);
@@ -533,19 +569,51 @@ public final class LearnersModule implements ShellTabModule {
 
         private void search(final String query) {
             lastQuery = query;
-            final String year = view.selectedYear();
+            rosterYear = view.selectedYear();
+            rosterGradeId = view.selectedGradeId();
+            rosterStreamId = view.selectedStreamId();
+            rosterLoaded = 0;
+            loadRosterPage(false, null);
+        }
+
+        @Override public void onLoadMore() {
+            if (rosterTotal > 0 && rosterLoaded >= rosterTotal) return;
+            loadRosterPage(true, null);
+        }
+
+        private void loadRosterPage(final boolean append,
+                                    final String openLearnerId) {
+            final String query = lastQuery;
+            final String year = rosterYear;
+            final String gradeId = rosterGradeId;
+            final String streamId = rosterStreamId;
+            final int offset = append ? rosterLoaded : 0;
             run(new Work<SearchPage>() {
                 @Override public SearchPage run() {
                     SearchPage page = new SearchPage();
                     page.yearOptions = repository.cohortYearOptions();
-                    page.results = repository.search(query, year, 50, 0);
+                    page.results = repository.search(query, year,
+                            gradeId, streamId, PAGE_SIZE, offset);
+                    page.total = repository.countSearch(query, year,
+                            gradeId, streamId);
                     return page;
                 }
             }, new Done<SearchPage>() {
                 @Override public void onDone(SearchPage page) {
+                    rosterTotal = page.total;
+                    rosterLoaded = append
+                            ? rosterLoaded + page.results.size()
+                            : page.results.size();
                     view.clearLoadingMessage();
                     view.setYearOptions(page.yearOptions);
-                    view.showResults(page.results);
+                    if (append) {
+                        view.appendResults(page.results, page.total);
+                    } else {
+                        view.showResults(page.results, page.total);
+                    }
+                    if (openLearnerId != null) {
+                        onOpenLearner(openLearnerId);
+                    }
                 }
             });
         }
@@ -554,27 +622,16 @@ public final class LearnersModule implements ShellTabModule {
         private static final class SearchPage {
             List<String> yearOptions;
             List<LearnerRepository.Summary> results;
+            int total;
         }
 
         /** Refresh results, then reopen the saved learner (busy-safe). */
         private void searchThenOpen(final String learnerId) {
-            final String query = lastQuery;
-            final String year = view.selectedYear();
-            run(new Work<SearchPage>() {
-                @Override public SearchPage run() {
-                    SearchPage page = new SearchPage();
-                    page.yearOptions = repository.cohortYearOptions();
-                    page.results = repository.search(query, year, 50, 0);
-                    return page;
-                }
-            }, new Done<SearchPage>() {
-                @Override public void onDone(SearchPage page) {
-                    view.clearLoadingMessage();
-                    view.setYearOptions(page.yearOptions);
-                    view.showResults(page.results);
-                    onOpenLearner(learnerId);
-                }
-            });
+            rosterYear = view.selectedYear();
+            rosterGradeId = view.selectedGradeId();
+            rosterStreamId = view.selectedStreamId();
+            rosterLoaded = 0;
+            loadRosterPage(false, learnerId);
         }
 
         private boolean requireWrites() {

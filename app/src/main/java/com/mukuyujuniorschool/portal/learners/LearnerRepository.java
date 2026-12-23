@@ -127,6 +127,18 @@ public final class LearnerRepository {
      */
     public List<Summary> search(String query, String year, int limit,
                                 int offset) {
+        return search(query, year, null, null, limit, offset);
+    }
+
+    /**
+     * Search with Year/Grade/Stream all applied in the query, so a
+     * page is a page of the filtered roster (filtering only the
+     * first 50 loaded rows hid every learner beyond it). Pair with
+     * {@link #countSearch} for an honest total / has-more.
+     */
+    public List<Summary> search(String query, String year,
+                                String gradeId, String streamId,
+                                int limit, int offset) {
         LearnerPolicy.Actor actor = actor();
         String needle = query == null ? "" : query.trim();
         List<LearnerEntity> rows = new ArrayList<LearnerEntity>();
@@ -144,6 +156,14 @@ public final class LearnerRepository {
                     && !LearnerYearFilter.ALL_YEARS.equals(year)) {
                 yearClause = " AND TRIM(cohort_year) = ?";
                 args.add(year.trim());
+            }
+            if (gradeId != null && !gradeId.trim().isEmpty()) {
+                yearClause += " AND grade_id = ?";
+                args.add(gradeId.trim());
+            }
+            if (streamId != null && !streamId.trim().isEmpty()) {
+                yearClause += " AND stream_id = ?";
+                args.add(streamId.trim());
             }
             args.add(Math.max(1, limit));
             args.add(Math.max(0, offset));
@@ -173,6 +193,10 @@ public final class LearnerRepository {
                 if (!LearnerYearFilter.matchesCohort(row.cohortYear, year)) {
                     continue;
                 }
+                if (gradeId != null && !gradeId.trim().isEmpty()
+                        && !gradeId.trim().equals(row.gradeId)) continue;
+                if (streamId != null && !streamId.trim().isEmpty()
+                        && !streamId.trim().equals(row.streamId)) continue;
                 if (lower.isEmpty()
                         || row.fullName.toLowerCase(java.util.Locale.US).contains(lower)
                         || (row.admissionNumber != null && row.admissionNumber
@@ -181,6 +205,13 @@ public final class LearnerRepository {
                 }
             }
         }
+        if (!actor.isStaff()) {
+            // Linked/self list is small, but limit/offset must still
+            // mean the same as for staff or load-more repeats rows.
+            int from = Math.min(Math.max(0, offset), rows.size());
+            int to = Math.min(from + Math.max(1, limit), rows.size());
+            rows = new ArrayList<LearnerEntity>(rows.subList(from, to));
+        }
         java.util.Map<String, String> gradeNames = gradeNames();
         java.util.Map<String, String> streamNames = streamNames();
         List<Summary> summaries = new ArrayList<Summary>();
@@ -188,6 +219,46 @@ public final class LearnerRepository {
             summaries.add(summary(row, gradeNames, streamNames));
         }
         return summaries;
+    }
+
+    /** Total matching {@link #search} filters, for "X of Y shown". */
+    public int countSearch(String query, String year, String gradeId,
+                           String streamId) {
+        LearnerPolicy.Actor actor = actor();
+        String needle = query == null ? "" : query.trim();
+        if (!actor.isStaff()) {
+            return search(query, year, gradeId, streamId,
+                    Integer.MAX_VALUE, 0).size();
+        }
+        String pattern = "%" + escapeLike(needle) + "%";
+        String clause = "";
+        List<Object> args = new ArrayList<Object>();
+        args.add(accountId); args.add(pattern); args.add(pattern);
+        if (LearnerYearFilter.NO_COHORT_YEAR.equals(year)) {
+            clause += " AND (cohort_year IS NULL"
+                    + " OR TRIM(cohort_year) = '')";
+        } else if (year != null
+                && !LearnerYearFilter.ALL_YEARS.equals(year)) {
+            clause += " AND TRIM(cohort_year) = ?";
+            args.add(year.trim());
+        }
+        if (gradeId != null && !gradeId.trim().isEmpty()) {
+            clause += " AND grade_id = ?"; args.add(gradeId.trim());
+        }
+        if (streamId != null && !streamId.trim().isEmpty()) {
+            clause += " AND stream_id = ?"; args.add(streamId.trim());
+        }
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT COUNT(*) FROM learners WHERE account_id = ?"
+                        + " AND is_tombstone = 0"
+                        + " AND (status = 'active' OR status = '')"
+                        + " AND (full_name LIKE ? ESCAPE '\\'"
+                        + " OR admission_number LIKE ? ESCAPE '\\')"
+                        + clause,
+                args.toArray());
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        } finally { cursor.close(); }
     }
 
     /**
@@ -826,6 +897,12 @@ public final class LearnerRepository {
      * this device whose archive has not synced yet.
      */
     public List<Summary> archivedLearners(String query) {
+        return archivedLearners(query, 50, 0);
+    }
+
+    /** One page of archived learners; pair with countArchived. */
+    public List<Summary> archivedLearners(String query, int limit,
+                                          int offset) {
         LearnerPolicy.Actor actor = actor();
         if (!"super_admin".equals(actor.role)) {
             throw new SecurityException(
@@ -839,8 +916,9 @@ public final class LearnerRepository {
                         + " AND status = 'archived'"
                         + " AND (full_name LIKE ? ESCAPE '\\'"
                         + " OR admission_number LIKE ? ESCAPE '\\')"
-                        + " ORDER BY full_name LIMIT 50",
-                new Object[]{accountId, pattern, pattern});
+                        + " ORDER BY full_name LIMIT ? OFFSET ?",
+                new Object[]{accountId, pattern, pattern,
+                        Math.max(1, limit), Math.max(0, offset)});
         try {
             java.util.Map<String, String> gradeNames = gradeNames();
             java.util.Map<String, String> streamNames = streamNames();
@@ -852,6 +930,26 @@ public final class LearnerRepository {
             cursor.close();
         }
         return out;
+    }
+
+    /** Total archived matching query, for "X of Y archived". */
+    public int countArchived(String query) {
+        LearnerPolicy.Actor actor = actor();
+        if (!"super_admin".equals(actor.role)) {
+            throw new SecurityException(
+                    "Archived learners are for the Super Admin.");
+        }
+        String needle = query == null ? "" : query.trim();
+        String pattern = "%" + escapeLike(needle) + "%";
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                "SELECT COUNT(*) FROM learners WHERE account_id = ?"
+                        + " AND status = 'archived'"
+                        + " AND (full_name LIKE ? ESCAPE '\\'"
+                        + " OR admission_number LIKE ? ESCAPE '\\')",
+                new Object[]{accountId, pattern, pattern});
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        } finally { cursor.close(); }
     }
 
     /**
