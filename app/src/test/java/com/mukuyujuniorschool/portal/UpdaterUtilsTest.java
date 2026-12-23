@@ -90,10 +90,61 @@ public class UpdaterUtilsTest {
         String releaseBase = "https://github.com/" + BuildConfig.UPDATE_REPOSITORY + "/releases/download/android-v2.0.1/";
         String apk = releaseBase + "Mukuyu-Junior-School.apk";
         String sums = releaseBase + "SHA256SUMS.txt";
-        assertTrue(UpdaterUtils.validMetadata(UpdateManager.API_URL, "v2.0.1", apk, sums));
-        assertFalse(UpdaterUtils.validMetadata("http://evil", "v2", apk, sums));
-        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "v2", "https://evil.example/app.apk", sums));
-        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "v2", "https://github.com/ian-tech1/wrong-repo/releases/download/tag/app.apk", sums));
+        assertTrue(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", apk, sums));
+        assertFalse(UpdaterUtils.validMetadata("http://evil", "android-v2.0.1", apk, sums));
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", "https://evil.example/app.apk", sums));
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", "https://github.com/ian-tech1/wrong-repo/releases/download/android-v2.0.1/app.apk", sums));
+        // Assets must belong to the named release: a newer tag
+        // paired with an older release's APK/checksum is rejected,
+        // as are extra path segments and query strings.
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.2", apk, sums));
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", apk,
+            "https://github.com/" + BuildConfig.UPDATE_REPOSITORY + "/releases/download/android-v2.0.2/SHA256SUMS.txt"));
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", releaseBase + "sub/Mukuyu-Junior-School.apk", sums));
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", apk + "?download=1", sums));
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", releaseBase + "Mukuyu-Junior-School.zip", sums));
+        assertFalse(UpdaterUtils.validMetadata(UpdateManager.API_URL, "android-v2.0.1", apk, releaseBase + "checksums.txt"));
+    }
+    @Test public void parseChecksumPicksTheApkEntry() {
+        String apkHash = UpdaterUtils.checksumOf("apk".getBytes(StandardCharsets.UTF_8));
+        String otherHash = UpdaterUtils.checksumOf("other".getBytes(StandardCharsets.UTF_8));
+        // Multi-asset sums file: the APK entry wins wherever it
+        // sits; the old parser returned the first line always.
+        assertEquals(apkHash, UpdaterUtils.parseChecksum(
+            otherHash + "  mapping.txt\n" + apkHash + "  Mukuyu-Junior-School.apk\n",
+            "Mukuyu-Junior-School.apk"));
+        assertEquals(apkHash, UpdaterUtils.parseChecksum(
+            apkHash + " *Mukuyu-Junior-School.apk\n" + otherHash + "  mapping.txt\n",
+            "Mukuyu-Junior-School.apk"));
+        // Directory prefixes from older sums files still match.
+        assertEquals(apkHash, UpdaterUtils.parseChecksum(
+            apkHash + "  release-assets/Mukuyu-Junior-School.apk\n",
+            "Mukuyu-Junior-School.apk"));
+        // Single-entry legacy file is accepted; a multi-entry file
+        // with no APK entry is not guessed at.
+        assertEquals(otherHash, UpdaterUtils.parseChecksum(
+            otherHash + "  something-else.apk\n", "Mukuyu-Junior-School.apk"));
+        assertNull(UpdaterUtils.parseChecksum(
+            otherHash + "  mapping.txt\n" + apkHash + "  other.apk\n",
+            "Mukuyu-Junior-School.apk"));
+        assertNull(UpdaterUtils.parseChecksum("not a checksum\n", "Mukuyu-Junior-School.apk"));
+        assertNull(UpdaterUtils.parseChecksum(null, "Mukuyu-Junior-School.apk"));
+    }
+    @Test public void releaseAssetsPreferThePublishedApk() throws Exception {
+        String base = "https://github.com/" + BuildConfig.UPDATE_REPOSITORY
+            + "/releases/download/android-v2.0.330.1/";
+        JSONObject release = new JSONObject().put("assets", new JSONArray()
+            .put(new JSONObject().put("name", "app-debug.apk")
+                .put("browser_download_url", base + "app-debug.apk"))
+            .put(new JSONObject().put("name", "Mukuyu-Junior-School.apk")
+                .put("browser_download_url", base + "Mukuyu-Junior-School.apk"))
+            .put(new JSONObject().put("name", "app-release.apk")
+                .put("browser_download_url", base + "app-release.apk"))
+            .put(new JSONObject().put("name", "SHA256SUMS.txt")
+                .put("browser_download_url", base + "SHA256SUMS.txt")));
+        String[] urls = UpdateManager.releaseAssetUrls(release);
+        assertEquals(base + "Mukuyu-Junior-School.apk", urls[0]);
+        assertEquals(base + "SHA256SUMS.txt", urls[1]);
     }
     @Test public void autoInstallAttemptGate() {
         long now = 1_700_000_000_000L;
@@ -101,5 +152,24 @@ public class UpdaterUtilsTest {
         assertFalse(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1", "android-v2.0.330.1", now - 1000L, now));
         assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1", "android-v2.0.330.1", now - 25L*60*60*1000, now));
         assertFalse(UpdaterUtils.shouldAutoInstall(null, "", 0L, now));
+        // Download failure: short cooldown only, not 24h.
+        assertFalse(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1",
+                "", 0L, "android-v2.0.330.1", now - 10L*60*1000, now));
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1",
+                "", 0L, "android-v2.0.330.1", now - 61L*60*1000, now));
+        // Installer handoff/declined: still throttled a day.
+        assertFalse(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1",
+                "android-v2.0.330.1", now - 60L*60*1000,
+                "", 0L, now));
+        // Stamps for another tag never block.
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.331.1",
+                "android-v2.0.330.1", now,
+                "android-v2.0.330.1", now, now));
+        // Clock moved backwards after the stamp was written: a
+        // future stamp must not block until the clock catches up
+        // plus the whole cooldown.
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1",
+                "android-v2.0.330.1", now + 7L*24*60*60*1000,
+                "android-v2.0.330.1", now + 7L*24*60*60*1000, now));
     }
 }
