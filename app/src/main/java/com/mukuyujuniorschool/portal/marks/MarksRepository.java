@@ -372,7 +372,6 @@ public final class MarksRepository {
                 for (Map.Entry<String, String> entry : cleaned.entrySet()) {
                     final String learnerId = entry.getKey();
                     final String text = entry.getValue();
-                    requireLearnerInClass(selection, learnerId);
                     final SubjectRemarkEntity existing =
                             remarkRow(selection, learnerId);
                     String existingText = existing == null
@@ -386,9 +385,12 @@ public final class MarksRepository {
                                     ? text.isEmpty()
                                     : existingText.equals(text);
                     if (remarkUnchanged) {
+                        // Unchanged remarks never block on a learner
+                        // who has since left the class.
                         result.unchanged++;
                         continue;
                     }
+                    requireLearnerInClass(selection, learnerId);
                     MarksPolicy.Decision decision = MarksPolicy.canSave(
                             role, profile != null && profile.isDeputy,
                             control != null,
@@ -487,7 +489,8 @@ public final class MarksRepository {
                 "SELECT full_name FROM learners WHERE account_id = ?"
                         + " AND is_tombstone = 0 AND id = ?"
                         + " AND grade_id = ? AND stream_id = ?"
-                        + " AND (status = 'active' OR status = '') LIMIT 1",
+                        + " AND (status = 'active' OR status = ''"
+                        + " OR status IS NULL) LIMIT 1",
                 new Object[]{accountId, learnerId, selection.gradeId,
                         selection.streamId});
         try {
@@ -524,7 +527,8 @@ public final class MarksRepository {
         Cursor roster = db.getOpenHelper().getWritableDatabase().query(
                 "SELECT id, full_name FROM learners WHERE account_id = ?"
                         + " AND is_tombstone = 0 AND grade_id = ? AND stream_id = ?"
-                        + " ORDER BY full_name",
+                        + " AND (status = 'active' OR status = ''"
+                        + " OR status IS NULL) ORDER BY full_name",
                 new Object[]{accountId, selection.gradeId, selection.streamId});
         try {
             while (roster.moveToNext()) {
