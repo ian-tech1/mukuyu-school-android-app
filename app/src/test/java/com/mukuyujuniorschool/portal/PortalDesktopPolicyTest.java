@@ -463,6 +463,29 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void renderProcessGoneRecoveryIsBounded() {
+        // First death ever / after a quiet window: new streak.
+        assertEquals(1, PortalDesktopPolicy
+                .renderProcessGoneStreak(0, Long.MAX_VALUE));
+        assertEquals(1, PortalDesktopPolicy
+                .renderProcessGoneStreak(3, 121_000L));
+        // Deaths inside the window accumulate.
+        assertEquals(2, PortalDesktopPolicy
+                .renderProcessGoneStreak(1, 5_000L));
+        assertEquals(4, PortalDesktopPolicy
+                .renderProcessGoneStreak(3, 5_000L));
+        // Recreate for the first few, then stop the flashing loop.
+        assertTrue(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(1));
+        assertTrue(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(3));
+        assertFalse(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(4));
+        assertFalse(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(0));
+    }
+
+    @Test
     public void desktopDiagnosticsAndIdentityScripts() {
         String diag = PortalDesktopPolicy.desktopDiagnosticsScript();
         assertTrue(diag.contains("innerWidth"));
