@@ -658,6 +658,39 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void measuredScaleFillsContainerExactly() {
+        // Proof: visual height == container for every container,
+        // whatever the view actually measured (target, capped at
+        // container, or the ~79% height in Ian's screenshots).
+        // Physical px only: density (1.5/2/2.625/3) never enters.
+        for (int containerH : new int[]{800, 1200, 1470, 1600, 2205}) {
+            float assumed = PortalDesktopPolicy.desktopViewScale(720);
+            int target = PortalDesktopPolicy
+                    .desktopLayoutHeightPx(containerH, assumed);
+            for (int measured : new int[]{target, containerH,
+                    (int) (containerH * 0.79f), containerH / 2}) {
+                float scaleY = PortalDesktopPolicy
+                        .fillScaleForMeasuredPx(
+                                containerH, measured, assumed);
+                assertEquals(containerH, PortalDesktopPolicy
+                        .visualSizePx(measured, scaleY));
+            }
+            // Assumed-target math alone also covers, never short:
+            // ceil(h/scale)*scale in [h, h+scale).
+            int visual = PortalDesktopPolicy
+                    .scaledVisualHeightPx(containerH, assumed);
+            assertTrue(visual >= containerH
+                    && visual <= containerH + 1);
+        }
+        // Width likewise; pre-layout fallback keeps assumed scale.
+        float scaleX = PortalDesktopPolicy
+                .fillScaleForMeasuredPx(720, 1080, 1f);
+        assertEquals(720, PortalDesktopPolicy.visualSizePx(1080, scaleX));
+        assertEquals(0.5f, PortalDesktopPolicy
+                .fillScaleForMeasuredPx(720, 0, 0.5f), 0.0001f);
+    }
+
+    @Test
     public void videoInlineScriptForcesPlaysinlineAndMetadata() {
         String script = PortalDesktopPolicy.videoInlineScript();
         assertTrue(script.contains("playsinline"));
