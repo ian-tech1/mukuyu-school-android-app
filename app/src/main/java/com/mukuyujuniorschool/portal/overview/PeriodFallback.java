@@ -44,13 +44,27 @@ public final class PeriodFallback {
                 ? new ArrayList<Row>() : terms;
         String yearId = existing(safeYears, preferredYearId);
         if (yearId == null) yearId = currentYear(safeYears);
-        if (yearId == null) {
-            yearId = fallbackYear(safeYears, markPeriods,
-                    calendarYear(today));
+        String fallbackYearId = fallbackYear(safeYears, markPeriods,
+                calendarYear(today));
+        // Heal a stale profile/current period (e.g. seeded 1990)
+        // that contains no marks while another year does: showing
+        // 0 of N offline reads as lost data.
+        if (yearId == null || (fallbackYearId != null
+                && !fallbackYearId.equals(yearId)
+                && !hasMarksInYear(yearId, markPeriods)
+                && hasMarksInYear(fallbackYearId, markPeriods))) {
+            yearId = fallbackYearId != null ? fallbackYearId : yearId;
         }
         String termId = existing(safeTerms, preferredTermId);
-        if (termId == null) {
-            termId = fallbackTerm(safeTerms, yearId, markPeriods);
+        String fallbackTermId = fallbackTerm(safeTerms, yearId,
+                markPeriods);
+        if (termId == null || (fallbackTermId != null
+                && !fallbackTermId.equals(termId)
+                && !(markPeriods != null && markPeriods.contains(
+                        periodKey(yearId, termId)))
+                && markPeriods != null && markPeriods.contains(
+                        periodKey(yearId, fallbackTermId)))) {
+            termId = fallbackTermId != null ? fallbackTermId : termId;
         }
         return new String[] {yearId, termId};
     }

@@ -44,11 +44,24 @@ public final class PeriodFallbackTest {
         return out;
     }
 
-    @Test public void profilePeriodWinsWhenItExists() {
+    @Test public void profilePeriodWinsWhenItHasMarks() {
         String[] period = PeriodFallback.resolve(years(), terms(),
-                "y2025", "t1", marks("y2026/t3"), "2026-12-23");
+                "y2025", "t1", marks("y2025/t1", "y2026/t3"),
+                "2026-12-23");
         assertEquals("y2025", period[0]);
         assertEquals("t1", period[1]);
+    }
+
+    @Test public void emptySeeded1990HealsTo2026Term3() {
+        // Video: profile period 1990/Term 1, 0 of 1269, while
+        // recorded marks sit in 2026 Term 3.
+        java.util.List<PeriodFallback.Row> years =
+                new java.util.ArrayList<PeriodFallback.Row>(years());
+        years.add(year("y1990", "1990", false));
+        String[] period = PeriodFallback.resolve(years, terms(),
+                "y1990", "t1", marks("y2026/t3"), "2026-12-23");
+        assertEquals("y2026", period[0]);
+        assertEquals("t3", period[1]);
     }
 
     @Test public void staleProfileFallsBackToLatestYearWithMarks() {

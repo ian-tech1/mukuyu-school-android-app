@@ -109,6 +109,26 @@ public final class OfflineSetupActivity extends Activity {
             showPinUnlock(state);
             return;
         }
+        if (state.stage != ProvisioningState.Stage.READY
+                && state.canOpenDownloadedRecordsOffline(
+                        ShellFlags.fromContext(this).shellEnabled(),
+                        authManager().enrolledAccountIdOrNull())
+                && !com.mukuyujuniorschool.portal.sync.ConnectivityWatcher
+                        .hasValidatedInternet(this)) {
+            // Downloaded records + PIN survive a failed refresh that
+            // knocked the stage to FAILED/BOOTSTRAP: offline, open
+            // them (live session or PIN) instead of a resume screen
+            // that can only demand the internet the user has not got.
+            // Online, the resumable branch below repairs first.
+            if (authManager().validateSession(state.accountId, null,
+                    state.role) == OfflineAuthManager.SessionStatus.VALID) {
+                openShellHome(state.accountId, state.role);
+                finish();
+                return;
+            }
+            showPinUnlock(state);
+            return;
+        }
         if (state.accountId != null && state.isResumable()) {
             // A previous attempt enrolled this device but did not
             // finish downloading. Resume with the stored device token
@@ -139,7 +159,14 @@ public final class OfflineSetupActivity extends Activity {
                 "Enter your offline PIN to open the records already "
                         + "downloaded on this device. No internet is "
                         + "needed.", false);
-        primaryButton.setVisibility(View.GONE);
+        // Cancelling the PIN dialog must not dead-end here (Main
+        // already finished; Back exits): the primary button always
+        // re-opens PIN entry.
+        primaryButton.setText("Enter offline PIN");
+        primaryButton.setContentDescription(
+                "Enter your offline PIN to open downloaded records");
+        primaryButton.setVisibility(View.VISIBLE);
+        primaryButton.setOnClickListener(view -> showPinUnlock(state));
         secondaryButton.setText("Sign in again online");
         secondaryButton.setOnClickListener(view -> checkCapabilities());
         final EditText pinField = pinEditText("Offline PIN");
@@ -409,6 +436,11 @@ public final class OfflineSetupActivity extends Activity {
                     busy = false;
                     if (isFinishing() || isDestroyed()) return;
                     if (report.isReady()) {
+                        // Persist READY: without it the next cold
+                        // airplane start failed the routing gate even
+                        // though readiness had just verified.
+                        state.transition(ProvisioningState.Stage.READY,
+                                state.accountId, state.role);
                         enableFlagsAndSchedule();
                         showReady(state.accountId, state.role,
                                 "Offline mode is ready on this device.");

@@ -247,6 +247,23 @@ public final class ReportPdfInstrumentedTest {
     }
 
     @Test
+    public void enrolledDeviceHealsReportFlag() {
+        Context context = InstrumentationRegistry.getInstrumentation()
+                .getTargetContext();
+        context.getSharedPreferences(ReportFlags.PREFS,
+                Context.MODE_PRIVATE).edit().clear().commit();
+        // Not enrolled: flag stays off, nothing self-enables.
+        assertFalse(ReportFlags.forEnrolledDevice(context, false)
+                .reportPdfEnabled());
+        // Enrolled (verified bootstrap) but flag never wired:
+        // heals on and persists, so offline results open.
+        assertTrue(ReportFlags.forEnrolledDevice(context, true)
+                .reportPdfEnabled());
+        assertTrue(ReportFlags.fromContext(context)
+                .reportPdfEnabled());
+    }
+
+    @Test
     public void disabledFlagRefusesGeneration() throws Exception {
         ReportRepository disabled =
                 new ReportRepository(db, ACCOUNT, ReportFlags.disabled());

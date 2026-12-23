@@ -52,6 +52,8 @@ public interface ShellDataGateway {
         public String defaultYearId;
         public String defaultTermId;
         public String defaultExamId;
+        /** PeriodFallback.periodKey keys with recorded marks. */
+        public java.util.Set<String> markPeriodKeys;
     }
 
     final class MarksSheet {
