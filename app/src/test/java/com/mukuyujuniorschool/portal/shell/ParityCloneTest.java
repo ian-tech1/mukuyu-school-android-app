@@ -65,9 +65,9 @@ public final class ParityCloneTest {
     }
 
     @Test public void everySectionHasItsOwnBeamPalette() {
-        // 17 staff drawer sections, each with a distinct palette;
+        // 18 staff drawer sections (incl. Download / update app),
         // My results (family) is distinct too.
-        assertEquals(17, ShellTabs.visibleFor("super_admin").size());
+        assertEquals(18, ShellTabs.visibleFor("super_admin").size());
         Set<String> seen = new HashSet<String>();
         for (ShellTabs.Tab tab : ShellTabs.ALL) {
             int[] palette = PortalBackground.paletteFor(tab.routeKey);
@@ -153,6 +153,30 @@ public final class ParityCloneTest {
         assertTrue("all 5 learner confirmations use portalDialog",
                 count(learners, "PortalUi.showPortalDialog("
                         + "PortalUi.portalDialog(") >= 5);
+    }
+
+    @Test public void replacementWebViewGetsViewportPinAndNoDeadFullscreenToggle()
+            throws Exception {
+        String main = source("app/src/main/java/com/mukuyujuniorschool"
+                + "/portal/MainActivity.java");
+        int start = main.indexOf(
+                "private void forceDesktopLayoutWidth(WebView view)");
+        assertTrue(start >= 0);
+        String force = main.substring(start,
+                main.indexOf("private void applyForcedDesktopGeometry",
+                        start));
+        // Both paths (first install + replacement after renderer
+        // death) pin the viewport: two call sites in this method.
+        assertEquals(2, count(force, "applyResponsiveViewport(view)"));
+        // Dead fullscreen/display toggle (bottom bar removed, menu
+        // toggle instead): no unwired button or toggle method.
+        // HTML5 custom-view fullscreen via setFullscreen stays.
+        assertFalse(main.contains("toggleDisplayMode"));
+        assertFalse(main.contains("fullscreen_button"));
+        String layout = source(
+                "app/src/main/res/layout/activity_main.xml");
+        assertFalse(layout.contains("fullscreen_button"));
+        assertTrue(main.contains("setFullscreen(true)"));
     }
 
     private static int count(String text, String needle) {
