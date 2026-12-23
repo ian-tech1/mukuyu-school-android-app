@@ -87,10 +87,14 @@ public final class ReportFileActions {
     static String extensionFor(String mimeType, String fileName) {
         String mime = mimeType == null ? "" : mimeType.toLowerCase(java.util.Locale.US);
         if (mime.contains("csv")) return ".csv";
-        if (mime.contains("spreadsheetml") || mime.contains("excel")) return ".xlsx";
+        if (mime.contains("spreadsheetml")) return ".xlsx";
+        // application/vnd.ms-excel is the legacy .xls type (see
+        // DownloadFilePolicy), not .xlsx.
+        if (mime.contains("excel")) return ".xls";
         String lower = fileName == null ? "" : fileName.toLowerCase(java.util.Locale.US);
         if (lower.endsWith(".csv")) return ".csv";
         if (lower.endsWith(".xlsx")) return ".xlsx";
+        if (lower.endsWith(".xls")) return ".xls";
         return ".pdf";
     }
 
@@ -270,6 +274,94 @@ public final class ReportFileActions {
         }
     }
 
+    /**
+     * Expand print page ranges (0-based inclusive [start,end]
+     * pairs) to the sorted unique page indices within
+     * [0,pageCount). Pure, for unit tests. Empty/invalid ranges
+     * yield no pages; callers fall back to the whole document.
+     */
+    static java.util.List<Integer> selectedPages(int[][] ranges,
+                                                 int pageCount) {
+        java.util.TreeSet<Integer> pages =
+                new java.util.TreeSet<Integer>();
+        if (ranges != null && pageCount > 0) {
+            for (int[] range : ranges) {
+                if (range == null || range.length < 2) continue;
+                int start = Math.max(0, range[0]);
+                int end = Math.min(pageCount - 1, range[1]);
+                for (int page = start; page <= end; page++) {
+                    pages.add(page);
+                }
+            }
+        }
+        return new java.util.ArrayList<Integer>(pages);
+    }
+
+    /**
+     * Write only the selected pages of a PDF to {@code out} by
+     * rendering them (200dpi A4 landscape) into a new document.
+     * Used when the user picks a page range in the print dialog:
+     * previously onWrite ignored the range and printed every
+     * page while claiming ALL_PAGES. Rendering is the only
+     * dependency-free way to subset a PDF on API 23; the source
+     * file itself is unchanged.
+     */
+    private static void writeSelectedPages(File file,
+            java.util.List<Integer> pages, OutputStream out,
+            CancellationSignal cancellationSignal) throws IOException {
+        ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(
+                file, ParcelFileDescriptor.MODE_READ_ONLY);
+        android.graphics.pdf.PdfRenderer renderer = null;
+        android.graphics.pdf.PdfDocument document =
+                new android.graphics.pdf.PdfDocument();
+        try {
+            renderer = new android.graphics.pdf.PdfRenderer(descriptor);
+            // A4 landscape at 200dpi.
+            final int width = 2339;
+            final int height = 1654;
+            for (int index : pages) {
+                if (cancellationSignal.isCanceled()) {
+                    throw new IOException("cancelled");
+                }
+                android.graphics.pdf.PdfRenderer.Page page =
+                        renderer.openPage(index);
+                try {
+                    android.graphics.Bitmap bitmap =
+                            android.graphics.Bitmap.createBitmap(
+                                    width, height,
+                                    android.graphics.Bitmap.Config
+                                            .ARGB_8888);
+                    try {
+                        bitmap.eraseColor(0xFFFFFFFF);
+                        page.render(bitmap, null, null,
+                                android.graphics.pdf.PdfRenderer.Page
+                                        .RENDER_MODE_FOR_PRINT);
+                        android.graphics.pdf.PdfDocument.PageInfo info =
+                                new android.graphics.pdf.PdfDocument
+                                        .PageInfo.Builder(842, 595,
+                                                index + 1).create();
+                        android.graphics.pdf.PdfDocument.Page target =
+                                document.startPage(info);
+                        target.getCanvas().drawBitmap(bitmap, null,
+                                new android.graphics.RectF(0, 0, 842,
+                                        595), null);
+                        document.finishPage(target);
+                    } finally {
+                        bitmap.recycle();
+                    }
+                } finally {
+                    page.close();
+                }
+            }
+            document.writeTo(out);
+            out.flush();
+        } finally {
+            document.close();
+            if (renderer != null) renderer.close();
+            descriptor.close();
+        }
+    }
+
     /** Print via the Android print framework (API 19+, minSdk is 23). */
     public static void print(Context context, final File file, String jobName)
             throws IOException {
@@ -304,21 +396,42 @@ public final class ReportFileActions {
                 InputStream in = null;
                 OutputStream out = null;
                 try {
-                    in = new FileInputStream(file);
                     out = new FileOutputStream(destination.getFileDescriptor());
-                    byte[] buffer = new byte[8192];
-                    int read;
-                    while ((read = in.read(buffer)) != -1) {
-                        if (cancellationSignal.isCanceled()) {
-                            callback.onWriteCancelled();
-                            return;
-                        }
-                        out.write(buffer, 0, read);
+                    int[][] ranges = new int[pages == null ? 0
+                            : pages.length][2];
+                    for (int i = 0; i < ranges.length; i++) {
+                        ranges[i][0] = pages[i].getStart();
+                        ranges[i][1] = pages[i].getEnd();
                     }
-                    out.flush();
-                    callback.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES});
+                    java.util.List<Integer> selected =
+                            selectedPages(ranges, pageCount);
+                    if (selected.isEmpty()
+                            || selected.size() == pageCount) {
+                        in = new FileInputStream(file);
+                        byte[] buffer = new byte[8192];
+                        int read;
+                        while ((read = in.read(buffer)) != -1) {
+                            if (cancellationSignal.isCanceled()) {
+                                callback.onWriteCancelled();
+                                return;
+                            }
+                            out.write(buffer, 0, read);
+                        }
+                        out.flush();
+                        callback.onWriteFinished(
+                                new PageRange[]{PageRange.ALL_PAGES});
+                    } else {
+                        writeSelectedPages(file, selected, out,
+                                cancellationSignal);
+                        callback.onWriteFinished(pages);
+                    }
                 } catch (IOException e) {
-                    callback.onWriteFailed("The report could not be sent to the printer.");
+                    if (cancellationSignal.isCanceled()) {
+                        callback.onWriteCancelled();
+                    } else {
+                        callback.onWriteFailed(
+                                "The report could not be sent to the printer.");
+                    }
                 } finally {
                     closeQuietly(in);
                     closeQuietly(out);
