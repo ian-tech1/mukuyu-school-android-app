@@ -375,4 +375,45 @@ public final class AnalysisRankingGradingTest {
         assertEquals("LOW",
                 OverviewAnalytics.bandCodeFor(0.0, custom));
     }
+
+    @Test
+    public void staleExamResolvesAndLevelFollowsSelectedCat() {
+        // Saved exam deleted/inactive: resolve to first active exam,
+        // never blank rows labelled Average.
+        AnalysisAnalytics.Result stale = AnalysisAnalytics.compute(
+                input(), scope("deleted-exam", "marks"));
+        assertEquals("e1", stale.examId);
+        assertEquals("CAT 1", stale.examLabel);
+        // E has CAT2 maths only: in CAT1 she is unmarked (value
+        // null, no level), not average-levelled.
+        AnalysisAnalytics.LearnerRowOut e = row(stale, "e");
+        assertNull(e.value);
+        assertNull(e.level);
+        assertEquals(0, e.position);
+        // B CAT1 mean 92.75 -> EE1 selected level.
+        assertEquals("EE1", row(stale, "b").level);
+        // CSV level is the selected-CAT level too.
+        assertTrue(AnalysisAnalytics.meritCsv(stale).contains("EE1"));
+    }
+
+    @Test
+    public void inactiveLearnersExcludedFromAnalysis() {
+        OverviewAnalytics.Input input = input();
+        // B is top in Average; marking B inactive removes the row,
+        // the count and the stream summary, and A/C become first.
+        for (OverviewAnalytics.LearnerRow learner : input.learners) {
+            if ("b".equals(learner.id)) learner.status = "archived";
+        }
+        AnalysisAnalytics.Result result = AnalysisAnalytics.compute(
+                input, scope(null, "marks"));
+        assertEquals(5, result.learnerCount);
+        assertEquals(5, result.rows.size());
+        for (AnalysisAnalytics.LearnerRowOut row : result.rows) {
+            assertTrue(!"b".equals(row.board.learner.id));
+        }
+        assertEquals(1, row(result, "a").position);
+        assertEquals(5, result.streamSummary.get(0).learnerCount);
+        assertTrue(!AnalysisAnalytics.meritCsv(result)
+                .contains("Learner B"));
+    }
 }

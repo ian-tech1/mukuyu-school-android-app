@@ -473,32 +473,31 @@ public final class OverviewAnalyticsTest {
     public void analysisAverageTotalMarksRanking() {
         AnalysisAnalytics.Result result =
                 AnalysisAnalytics.compute(input(), analysisScope());
-        assertEquals(4, result.rows.size());
-        // Total marks (sum of subject averages): Five 200, One 170,
-        // Two 70, Three 60.
-        assertEquals("Learner Five", result.rows.get(0).board.learner.name);
+        // Archived Learner Five is excluded from Analysis (but
+        // still counts on Overview, see KPI test above).
+        assertEquals(3, result.rows.size());
+        // Total marks (sum of subject averages): One 170, Two 70,
+        // Three 60.
+        assertEquals("Learner One", result.rows.get(0).board.learner.name);
         assertEquals(1, result.rows.get(0).position);
-        assertEquals(200.0, result.rows.get(0).rankingScore, 0.001);
-        assertEquals("Learner One", result.rows.get(1).board.learner.name);
-        assertEquals(170.0, result.rows.get(1).rankingScore, 0.001);
-        assertEquals("Learner Two", result.rows.get(2).board.learner.name);
-        assertEquals(70.0, result.rows.get(2).rankingScore, 0.001);
+        assertEquals(170.0, result.rows.get(0).rankingScore, 0.001);
+        assertEquals("Learner Two", result.rows.get(1).board.learner.name);
+        assertEquals(70.0, result.rows.get(1).rankingScore, 0.001);
         assertEquals("Learner Three",
-                result.rows.get(3).board.learner.name);
-        assertEquals(60.0, result.rows.get(3).rankingScore, 0.001);
+                result.rows.get(2).board.learner.name);
+        assertEquals(60.0, result.rows.get(2).rankingScore, 0.001);
         assertEquals("Total marks", result.rankingLabel);
         // KPI tiles exact labels/order.
         assertEquals("Total marks mean", result.kpiTiles.get(0).title);
         assertEquals("Top learner", result.kpiTiles.get(1).title);
-        assertEquals("Learner Five", result.kpiTiles.get(1).value);
+        assertEquals("Learner One", result.kpiTiles.get(1).value);
         assertEquals("Top stream", result.kpiTiles.get(2).title);
         assertEquals("Girls / boys", result.kpiTiles.get(3).title);
-        // Stream summary: NORTH mean of values (85+35+100)/3.
+        // Stream summary: NORTH mean of values (85+35)/2.
         assertEquals("NORTH", result.streamSummary.get(0).name);
-        assertEquals(3, result.streamSummary.get(0).learnerCount);
-        assertEquals(220.0 / 3.0, result.streamSummary.get(0).mean,
-                0.001);
-        assertEquals("Learner Five", result.streamSummary.get(0).topLearner);
+        assertEquals(2, result.streamSummary.get(0).learnerCount);
+        assertEquals(60.0, result.streamSummary.get(0).mean, 0.001);
+        assertEquals("Learner One", result.streamSummary.get(0).topLearner);
     }
 
     @Test
@@ -507,9 +506,9 @@ public final class OverviewAnalyticsTest {
         scope.examId = "e1";
         AnalysisAnalytics.Result result =
                 AnalysisAnalytics.compute(input(), scope);
-        // CAT 1 totals: Five 200, One 160, Two 60, Three 60 (tie).
-        assertEquals(3, result.rows.get(2).position);
-        assertEquals(3, result.rows.get(3).position);
+        // CAT 1 totals: One 160, Two 60, Three 60 (tie).
+        assertEquals(2, result.rows.get(1).position);
+        assertEquals(2, result.rows.get(2).position);
         assertEquals("CAT 1", result.examLabel);
     }
 
@@ -522,12 +521,11 @@ public final class OverviewAnalyticsTest {
         assertEquals("Total subject points", result.rankingLabel);
         assertEquals("Total subject points mean",
                 result.kpiTiles.get(0).title);
-        // Five: 8+8=16; One: EE2 7 + EE1 8 = 15.
-        assertEquals(16.0, result.rows.get(0).rankingScore, 0.001);
-        assertEquals(15.0, result.rows.get(1).rankingScore, 0.001);
+        // One: EE2 7 + EE1 8 = 15 (archived Five excluded).
+        assertEquals(15.0, result.rows.get(0).rankingScore, 0.001);
         assertEquals(Integer.valueOf(7),
-                result.rows.get(1).subjectPoints.get(0));
-        assertEquals("EE2", result.rows.get(1).subjectLevels.get(0));
+                result.rows.get(0).subjectPoints.get(0));
+        assertEquals("EE2", result.rows.get(0).subjectLevels.get(0));
     }
 
     @Test
@@ -562,7 +560,8 @@ public final class OverviewAnalyticsTest {
         assertTrue(csv.startsWith("Position,Roll,Admission Number,Name,"
                 + "Gender,Stream,MATH,ENG,Mean,Total Points,Total Marks,"
                 + "Level\n"));
-        assertTrue(csv.contains("Learner Five"));
+        assertTrue(csv.contains("Learner One"));
+        assertTrue(!csv.contains("Learner Five"));
         assertEquals("Top and support learners", result.topSupport.title);
         assertEquals("Subject coverage", result.subjectCoverage.title);
         assertEquals("Class awards and subject leaders",
