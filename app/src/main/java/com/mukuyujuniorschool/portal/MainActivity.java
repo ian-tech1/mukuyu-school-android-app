@@ -150,6 +150,7 @@ public class MainActivity extends Activity {
     private boolean portalPageCommittedVisible;
     private long blankWatchdogGeneration = -1L;
     private Runnable blankWatchdogRunnable;
+    private long blankVisualCallbackGeneration = -1L;
     // One stable backdrop for window, container, WebView and
     // loading overlay: mismatched layers flashing navy/white/cream
     // between paints read as the screen switching on and off.
@@ -1360,9 +1361,18 @@ public class MainActivity extends Activity {
                 // DOM is meaningful; still wait for Chromium to
                 // report that visual state ready to draw before
                 // dropping the splash over a grey raster.
+                if (blankVisualCallbackGeneration == generation) {
+                    scheduleBlankPageCheck(view, generation,
+                            attempt + 1, 1500L);
+                    return;
+                }
+                blankVisualCallbackGeneration = generation;
                 view.postVisualStateCallback(generation,
                         new WebView.VisualStateCallback() {
                     @Override public void onComplete(long requestId) {
+                        if (blankVisualCallbackGeneration == requestId) {
+                            blankVisualCallbackGeneration = -1L;
+                        }
                         if (isFinishing() || isDestroyed()
                                 || view != portalWebView
                                 || requestId != portalDocumentGeneration) {
@@ -1391,7 +1401,9 @@ public class MainActivity extends Activity {
                         1500L);
                 return;
             }
-            if (PortalDesktopPolicy.blankPageWatchdogExpired(attempt)) {
+            if (PortalDesktopPolicy.shouldRollbackForcedDesktopLayout(
+                    PortalDesktopPolicy.blankPageWatchdogExpired(attempt),
+                    false)) {
                 clearBlankPageWatchdog(generation);
                 // A forced canvas that only ever paints grey must
                 // not trap the next cold start: unpersist it so

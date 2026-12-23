@@ -559,6 +559,24 @@ public final class PortalDesktopPolicy {
             boolean forcedLayout, boolean meaningfulVisualPaint) {
         return forcedLayout && meaningfulVisualPaint;
     }
+    /** Raster pixels the forced canvas asks Chromium to paint. */
+    public static long desktopRasterAreaPx(int containerWidthPx,
+            int containerHeightPx) {
+        if (containerWidthPx <= 0 || containerHeightPx <= 0) return 0L;
+        float scale = desktopViewScale(containerWidthPx);
+        return (long) desktopLayoutWidthPx()
+                * desktopLayoutHeightPx(containerHeightPx, scale);
+    }
+    /**
+     * Roll back persisted forced layout when the blank watchdog
+     * expires without meaningful paint: a grey-only canvas must
+     * not trap every cold start. A meaningful paint never rolls
+     * back, and a still-running watchdog changes nothing.
+     */
+    public static boolean shouldRollbackForcedDesktopLayout(
+            boolean watchdogExpired, boolean meaningfulVisualPaint) {
+        return watchdogExpired && !meaningfulVisualPaint;
+    }
     public static int desktopLayoutHeightPx(int containerHeightPx,
             float scale) {
         if (containerHeightPx <= 0 || scale <= 0) return containerHeightPx;
@@ -814,16 +832,20 @@ public final class PortalDesktopPolicy {
         // + Music painted, header/cards still grey tiles) because
         // the full DOM exists before raster. Visible-rect count
         // is capped scan for low-end cost.
+        // No body.innerText: it forces a full-page layout/text
+        // pass over the long Overview on every 750ms poll (ANR
+        // cost on the Redmi). Text is summed from visible leaf
+        // elements inside the same capped scan instead.
         return "(function(){try{var b=document.body;"
-                + "var t=b?(b.innerText||b.textContent||''):'';"
-                + "var els=b?b.querySelectorAll('*'):[];var vis=0;"
+                + "var els=b?b.querySelectorAll('*'):[];var vis=0,t=0;"
                 + "var vh=window.innerHeight||0,vw=window.innerWidth||0;"
                 + "for(var i=0;i<els.length&&i<400;i++){"
                 + "var r=els[i].getBoundingClientRect();"
                 + "if(r.width>2&&r.height>2&&r.bottom>0&&r.right>0"
-                + "&&r.top<vh&&r.left<vw)vis++;}"
-                + "return JSON.stringify({text:t.trim().length,"
-                + "elements:vis});}"
+                + "&&r.top<vh&&r.left<vw){vis++;"
+                + "if(!els[i].children.length&&t<200)"
+                + "t+=(els[i].textContent||'').trim().length;}}"
+                + "return JSON.stringify({text:t,elements:vis});}"
                 + "catch(e){return '{\"text\":0,\"elements\":0}';}})()";
     }
 
