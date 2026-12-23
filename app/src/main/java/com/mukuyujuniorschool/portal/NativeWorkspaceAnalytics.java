@@ -141,7 +141,8 @@ public final class NativeWorkspaceAnalytics {
         double last=Double.NaN; int position=0;
         for (int i=0; i<result.size(); i++) {
             LearnerSummary row=result.get(i);
-            if (Double.compare(row.mean,last)!=0) { position=i+1; last=row.mean; }
+            if (Double.isNaN(row.mean)) position=0;
+            else if (Double.compare(row.mean,last)!=0) { position=i+1; last=row.mean; }
             ranked.add(new LearnerSummary(row.id,row.name,row.roll,row.gradeId,row.streamId,row.mean,
                     row.scoredSubjects,row.totalSubjects,row.level, position, result.size()));
         }
@@ -296,10 +297,10 @@ public final class NativeWorkspaceAnalytics {
         for(JSONObject mark: rows("marks")) if(learner.equals(mark.optString("learnerId")) && subject.equals(mark.optString("subjectId")) && exam.equals(mark.optString("examId")) && year.equals(mark.optString("yearId")) && term.equals(mark.optString("termId"))) return mark;
         return null;
     }
-    private static boolean isRecorded(JSONObject mark) { String status=mark.optString("status","recorded"); return !"missing".equals(status) && !"absent".equals(status) && !"excused".equals(status) && !"withheld".equals(status); }
+    private static boolean isRecorded(JSONObject mark) { String status=mark.optString("status","recorded"); if ("missing".equals(status)||"absent".equals(status)||"excused".equals(status)||"withheld".equals(status)) return false; Object score=mark.opt("score"); return score instanceof Number && !Double.isNaN(((Number)score).doubleValue()) && !Double.isInfinite(((Number)score).doubleValue()); }
     private static double mean(List<Double> values) { double n=0; for(Double value:values) n+=value; return values.isEmpty()?Double.NaN:n/values.size(); }
     private static String format(double value) { return String.format(java.util.Locale.US,"%.2f",value); }
-    private static String bandCode(double score,List<JSONObject> bands) { if(Double.isNaN(score)||bands.isEmpty()) return null; JSONObject best=null; for(JSONObject band:bands) if(score+1e-9>=band.optDouble("minScore" ) && (best==null||band.optDouble("minScore")>best.optDouble("minScore"))) best=band; return best==null?null:best.optString("code"); }
+    private static String bandCode(double score,List<JSONObject> bands) { if(Double.isNaN(score)||bands.isEmpty()) return null; JSONObject best=null,lowest=null; for(JSONObject band:bands){ if(lowest==null||band.optDouble("minScore")<lowest.optDouble("minScore")) lowest=band; if(score+1e-9>=band.optDouble("minScore") && (best==null||band.optDouble("minScore")>best.optDouble("minScore"))) best=band; } JSONObject chosen=best==null?lowest:best; return chosen==null?null:chosen.optString("code"); }
     private List<JSONObject> rows(String key) { List<JSONObject> result=new ArrayList<>(); JSONArray array=snapshot.optJSONArray(key); if(array==null)return result; for(int i=0;i<array.length();i++){JSONObject row=array.optJSONObject(i);if(row!=null)result.add(row);} return result; }
     private static void sortByNumber(List<JSONObject> rows,final String key){Collections.sort(rows,new Comparator<JSONObject>(){public int compare(JSONObject a,JSONObject b){return Integer.compare(a.optInt(key),b.optInt(key));}});}
 }
