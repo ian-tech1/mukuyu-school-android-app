@@ -428,4 +428,52 @@ public final class PortalDesktopPolicyTest {
                     DesktopTableGeometry.learnersTableWidthDp(), screen));
         }
     }
+
+    @Test
+    public void forcedDesktopLayoutWidthGeometry() {
+        // Redmi-class: 720px wide, density 2.0 -> 360dp phone.
+        assertEquals(2560, PortalDesktopPolicy.desktopLayoutWidthPx(2f));
+        assertEquals(0.28125f,
+                PortalDesktopPolicy.desktopViewScale(720, 2f), 0.0001f);
+        // Scaled height fills the container exactly.
+        int h = PortalDesktopPolicy.desktopLayoutHeightPx(1400, 0.28125f);
+        assertEquals(1400f, h * 0.28125f, 1f);
+        // Desktop-width container: no downscale.
+        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(2560, 2f),
+                0.0001f);
+        assertEquals(1f, PortalDesktopPolicy.desktopViewScale(0, 2f),
+                0.0001f);
+    }
+
+    @Test
+    public void desktopRecoveryEscalatesToForcedWidth() {
+        assertEquals(1, PortalDesktopPolicy
+                .nextDesktopRecoveryStage(360, 0, false));
+        assertEquals(2, PortalDesktopPolicy
+                .nextDesktopRecoveryStage(360, 1, false));
+        assertEquals(2, PortalDesktopPolicy
+                .nextDesktopRecoveryStage(360, 2, false));
+        // Desktop proven / loading / unknown: never escalate.
+        assertEquals(0, PortalDesktopPolicy
+                .nextDesktopRecoveryStage(1280, 0, false));
+        assertEquals(1, PortalDesktopPolicy
+                .nextDesktopRecoveryStage(360, 1, true));
+        assertEquals(0, PortalDesktopPolicy
+                .nextDesktopRecoveryStage(0, 0, false));
+    }
+
+    @Test
+    public void desktopDiagnosticsAndIdentityScripts() {
+        String diag = PortalDesktopPolicy.desktopDiagnosticsScript();
+        assertTrue(diag.contains("innerWidth"));
+        assertTrue(diag.contains("visualViewport"));
+        assertTrue(diag.contains("swController"));
+        assertTrue(diag.contains("meta"));
+        String identity = PortalDesktopPolicy.desktopIdentityScript();
+        assertTrue(identity.contains("'width',1280"));
+        assertTrue(identity.contains("'mobile',false"));
+        // Identity runs at document-start as part of viewport pin.
+        assertTrue(PortalDesktopPolicy.viewportScript(360)
+                .startsWith(identity));
+    }
 }
