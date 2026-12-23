@@ -645,6 +645,10 @@ public final class OfflineAuthManager {
         }
         if (scopeDiffers(session.schoolId, expectedSchoolId)
                 || scopeDiffers(session.roleName, expectedRoleName)) {
+            // Clear the stale-scope session: PIN unlock preserves
+            // previous scope, so leaving it made a correct PIN loop
+            // setup -> shell -> setup forever after a role change.
+            storage.remove(SESSION_KEY);
             return SessionStatus.SCOPE_MISMATCH;
         }
         long now = clock.wallMillis();
