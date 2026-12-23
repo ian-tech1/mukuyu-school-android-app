@@ -363,9 +363,26 @@ public class MainActivity extends Activity {
         // offline app (PIN unlock in OfflineSetupActivity), never a
         // WebView that can only fail without data bundles. This is
         // the cold-start/force-stop/reboot path.
-        if (isEnrolledReady() && !isNetworkAvailable() && deepLinkUrl == null
+        if (deepLinkUrl == null && isNetworkAvailable()) {
+            // Link queued by an earlier offline cold start.
+            deepLinkUrl = getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+                    .getString("pending_deep_link_url", null);
+            if (deepLinkUrl != null) {
+                getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit()
+                        .remove("pending_deep_link_url").apply();
+            }
+        }
+        if (isEnrolledReady() && !isNetworkAvailable()
                 && !(getIntent() != null && getIntent()
                         .getBooleanExtra("force_desktop_portal", false))) {
+            // A portal deep link tapped offline must not block the
+            // offline app: queue it durably, open downloaded
+            // records now, load the link on the next online open.
+            if (deepLinkUrl != null) {
+                getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit()
+                        .putString("pending_deep_link_url", deepLinkUrl)
+                        .apply();
+            }
             startActivity(new Intent(this,
                     com.mukuyujuniorschool.portal.provisioning
                             .OfflineSetupActivity.class));
@@ -500,11 +517,17 @@ public class MainActivity extends Activity {
                 : OfflineSupport.decidePortalUrl(this, offlineCacheStore,
                         initialUrl != null ? initialUrl : PORTAL_URL);
         if (urlToLoad == null) {
-            // Legacy records never auto-open: the panel offers the
-            // explicit tap (device credential) instead.
             if (deepLinkUrl != null) pendingDeepLinkUrl = deepLinkUrl;
-            showOfflineError(PortalFallbackPolicy.unreachableMessage(
-                    isNetworkAvailable(), isEnrolledReady()));
+            // Downloaded records auto-open offline (cached-session /
+            // PIN gate inside); no setup-button panel first.
+            // Legacy-only records keep the explicit-tap panel.
+            if (isEnrolledReady()) {
+                openNativeOfflineOrSetup();
+            } else {
+                showOfflineError(PortalFallbackPolicy
+                        .unreachableMessage(isNetworkAvailable(),
+                                false));
+            }
         } else if (initialUrl != null && isNetworkAvailable()) {
             portalWebView.loadUrl(urlToLoad);
         } else if (savedInstanceState != null) {
@@ -3538,6 +3561,47 @@ public class MainActivity extends Activity {
             switch (action) {
                 case ALREADY_READY:
                     autoInitTriggeredFor = detectedAccountId;
+                    // Trusted online login just proved the user: cache
+                    // the scoped offline session again (12h TTL), so
+                    // going offline later opens records directly
+                    // instead of demanding the PIN after every online
+                    // sign-in. Background sync alone never does this;
+                    // only this user-present handoff. Fails closed
+                    // inside if scope/authorisation do not match.
+                    if (!startupExecutor.isShutdown()) {
+                        final String readyRole = state.role;
+                        startupExecutor.execute(() -> {
+                            try {
+                                com.mukuyujuniorschool.portal.offlineauth
+                                        .OfflineAuthManager auth =
+                                        new com.mukuyujuniorschool.portal
+                                                .offlineauth.OfflineAuthManager(
+                                        new com.mukuyujuniorschool.portal
+                                                .offlineauth
+                                                .SharedPreferencesOfflineAuthStorage(
+                                                        MainActivity.this),
+                                        new com.mukuyujuniorschool.portal
+                                                .offlineauth.KeystoreOuterWrap(),
+                                        new com.mukuyujuniorschool.portal
+                                                .offlineauth.AndroidAuthClock());
+                                // Renew the authorisation window first:
+                                // establishSession fails closed when it
+                                // has lapsed, even though the user just
+                                // signed in online successfully.
+                                if (auth.recordServerContact(
+                                        detectedAccountId,
+                                        System.currentTimeMillis(),
+                                        com.mukuyujuniorschool.portal
+                                                .offlineauth.RoleCategory
+                                                .fromRoleName(readyRole))) {
+                                    auth.establishSession(detectedAccountId,
+                                            null, readyRole);
+                                }
+                            } catch (RuntimeException ignored) {
+                                // PIN unlock remains the fallback.
+                            }
+                        });
+                    }
                     if (com.mukuyujuniorschool.portal.sync.NativeSyncFlags
                             .fromContext(this).engineEnabled()) {
                         com.mukuyujuniorschool.portal.sync.SyncScheduler
@@ -3811,16 +3875,34 @@ public class MainActivity extends Activity {
         refreshConnectionStatus();
     }
 
-    /** True only after a verified READY first sync on this device. */
+    /**
+     * True when downloaded records may open offline on this device:
+     * verified READY, or an earlier READY (shell enabled) whose
+     * stage a later failed refresh knocked to FAILED/BOOTSTRAP
+     * while records + PIN remain. Cold-start airplane routing,
+     * failure fallback and the panel button all use this, so a
+     * failed online refresh can never strand the offline app.
+     * The cached-session/PIN gate in OfflineSetupActivity and the
+     * shell still decides who may actually open the records.
+     */
     private boolean isEnrolledReady() {
         try {
             com.mukuyujuniorschool.portal.provisioning.ProvisioningState state =
                     new com.mukuyujuniorschool.portal.provisioning
                             .ProvisioningState(this);
-            return state.stage
-                    == com.mukuyujuniorschool.portal.provisioning
-                            .ProvisioningState.Stage.READY
-                    && state.accountId != null;
+            String pinAccountId = new com.mukuyujuniorschool.portal
+                    .offlineauth.OfflineAuthManager(
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .SharedPreferencesOfflineAuthStorage(this),
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .KeystoreOuterWrap(),
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .AndroidAuthClock())
+                    .enrolledAccountIdOrNull();
+            return state.canOpenDownloadedRecordsOffline(
+                    com.mukuyujuniorschool.portal.shell.ShellFlags
+                            .fromContext(this).shellEnabled(),
+                    pinAccountId);
         } catch (Exception ignored) {
             return false;
         }
@@ -3893,12 +3975,7 @@ public class MainActivity extends Activity {
      */
     private void openNativeOfflineOrSetup() {
         if (isFinishing() || isDestroyed() || nativeOfflineRouteOpened) return;
-        com.mukuyujuniorschool.portal.provisioning.ProvisioningState state =
-                new com.mukuyujuniorschool.portal.provisioning
-                        .ProvisioningState(this);
-        if (state.stage == com.mukuyujuniorschool.portal.provisioning
-                        .ProvisioningState.Stage.READY
-                && state.accountId != null) {
+        if (isEnrolledReady()) {
             nativeOfflineRouteOpened = true;
             // READY + portal failure must not bypass the offline-auth
             // gate: OfflineSetupActivity validates the live session
