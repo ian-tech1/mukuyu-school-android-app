@@ -101,6 +101,46 @@ public final class UpdaterUtils {
             + minutes + (minutes == 1L ? " minute." : " minutes.");
     }
 
+    /**
+     * Human-readable PackageInstaller failure. Status values are
+     * android.content.pm.PackageInstaller.STATUS_* (kept as literals
+     * so this stays a pure, unit-testable helper). The system message
+     * is appended when present: it carries the exact cause (signature
+     * mismatch, version downgrade, storage) that decides whether an
+     * install-over can work at all or the installed build was signed
+     * with a different key and must be uninstalled first.
+     */
+    public static String installStatusMessage(int status,
+            String systemMessage) {
+        String base;
+        switch (status) {
+            case 0: base = "Update installed."; break;
+            case 2: base = "Update blocked by Android or Play "
+                    + "Protect. Open the update and choose "
+                    + "\"Install anyway\" only for the verified "
+                    + "Mukuyu update."; break;
+            case 3: base = "Update cancelled at the Android "
+                    + "confirmation. It will be offered again; "
+                    + "your data is unchanged."; break;
+            case 4: base = "Downloaded update package was invalid "
+                    + "or incomplete. It will be downloaded again."; break;
+            case 5: base = "Update conflicts with the installed app "
+                    + "(different signing key or a newer version is "
+                    + "already installed). Android cannot install "
+                    + "over a differently-signed build."; break;
+            case 6: base = "Not enough storage to install the "
+                    + "update. Free space and try again."; break;
+            case 7: base = "Update is incompatible with this device "
+                    + "or the installed app."; break;
+            default: base = "Android installer failed to install "
+                    + "the update."; break;
+        }
+        if (systemMessage != null && !systemMessage.trim().isEmpty()) {
+            base += " (" + systemMessage.trim() + ")";
+        }
+        return base;
+    }
+
     public static boolean isSha256(String value) {
         return value != null && value.matches("(?i)^[0-9a-f]{64}$");
     }

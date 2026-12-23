@@ -51,6 +51,10 @@ public class UpdatesActivity extends Activity {
         findViewById(R.id.update_later).setOnClickListener(v -> finish());
         check.setOnClickListener(v -> checkForUpdates(true)); updateNow.setOnClickListener(v -> download());
         showCached(); checkForUpdates(false);
+        String installError = manager.getLastInstallError();
+        if (installError != null && !installError.isEmpty()) {
+            status.setText("Last update attempt: " + installError);
+        }
         requestNotificationPermissionSafely();
     }
 

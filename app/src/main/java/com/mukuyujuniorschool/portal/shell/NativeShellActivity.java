@@ -3147,8 +3147,11 @@ public final class NativeShellActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BrandTokens.NAVY);
         scroll.addView(column);
-        int drawerWidth = Math.min(dp(360),
-                getResources().getDisplayMetrics().widthPixels - dp(16));
+        int screenDp = (int) (getResources().getDisplayMetrics()
+                .widthPixels
+                / getResources().getDisplayMetrics().density);
+        int drawerWidth = dp(com.mukuyujuniorschool.portal
+                .PortalDesktopPolicy.offlineDrawerWidthDp(screenDp));
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT);
         params.gravity = Gravity.START;
