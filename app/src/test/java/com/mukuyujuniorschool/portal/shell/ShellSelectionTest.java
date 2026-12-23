@@ -71,12 +71,72 @@ public final class ShellSelectionTest {
     public void staleAutoPeriodHealsToActiveButExplicitPickKept() {
         ShellSelection s = completeMarks();
         s.yearId = "y1990"; s.yearLabel = "1990";
-        s.termId = "t1"; s.termLabel = "Term 1"; s.periodExplicit = false;
+        s.termId = "t1"; s.termLabel = "Term 1";
+        s.yearExplicit = false; s.termExplicit = false;
         assertTrue(s.healPeriod("y2026", "2026", "t3", "Term 3"));
         assertEquals("2026", s.yearLabel); assertEquals("Term 3", s.termLabel);
-        s.periodExplicit = true;
+        s.yearExplicit = true; s.termExplicit = true;
         assertFalse(s.healPeriod("y1990", "1990", "t1", "Term 1"));
         assertEquals("2026", s.yearLabel);
+        assertEquals("Term 3", s.termLabel);
+    }
+
+    @Test
+    public void explicitYearOnlyStillHealsTermToActive() {
+        // Picking a year must not lock a stale auto term.
+        ShellSelection s = completeMarks();
+        s.yearId = "y2025"; s.yearLabel = "2025"; s.yearExplicit = true;
+        s.termId = "t1"; s.termLabel = "Term 1"; s.termExplicit = false;
+        assertTrue(s.healPeriod("y2026", "2026", "t3", "Term 3"));
+        assertEquals("2025", s.yearLabel);
+        assertEquals("Term 3", s.termLabel);
+    }
+
+    @Test
+    public void explicitTermOnlyStillHealsYearToActive() {
+        // Picking a term must not lock a stale auto year (1990).
+        ShellSelection s = completeMarks();
+        s.yearId = "y1990"; s.yearLabel = "1990"; s.yearExplicit = false;
+        s.termId = "t2"; s.termLabel = "Term 2"; s.termExplicit = true;
+        assertTrue(s.healPeriod("y2026", "2026", "t3", "Term 3"));
+        assertEquals("2026", s.yearLabel);
+        assertEquals("Term 2", s.termLabel);
+    }
+
+    @Test
+    public void staleExplicitIdsClearForDefaultButValidAndEmptyKept() {
+        ShellSelection s = completeMarks();
+        s.yearId = "yGone"; s.yearLabel = "Gone"; s.yearExplicit = true;
+        s.termId = "tGone"; s.termLabel = "Gone"; s.termExplicit = true;
+        assertTrue(s.clearStaleExplicitYear(
+                java.util.Arrays.asList("y2026")));
+        assertNull(s.yearId); assertNull(s.yearLabel);
+        assertFalse(s.yearExplicit);
+        assertTrue(s.clearStaleExplicitTerm(
+                java.util.Arrays.asList("t3")));
+        assertNull(s.termId); assertFalse(s.termExplicit);
+        // Cleared fields now heal to the active defaults.
+        assertTrue(s.healPeriod("y2026", "2026", "t3", "Term 3"));
+        assertEquals("2026", s.yearLabel);
+        assertEquals("Term 3", s.termLabel);
+        // A still-present explicit pick, and empty (unsynced)
+        // options, clear nothing.
+        s.yearExplicit = true; s.termExplicit = true;
+        assertFalse(s.clearStaleExplicitYear(
+                java.util.Arrays.asList("y2026")));
+        assertFalse(s.clearStaleExplicitTerm(
+                java.util.Collections.<String>emptyList()));
+        assertEquals("2026", s.yearLabel);
+        assertEquals("Term 3", s.termLabel);
+    }
+
+    @Test
+    public void copyKeepsYearAndTermExplicitIndependently() {
+        ShellSelection s = completeMarks();
+        s.yearExplicit = true; s.termExplicit = false;
+        ShellSelection copy = s.copy();
+        assertTrue(copy.yearExplicit);
+        assertFalse(copy.termExplicit);
     }
 
     @Test
