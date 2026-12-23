@@ -13,6 +13,7 @@ import android.content.IntentFilter;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -65,6 +66,7 @@ import android.widget.Toast;
 import android.util.Base64;
 import android.util.Base64InputStream;
 import android.webkit.MimeTypeMap;
+import android.webkit.RenderProcessGoneDetail;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -128,6 +130,15 @@ public class MainActivity extends Activity {
     private boolean desktopGeometryListenerInstalled;
     private boolean desktopVerifiedThisProcess;
     private long lastDesktopVerifyAt;
+    // Renderer-death recovery bookkeeping (UI thread only): a
+    // bounded streak so a page that kills its renderer cannot
+    // recreate/flash in a loop.
+    private int renderProcessGoneStreak;
+    private long lastRenderProcessGoneAtMs;
+    // One stable backdrop for window, container, WebView and
+    // loading overlay: mismatched layers flashing navy/white/cream
+    // between paints read as the screen switching on and off.
+    private static final int STABLE_BACKGROUND = 0xFF0E2A4A;
     private boolean serviceWorkerClientInstalled;
     private static final java.util.concurrent.atomic.AtomicInteger
             desktopInterceptInvoked =
@@ -301,6 +312,11 @@ public class MainActivity extends Activity {
         // layout inflation left an already-active portal SW
         // bypassing the desktop intercept on install-over.
         installServiceWorkerDesktopIntercept();
+        // Stable background from the first frame: the window theme
+        // colour must not flash behind/around the WebView while it
+        // paints, resizes to the desktop canvas or recovers.
+        getWindow().setBackgroundDrawable(
+                new ColorDrawable(STABLE_BACKGROUND));
         setContentView(R.layout.activity_main);
 
         appRoot = findViewById(R.id.app_root);
@@ -310,6 +326,11 @@ public class MainActivity extends Activity {
         bottomBar = findViewById(R.id.bottom_bar);
         offlinePanel = findViewById(R.id.offline_panel);
         loadingOverlay = findViewById(R.id.loading_overlay);
+        appRoot.setBackgroundColor(STABLE_BACKGROUND);
+        webContainer.setBackgroundColor(STABLE_BACKGROUND);
+        portalWebView.setBackgroundColor(STABLE_BACKGROUND);
+        loadingOverlay.setBackgroundColor(STABLE_BACKGROUND);
+        offlinePanel.setBackgroundColor(STABLE_BACKGROUND);
         offlineMessage = findViewById(R.id.offline_message);
         connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
@@ -688,6 +709,17 @@ public class MainActivity extends Activity {
         // phone page. NORMAL keeps the 1280 layout as served.
         settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // Algorithmic darkening OFF: the portal ships its own
+        // burgundy/cream/navy palette. On a dark-theme phone the
+        // WebView otherwise auto-darkens it, and the inversion
+        // repaints (cream<->dark) as pages load/resize -- part of
+        // the reported screen flashing on and off, plus extra
+        // renderer work on a low-end phone.
+        if (WebViewFeature.isFeatureSupported(
+                WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(
+                    settings, false);
+        }
         // Fit the whole 1280 desktop canvas to this screen from the
         // first load; 0/default left a phone-width visual viewport.
         applyDesktopInitialScale(view);
@@ -710,8 +742,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
-        // Portal backdrop navy, never white flash before the page paints.
-        view.setBackgroundColor(0xFF0E2A4A);
+        // Stable portal backdrop, same colour as window/container/
+        // overlay, never a white flash before the page paints.
+        view.setBackgroundColor(STABLE_BACKGROUND);
         view.setWebViewClient(new PortalWebViewClient());
         view.setWebChromeClient(createChromeClient(mainWindow));
         if (mainWindow) {
@@ -866,11 +899,19 @@ public class MainActivity extends Activity {
     }
 
     private void closeLoginPopup() {
+        closeLoginPopup(false);
+    }
+
+    private void closeLoginPopup(boolean rendererGone) {
         if (popupWebView != null) {
             removeDesktopDocumentStartScript(popupWebView);
             desktopRefitWidthDp.remove(popupWebView);
-            popupWebView.stopLoading();
-            popupWebView.loadUrl("about:blank");
+            if (!rendererGone) {
+                popupWebView.stopLoading();
+                popupWebView.loadUrl("about:blank");
+            }
+            // A dead renderer must only be destroyed: stopLoading/
+            // loadUrl on it can crash the app process.
             popupWebView.destroy();
             popupWebView = null;
         }
@@ -1040,6 +1081,23 @@ public class MainActivity extends Activity {
             }
         }
 
+        /**
+         * Renderer process died (OOM/crash under the forced
+         * 1280dp canvas on a low-end phone). Returning false --
+         * the default when unhandled -- kills the whole app,
+         * which presented as "App not responding" then a blank/
+         * flashing restart. Handle it: destroy the dead WebView
+         * and recreate a fresh one on the same route (bounded,
+         * see handleRenderProcessGone).
+         */
+        @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+        @Override
+        public boolean onRenderProcessGone(WebView view,
+                RenderProcessGoneDetail detail) {
+            return handleRenderProcessGone(view,
+                    detail != null && detail.didCrash());
+        }
+
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (view == portalWebView && request.isForMainFrame()) {
@@ -1113,6 +1171,121 @@ public class MainActivity extends Activity {
             }
         }
 
+    }
+
+    /**
+     * onRenderProcessGone recovery. Always returns true (handled):
+     * false would let Android kill the app process. The dead
+     * WebView is destroyed without touching its renderer again
+     * and replaced in place -- same container slot, stable
+     * background, desktop configuration and forced geometry --
+     * then the canonical trusted route reloads. Recreation is
+     * bounded by PortalDesktopPolicy: repeated renderer deaths
+     * in a short window stop auto-reloading and show the honest
+     * panel (manual Retry/Home still work on the fresh WebView)
+     * instead of flashing recreate/load/die in a loop.
+     */
+    private boolean handleRenderProcessGone(WebView view,
+            boolean didCrash) {
+        if (view == null) return true;
+        if (view == popupWebView) {
+            closeLoginPopup(true);
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this,
+                        "That page closed unexpectedly. "
+                                + "Please open it again.",
+                        Toast.LENGTH_LONG).show();
+            }
+            return true;
+        }
+        if (view != portalWebView || webContainer == null
+                || isFinishing() || isDestroyed()) {
+            destroyDeadWebView(view);
+            return true;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long sincePrevious = lastRenderProcessGoneAtMs == 0L
+                ? Long.MAX_VALUE : now - lastRenderProcessGoneAtMs;
+        renderProcessGoneStreak = PortalDesktopPolicy
+                .renderProcessGoneStreak(renderProcessGoneStreak,
+                        sincePrevious);
+        lastRenderProcessGoneAtMs = now;
+        boolean recreate = PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(
+                        renderProcessGoneStreak);
+        android.util.Log.w("MukuyuWebView",
+                "Render process gone crash=" + didCrash
+                        + " streak=" + renderProcessGoneStreak
+                        + " recreate=" + recreate);
+        // Restore only the canonical trusted route: never replay
+        // a raw current URL (auth bounce / smuggled query state).
+        String currentUrl = null;
+        try {
+            currentUrl = view.getUrl();
+        } catch (Exception ignored) {
+            // Dead renderer: fall through to last trusted route.
+        }
+        String canonical =
+                PortalRoutePolicy.canonicalLastTrustedUrl(currentUrl);
+        String restoreUrl = canonical != null ? canonical
+                : PortalRoutePolicy.retryUrl(null,
+                        lastTrustedPortalUrl, requestedPortalRoute,
+                        persistedPortalHost());
+        if (customView != null) hideCustomView();
+        int index = webContainer.indexOfChild(view);
+        ViewGroup.LayoutParams oldParams = view.getLayoutParams();
+        destroyDeadWebView(view);
+        WebView replacement = new WebView(this);
+        replacement.setId(R.id.portal_webview);
+        replacement.setBackgroundColor(STABLE_BACKGROUND);
+        portalWebView = replacement;
+        webContainer.addView(replacement, Math.max(0, index),
+                oldParams != null ? oldParams
+                        : new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+        configureWebView(replacement, true);
+        if (desktopLayoutForced) {
+            // Same forced 1280 canvas as before the crash, applied
+            // before load: no mobile->resize flash on recovery.
+            forceDesktopLayoutWidth(replacement);
+        }
+        downloadBridgeCapability = null;
+        portalBridgePageUrl = null;
+        mainFrameLoadingUrl = null;
+        portalDocumentGeneration++;
+        replacement.setVisibility(View.VISIBLE);
+        if (recreate && isNetworkAvailable()) {
+            offlinePanel.setVisibility(View.GONE);
+            loadingOverlay.setBackgroundColor(STABLE_BACKGROUND);
+            loadingOverlay.setVisibility(View.VISIBLE);
+            replacement.loadUrl(restoreUrl);
+        } else if (recreate) {
+            showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    false, isEnrolledReady()));
+        } else {
+            showOfflineError("The portal display restarted "
+                    + "repeatedly and was paused to stop it "
+                    + "flashing. Tap Retry to load it again; your "
+                    + "saved offline changes were not erased.");
+        }
+        return true;
+    }
+
+    /** Destroy a WebView whose renderer is gone: no renderer calls. */
+    private void destroyDeadWebView(WebView view) {
+        removeDesktopDocumentStartScript(view);
+        desktopRefitWidthDp.remove(view);
+        try {
+            view.removeJavascriptInterface("MukuyuDownloads");
+        } catch (Exception ignored) {
+            // Bridge may already be gone with the renderer.
+        }
+        view.setWebChromeClient(null);
+        view.setWebViewClient(null);
+        ViewGroup parent = (ViewGroup) view.getParent();
+        if (parent != null) parent.removeView(view);
+        view.destroy();
     }
 
     private boolean isTrustedUrl(String value) {

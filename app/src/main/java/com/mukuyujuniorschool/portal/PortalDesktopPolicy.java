@@ -696,6 +696,39 @@ public final class PortalDesktopPolicy {
                 && trimmed.indexOf(' ') < 0;
     }
 
+    /** Renderer deaths closer than this count as one streak. */
+    public static final long RENDER_PROCESS_GONE_WINDOW_MS =
+            120_000L;
+    /** Auto-recreations allowed inside one streak window. */
+    public static final int RENDER_PROCESS_GONE_MAX_RECREATE = 3;
+
+    /**
+     * Streak of renderer deaths: a death after a quiet window
+     * starts a new streak at 1; deaths inside the window add up.
+     * Pure so the recovery bound is unit-testable without a
+     * WebView.
+     */
+    public static int renderProcessGoneStreak(int previousStreak,
+            long msSincePrevious) {
+        if (previousStreak <= 0
+                || msSincePrevious > RENDER_PROCESS_GONE_WINDOW_MS) {
+            return 1;
+        }
+        return previousStreak + 1;
+    }
+
+    /**
+     * Recreate-and-reload only for the first few deaths in a
+     * streak. Beyond that the page is killing its renderer:
+     * stop auto-reloading (flashing loop) and let the user retry
+     * manually from the panel.
+     */
+    public static boolean shouldRecreateAfterRenderProcessGone(
+            int streak) {
+        return streak >= 1
+                && streak <= RENDER_PROCESS_GONE_MAX_RECREATE;
+    }
+
     /** Website login card can sit below fold; centre password form once. */
     public static String loginFormVisibilityScript() {
         return "(function(){if(window.__mukuyuLoginCentered)return;"
