@@ -123,7 +123,18 @@ public class MainActivity extends Activity {
             desktopRefitWidthDp = new java.util.WeakHashMap<>();
     private final java.util.WeakHashMap<WebView, ScriptHandler>
             desktopScriptHandlers = new java.util.WeakHashMap<>();
-    private boolean desktopReloadAttempted;
+    private int desktopRecoveryStage;
+    private boolean desktopLayoutForced;
+    private boolean serviceWorkerClientInstalled;
+    private static final java.util.concurrent.atomic.AtomicInteger
+            desktopInterceptInvoked =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger
+            desktopInterceptRewritten =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger
+            desktopInterceptBailed =
+            new java.util.concurrent.atomic.AtomicInteger();
     private volatile String portalBridgePageUrl;
     private WebView popupWebView;
     private FrameLayout popupShell;
@@ -282,6 +293,11 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(BrandTokens.NAVY);
         getWindow().setNavigationBarColor(BrandTokens.NAVY);
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        // ServiceWorkerClient must be set before any WebView is
+        // created / SW active (Android docs); configuring it after
+        // layout inflation left an already-active portal SW
+        // bypassing the desktop intercept on install-over.
+        installServiceWorkerDesktopIntercept();
         setContentView(R.layout.activity_main);
 
         appRoot = findViewById(R.id.app_root);
@@ -1791,7 +1807,9 @@ public class MainActivity extends Activity {
      * isForMainFrame (unreliable for SW-made requests).
      */
     private void installServiceWorkerDesktopIntercept() {
+        if (serviceWorkerClientInstalled) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        serviceWorkerClientInstalled = true;
         try {
             ServiceWorkerController.getInstance()
                     .setServiceWorkerClient(new ServiceWorkerClient() {
@@ -1903,6 +1921,7 @@ public class MainActivity extends Activity {
             // main-frame; classify document requests by path/fetch
             // metadata there (PortalDesktopPolicy), otherwise the
             // served device-width HTML wins and layout stays mobile.
+            desktopInterceptInvoked.incrementAndGet();
             if (!PortalDesktopPolicy.isDesktopDocumentRequest(
                     request.getUrl().getPath(), accept,
                     headerValue(reqHeaders, "Sec-Fetch-Mode"),
@@ -2004,12 +2023,17 @@ public class MainActivity extends Activity {
                 return null;
             }
             String html = new String(body, StandardCharsets.UTF_8);
+            desktopInterceptRewritten.incrementAndGet();
             String rewritten = PortalDesktopPolicy.rewriteHtmlViewport(
                     html, currentWidthDp(view));
             return new WebResourceResponse("text/html", "UTF-8", status,
                     "OK", headers, new java.io.ByteArrayInputStream(
                             rewritten.getBytes(StandardCharsets.UTF_8)));
         } catch (Exception exception) {
+            desktopInterceptBailed.incrementAndGet();
+            android.util.Log.i("MukuyuDesktop",
+                    "intercept bail: " + exception.getClass()
+                            .getSimpleName());
             return null;
         }
     }
@@ -2019,30 +2043,110 @@ public class MainActivity extends Activity {
      * never loop, never during a load/POST navigation. */
     private void verifyDesktopInnerWidth(final WebView view,
             final String url) {
-        if (view == null || desktopReloadAttempted) return;
+        if (view == null) return;
         view.postDelayed(() -> {
             if (view != portalWebView || !isTrustedUrl(view.getUrl())) return;
-            view.evaluateJavascript(PortalDesktopPolicy.innerWidthScript(),
+            view.evaluateJavascript(
+                    PortalDesktopPolicy.desktopDiagnosticsScript(),
                     value -> {
+                        String diagnostics = String.valueOf(value);
                         int inner = 0;
-                        try { inner = (int) Double.parseDouble(
-                                String.valueOf(value).replace("\"", "")); }
-                        catch (Exception ignored) { }
-                        if (PortalDesktopPolicy.shouldReloadForDesktop(
-                                inner, desktopReloadAttempted,
-                                mainFrameLoadingUrl != null)) {
-                            desktopReloadAttempted = true;
+                        try {
+                            org.json.JSONObject json =
+                                    new org.json.JSONObject(
+                                            new org.json.JSONTokener(
+                                                    diagnostics)
+                                                    .nextValue()
+                                                    .toString());
+                            inner = json.optInt("innerWidth", 0);
+                        } catch (Exception ignored) { }
+                        android.util.Log.i("MukuyuDesktop",
+                                "stage=" + desktopRecoveryStage
+                                        + " forced=" + desktopLayoutForced
+                                        + " viewW=" + view.getWidth()
+                                        + " density=" + getResources()
+                                                .getDisplayMetrics().density
+                                        + " intercept invoked/rewritten"
+                                        + "/bailed="
+                                        + desktopInterceptInvoked.get()
+                                        + "/" + desktopInterceptRewritten
+                                                .get()
+                                        + "/" + desktopInterceptBailed
+                                                .get()
+                                        + " " + diagnostics);
+                        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+                                .edit().putString(
+                                        "last_desktop_diagnostics",
+                                        diagnostics).apply();
+                        int next = PortalDesktopPolicy
+                                .nextDesktopRecoveryStage(inner,
+                                        desktopRecoveryStage,
+                                        mainFrameLoadingUrl != null);
+                        if (next == desktopRecoveryStage) return;
+                        desktopRecoveryStage = next;
+                        if (next == 1) {
+                            // Stage 1: purge SW/cache, reload once.
                             applyResponsiveViewport(view);
                             applyDesktopInitialScale(view);
                             view.clearCache(true);
-                            // clearCache does not clear Cache
-                            // Storage / SW registration; purge both
-                            // and reload from the recovery script.
                             view.evaluateJavascript(PortalDesktopPolicy
                                     .desktopRecoveryScript(), null);
+                        } else if (next == 2) {
+                            // Stage 2: meta path proven failed on
+                            // this device; force the layout width
+                            // itself (no reload needed, resize
+                            // reflows CSS to desktop breakpoints).
+                            forceDesktopLayoutWidth(view);
+                            verifyDesktopInnerWidth(view, url);
                         }
                     });
         }, 700);
+    }
+
+    /**
+     * Size the WebView at the 1280dp desktop canvas and scale it
+     * down to the container. Layout/CSS width becomes 1280
+     * regardless of served viewport meta, SW or SPA head; View
+     * scaling maps touches. Recomputed on container resize
+     * (rotation/keyboard) while forced.
+     */
+    private void forceDesktopLayoutWidth(WebView view) {
+        if (view == null || webContainer == null) return;
+        desktopLayoutForced = true;
+        applyForcedDesktopGeometry(view);
+        webContainer.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, orr, ob) -> {
+                    if (desktopLayoutForced
+                            && (r - l != orr - ol || b - t != ob - ot)) {
+                        applyForcedDesktopGeometry(view);
+                    }
+                });
+        installDesktopDocumentStartScript(view);
+        applyResponsiveViewport(view);
+    }
+
+    private void applyForcedDesktopGeometry(WebView view) {
+        if (webContainer == null) return;
+        int containerW = webContainer.getWidth();
+        int containerH = webContainer.getHeight();
+        if (containerW <= 0 || containerH <= 0) {
+            webContainer.post(() -> applyForcedDesktopGeometry(view));
+            return;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        float scale = PortalDesktopPolicy.desktopViewScale(
+                containerW, density);
+        ViewGroup.LayoutParams params = view.getLayoutParams();
+        params.width = PortalDesktopPolicy
+                .desktopLayoutWidthPx(density);
+        params.height = PortalDesktopPolicy
+                .desktopLayoutHeightPx(containerH, scale);
+        view.setLayoutParams(params);
+        view.setPivotX(0f);
+        view.setPivotY(0f);
+        view.setScaleX(scale);
+        view.setScaleY(scale);
+        view.setInitialScale(100);
     }
 
     private void applyResponsiveViewport(WebView view) {

@@ -506,6 +506,85 @@ public final class PortalDesktopPolicy {
         return "(function(){return window.innerWidth||0;})()";
     }
 
+    // --- Forced desktop layout width (escalation) ---
+    // Repeated device evidence: meta rewrite + document-start pin +
+    // SW intercept can all be bypassed (SW already active before the
+    // client was installed, intercept fetch timeout on slow data,
+    // SPA head replacement), leaving innerWidth at phone width.
+    // The one signal Chromium cannot ignore is the WebView's own
+    // laid-out width: size the view at the 1280dp desktop canvas
+    // and scale it down to the phone with View scaleX/scaleY
+    // (touch mapping follows the view transform). CSS breakpoints
+    // then evaluate at 1280 regardless of the served meta. Applied
+    // only after innerWidth verification proves the meta path
+    // failed, so the larger raster surface is never paid when the
+    // normal desktop viewport already works.
+    public static int desktopLayoutWidthPx(float density) {
+        return Math.round(DESKTOP_CANVAS_WIDTH_PX
+                * (density > 0 ? density : 1f));
+    }
+    public static float desktopViewScale(int containerWidthPx,
+            float density) {
+        if (containerWidthPx <= 0) return 1f;
+        return Math.min(1f, containerWidthPx
+                / (float) desktopLayoutWidthPx(density));
+    }
+    public static int desktopLayoutHeightPx(int containerHeightPx,
+            float scale) {
+        if (containerHeightPx <= 0 || scale <= 0) return containerHeightPx;
+        return Math.round(containerHeightPx / scale);
+    }
+    /** Recovery stages: 0 verify, 1 SW-purge reload done,
+     *  2 forced layout width applied. */
+    public static int nextDesktopRecoveryStage(int innerWidth,
+            int stage, boolean mainFrameLoading) {
+        if (mainFrameLoading || innerWidth <= 0
+                || isDesktopInnerWidth(innerWidth)) return stage;
+        return Math.min(2, stage + 1);
+    }
+
+    /** Sanitised layout diagnostics (no URL, no page content). */
+    public static String desktopDiagnosticsScript() {
+        return "(function(){try{var m=document.querySelector("
+            + "'meta[name=viewport]');var vv=window.visualViewport;"
+            + "return JSON.stringify({innerWidth:window.innerWidth,"
+            + "clientWidth:document.documentElement.clientWidth,"
+            + "visualWidth:vv?Math.round(vv.width):0,"
+            + "visualScale:vv?vv.scale:0,"
+            + "screenWidth:window.screen?screen.width:0,"
+            + "dpr:window.devicePixelRatio,"
+            + "min1024:matchMedia('(min-width:1024px)').matches,"
+            + "max640:matchMedia('(max-width:640px)').matches,"
+            + "coarse:matchMedia('(pointer:coarse)').matches,"
+            + "hoverNone:matchMedia('(hover:none)').matches,"
+            + "uaMobile:(navigator.userAgentData?"
+            + "navigator.userAgentData.mobile:null),"
+            + "swController:!!(navigator.serviceWorker&&"
+            + "navigator.serviceWorker.controller),"
+            + "meta:m?m.content:null});}catch(e){return '{}';}})()";
+    }
+
+    /**
+     * Document-start desktop identity for JS that keys off screen /
+     * Client Hints instead of layout width. CSS media queries are
+     * NOT affected by this (only the layout width fixes those);
+     * the portal itself uses width breakpoints only, so this is a
+     * belt-and-braces signal for libraries, kept guarded so a
+     * non-configurable property can never break page scripts.
+     */
+    public static String desktopIdentityScript() {
+        return "(function(){try{"
+            + "var d=function(o,k,v){try{Object.defineProperty(o,k,"
+            + "{get:function(){return v;},configurable:true});}"
+            + "catch(e){}};"
+            + "if(window.screen){d(screen,'width',1280);"
+            + "d(screen,'availWidth',1280);d(screen,'height',800);"
+            + "d(screen,'availHeight',800);}"
+            + "if(navigator.userAgentData)"
+            + "d(navigator.userAgentData,'mobile',false);"
+            + "}catch(e){}})();";
+    }
+
     /**
      * Whether a request is a portal document whose HTML viewport
      * must be rewritten to the desktop canvas.
@@ -632,7 +711,8 @@ public final class PortalDesktopPolicy {
     }
 
     public static String viewportScript(int widthDp) {
-        return "(function(){var c='" + viewportContentForWidthDp(widthDp) + "';"
+        return desktopIdentityScript()
+                + "(function(){var c='" + viewportContentForWidthDp(widthDp) + "';"
                 + "window.__mukuyuViewportContent=c;"
                 + "function apply(){var c=window.__mukuyuViewportContent;"
                 + "var ms=document.getElementsByTagName('meta');"
