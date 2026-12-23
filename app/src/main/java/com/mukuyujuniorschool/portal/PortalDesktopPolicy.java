@@ -2,13 +2,20 @@ package com.mukuyujuniorschool.portal;
 
 /**
  * Pure desktop-presentation policy for the portal WebView: the app
- * always renders the real desktop portal canvas (1280 CSS px, the xl
- * breakpoint) fitted to the phone by overview mode, with a desktop
+ * always renders the real desktop portal canvas (1080 CSS px,
+ * above the 1024 lg breakpoint) fitted to the phone by overview mode, with a desktop
  * user agent. There is no narrow/phone redesign. Kept Android-free so
  * the UA, viewport and fit geometry at phone widths are unit-tested.
  */
 public final class PortalDesktopPolicy {
-    public static final int DESKTOP_CANVAS_WIDTH_PX = 1280;
+    // 1080 physical px, not 1080*density: forced geometry sizes
+    // the WebView at the canvas width in PHYSICAL pixels and
+    // height container/scale. Multiplying by density made a
+    // ~2160x4200px raster on a 720px phone; Overview tiles stayed
+    // grey/unpainted while scrolling on the Redmi and the renderer
+    // starved (video 2026-12-23). 1080 is still above the portal's
+    // 1024 desktop breakpoint, at a quarter of that raster area.
+    public static final int DESKTOP_CANVAS_WIDTH_PX = 1080;
     public static final String DESKTOP_USER_AGENT =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 "
@@ -29,15 +36,15 @@ public final class PortalDesktopPolicy {
     public static final String DESKTOP_UA_MAJOR_VERSION = "131";
     public static final String DESKTOP_UA_FULL_VERSION = "131.0.0.0";
     public static final String VIEWPORT_CONTENT =
-            "width=1280, minimum-scale=0.1, maximum-scale=5, "
+            "width=1080, minimum-scale=0.1, maximum-scale=5, "
                     + "user-scalable=yes";
 
     /**
      * Viewport for a concrete screen width, including the fit
      * initial-scale. Without initial-scale Chromium WebView lays the
-     * 1280 canvas out but keeps a phone-width visual viewport (the
+     * 1080 canvas out but keeps a phone-width visual viewport (the
      * page looks zoomed/mobile and must be panned); pinning
-     * initial-scale to width/1280 shows the whole desktop canvas.
+     * initial-scale to width/1080 shows the whole desktop canvas.
      */
     public static String viewportContentForWidthDp(int widthDp) {
         if (widthDp <= 0) return VIEWPORT_CONTENT;
@@ -49,10 +56,10 @@ public final class PortalDesktopPolicy {
     /**
      * Width whose fit scale the viewport meta may pin. Normally the
      * container/view width (meta initial-scale is the fit). When
-     * the forced 1280dp layout width is active, the View's own
+     * the forced 1080px layout width is active, the View's own
      * scaleX/scaleY is the one scale authority, so the meta must
-     * describe the 1280 canvas itself (initial-scale 1) -- pinning
-     * container/1280 in the meta as well double-scales/conflicts.
+     * describe the 1080 canvas itself (initial-scale 1) -- pinning
+     * container/1080 in the meta as well double-scales/conflicts.
      */
     public static int viewportWidthDpFor(boolean forcedLayout,
                                          int containerWidthDp) {
@@ -526,27 +533,68 @@ public final class PortalDesktopPolicy {
     // client was installed, intercept fetch timeout on slow data,
     // SPA head replacement), leaving innerWidth at phone width.
     // The one signal Chromium cannot ignore is the WebView's own
-    // laid-out width: size the view at the 1280dp desktop canvas
+    // laid-out width: size the view at the 1080 physical-px desktop canvas
     // and scale it down to the phone with View scaleX/scaleY
     // (touch mapping follows the view transform). CSS breakpoints
-    // then evaluate at 1280 regardless of the served meta. Applied
+    // then evaluate at 1080 regardless of the served meta. Applied
     // only after innerWidth verification proves the meta path
     // failed, so the larger raster surface is never paid when the
     // normal desktop viewport already works.
-    public static int desktopLayoutWidthPx(float density) {
-        return Math.round(DESKTOP_CANVAS_WIDTH_PX
-                * (density > 0 ? density : 1f));
+    /** Physical-pixel canvas width: never multiplied by density. */
+    public static int desktopLayoutWidthPx() {
+        return DESKTOP_CANVAS_WIDTH_PX;
     }
-    public static float desktopViewScale(int containerWidthPx,
-            float density) {
+    public static float desktopViewScale(int containerWidthPx) {
         if (containerWidthPx <= 0) return 1f;
         return Math.min(1f, containerWidthPx
-                / (float) desktopLayoutWidthPx(density));
+                / (float) desktopLayoutWidthPx());
+    }
+    /**
+     * Persist forced layout only once a meaningful page has
+     * actually painted in it. Persisting on apply trapped devices
+     * whose forced canvas only ever rendered grey: every cold
+     * start re-entered the blank layout before any proof.
+     */
+    public static boolean shouldPersistForcedDesktopLayout(
+            boolean forcedLayout, boolean meaningfulVisualPaint) {
+        return forcedLayout && meaningfulVisualPaint;
+    }
+    /** Raster pixels the forced canvas asks Chromium to paint. */
+    public static long desktopRasterAreaPx(int containerWidthPx,
+            int containerHeightPx) {
+        if (containerWidthPx <= 0 || containerHeightPx <= 0) return 0L;
+        float scale = desktopViewScale(containerWidthPx);
+        return (long) desktopLayoutWidthPx()
+                * desktopLayoutHeightPx(containerHeightPx, scale);
+    }
+    /**
+     * Roll back persisted forced layout when the blank watchdog
+     * expires without meaningful paint: a grey-only canvas must
+     * not trap every cold start. A meaningful paint never rolls
+     * back, and a still-running watchdog changes nothing.
+     */
+    public static boolean shouldRollbackForcedDesktopLayout(
+            boolean watchdogExpired, boolean meaningfulVisualPaint) {
+        return watchdogExpired && !meaningfulVisualPaint;
     }
     public static int desktopLayoutHeightPx(int containerHeightPx,
             float scale) {
         if (containerHeightPx <= 0 || scale <= 0) return containerHeightPx;
-        return Math.round(containerHeightPx / scale);
+        // Ceil, never round down: a short canvas left a cream
+        // strip (or worse, half-height page) below the portal.
+        return (int) Math.ceil(containerHeightPx / scale);
+    }
+
+    /** Foreground idle time before auto offline setup may open. */
+    public static final long OFFLINE_SETUP_IDLE_MS = 45_000L;
+
+    /**
+     * Remaining deferral before offline setup may interrupt:
+     * 0 once the portal has been untouched for the idle window.
+     */
+    public static long offlineSetupDeferDelayMs(long idleMs) {
+        if (idleMs >= OFFLINE_SETUP_IDLE_MS) return 0L;
+        return OFFLINE_SETUP_IDLE_MS - Math.max(0L, idleMs);
     }
     /** Recovery stages: 0 verify, 1 SW-purge reload done,
      *  2 forced layout width applied. */
@@ -591,8 +639,8 @@ public final class PortalDesktopPolicy {
             + "var d=function(o,k,v){try{Object.defineProperty(o,k,"
             + "{get:function(){return v;},configurable:true});}"
             + "catch(e){}};"
-            + "if(window.screen){d(screen,'width',1280);"
-            + "d(screen,'availWidth',1280);d(screen,'height',800);"
+            + "if(window.screen){d(screen,'width',1080);"
+            + "d(screen,'availWidth',1080);d(screen,'height',800);"
             + "d(screen,'availHeight',800);}"
             + "if(navigator.userAgentData)"
             + "d(navigator.userAgentData,'mobile',false);"
@@ -759,7 +807,66 @@ public final class PortalDesktopPolicy {
         return !pageCommittedVisible || offlinePanelVisible;
     }
 
+    /**
+     * Overlay may drop only after Chromium reports a visual state
+     * ready to draw AND the DOM has meaningful content. Commit-
+     * visible alone can be the portal's grey background before
+     * hydration/raster: dropping the splash then strands a grey
+     * blank screen with no spinner and no error.
+     */
+    public static boolean shouldHideLoadingOverlay(
+            boolean visualStateReady, int meaningfulTextLength,
+            int elementCount) {
+        return visualStateReady
+                && (meaningfulTextLength >= 20 && elementCount >= 20);
+    }
+
+    /** Bounded blank-page watchdog: poll, then honest panel. */
+    public static boolean blankPageWatchdogExpired(int attempts) {
+        return attempts >= 40;
+    }
+
+    public static String meaningfulContentScript() {
+        // Count only elements actually laid out in the viewport:
+        // total DOM count passes on the grey Overview frame (tabs
+        // + Music painted, header/cards still grey tiles) because
+        // the full DOM exists before raster. Visible-rect count
+        // is capped scan for low-end cost.
+        // No body.innerText: it forces a full-page layout/text
+        // pass over the long Overview on every 750ms poll (ANR
+        // cost on the Redmi). Text is summed from visible leaf
+        // elements inside the same capped scan instead.
+        return "(function(){try{var b=document.body;"
+                + "var els=b?b.querySelectorAll('*'):[];var vis=0,t=0;"
+                + "var vh=window.innerHeight||0,vw=window.innerWidth||0;"
+                + "for(var i=0;i<els.length&&i<400;i++){"
+                + "var r=els[i].getBoundingClientRect();"
+                + "if(r.width>2&&r.height>2&&r.bottom>0&&r.right>0"
+                + "&&r.top<vh&&r.left<vw){vis++;"
+                + "if(!els[i].children.length&&t<200)"
+                + "t+=(els[i].textContent||'').trim().length;}}"
+                + "return JSON.stringify({text:t,elements:vis});}"
+                + "catch(e){return '{\"text\":0,\"elements\":0}';}})()";
+    }
+
     /** Website login card can sit below fold; centre password form once. */
+    /** Inline-video fix: grey/blank <video> in WebView is usually
+     *  missing playsinline (renderer waits for fullscreen surface)
+     *  or preload=none with no poster. Force inline + metadata. */
+    public static String videoInlineScript() {
+        return "(function(){var fix=function(){"
+            + "document.querySelectorAll('video').forEach(function(v){"
+            + "v.setAttribute('playsinline','');"
+            + "v.setAttribute('webkit-playsinline','');"
+            + "if(!v.getAttribute('preload'))"
+            + "v.setAttribute('preload','metadata');"
+            + "v.style.background='#000';});};fix();"
+            + "if(window.__mukuyuVideoFix)return;"
+            + "window.__mukuyuVideoFix=1;"
+            + "new MutationObserver(fix).observe(document.documentElement,"
+            + "{childList:true,subtree:true});})()";
+    }
+
     public static String loginFormVisibilityScript() {
         return "(function(){if(window.__mukuyuLoginCentered)return;"
             + "var p=document.querySelector('input[type=password]');"
