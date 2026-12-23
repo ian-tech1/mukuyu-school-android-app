@@ -231,6 +231,31 @@ public class MainActivity extends Activity {
     private boolean nativeOfflineRouteOpened;
     /** Account auto-init already fired for in this process (once each). */
     private volatile String autoInitTriggeredFor;
+    // Offline setup must never interrupt portal use (video
+    // 2026-12-23: setup screen replaced the portal seconds after
+    // sign-in). First enrolment/resume is deferred until the
+    // portal has been foreground and untouched for a while.
+    private volatile long lastUserTouchAtMs;
+    private volatile boolean activityForeground;
+    private String pendingAutoInitAccountId;
+    private final Runnable deferredAutoInitSetup = () -> {
+        String accountId = pendingAutoInitAccountId;
+        if (accountId == null || isFinishing() || isDestroyed()) return;
+        long idleMs = android.os.SystemClock.elapsedRealtime()
+                - lastUserTouchAtMs;
+        long waitMs = PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(idleMs);
+        if (!activityForeground || waitMs > 0) {
+            updateHandler.postDelayed(deferredAutoInitSetup,
+                    Math.max(15_000L, waitMs));
+            return;
+        }
+        pendingAutoInitAccountId = null;
+        // Re-decide at fire time: enrolment may have completed,
+        // the account may have changed, or we may be offline now.
+        autoInitTriggeredFor = null;
+        maybeAutoInitOffline(accountId, true);
+    };
     private Button offlinePanelButton;
     private long lastDownloadId = -1L;
     private String lastDownloadName;
@@ -810,7 +835,7 @@ public class MainActivity extends Activity {
             public void onProgressChanged(WebView view, int progress) {
                 if (!mainWindow) return;
                 loadingProgress.setProgress(progress);
-                loadingProgress.setVisibility(progress < 100 ? View.VISIBLE : View.GONE);
+                loadingProgress.setVisibility(progress < 100 ? View.VISIBLE : View.INVISIBLE);
             }
 
             @Override
@@ -1052,7 +1077,13 @@ public class MainActivity extends Activity {
             // Desktop canvas from first paint: waiting for
             // onPageFinished laid login out at phone width first,
             // then reflowed (mobile-looking login, clipped form).
-            if (isTrustedUrl(url)) applyResponsiveViewport(view);
+            if (isTrustedUrl(url)) {
+                applyResponsiveViewport(view);
+                // Kill splash animation/backdrop cost BEFORE first
+                // paint, not at onPageFinished after the heavy
+                // animated splash has already run (video).
+                injectNativeAndroidPresentation(view);
+            }
             if (view == portalWebView) {
                 mainFrameLoadingUrl = url;
                 portalBridgePageUrl = url;
@@ -1094,8 +1125,14 @@ public class MainActivity extends Activity {
             // the desktop viewport: SPA head replacement between
             // started and commit-visible must not leave a phone-width
             // first paint.
-            if (isTrustedUrl(url)) applyResponsiveViewport(view);
+            if (isTrustedUrl(url)) {
+                applyResponsiveViewport(view);
+                injectNativeAndroidPresentation(view);
+            }
             if (view == portalWebView) {
+                if (desktopLayoutForced) {
+                    applyForcedDesktopGeometry(view);
+                }
                 // Commit-visible can be only the grey portal
                 // background. Keep splash until visual state +
                 // meaningful DOM prove content (watchdog bounds it).
@@ -1146,7 +1183,7 @@ public class MainActivity extends Activity {
                 nativeOfflineRouteOpened = false;
                 portalWebView.setVisibility(View.VISIBLE);
                 if (downloadBridgeCapability == null) downloadBridgeCapability = UUID.randomUUID().toString();
-                loadingProgress.setVisibility(View.GONE);
+                loadingProgress.setVisibility(View.INVISIBLE);
                 checkMeaningfulPortalContent(view,
                         portalDocumentGeneration, 0);
                 offlinePanel.setVisibility(View.GONE);
@@ -2626,11 +2663,21 @@ public class MainActivity extends Activity {
             params.height = targetH;
             view.setLayoutParams(params);
         }
+        // Always pin pivot+scale: a conditional update left a
+        // stale scaleY from an earlier geometry, so the scaled
+        // page filled only the top half with cream below (video).
+        view.setPivotX(0f);
+        view.setPivotY(0f);
         if (Math.abs(view.getScaleX() - scale) > 0.001f) {
-            view.setPivotX(0f);
-            view.setPivotY(0f);
             view.setScaleX(scale);
+        }
+        if (Math.abs(view.getScaleY() - scale) > 0.001f) {
             view.setScaleY(scale);
+        }
+        if (params instanceof FrameLayout.LayoutParams) {
+            ((FrameLayout.LayoutParams) params).gravity =
+                    android.view.Gravity.TOP
+                            | android.view.Gravity.LEFT;
         }
         view.setInitialScale(100);
     }
@@ -2665,9 +2712,12 @@ public class MainActivity extends Activity {
             // blur and continuous animation/transition repaint whole
             // tiles every frame on a low-end GPU (grey blank scroll).
             + "*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;"
-            + "animation-duration:0.01ms!important;animation-iteration-count:1!important;"
-            + "transition-duration:0.01ms!important;scroll-behavior:auto!important;}"
-            + "body{overflow-x:auto!important;}"
+            + "animation:none!important;transition:none!important;"
+            + "scroll-behavior:auto!important;}"
+            // Fill the whole canvas height like the website: a
+            // short body left the bottom half cream/blank.
+            + "html,body{min-height:100%!important;}"
+            + "body{min-height:100dvh;overflow-x:auto!important;}"
             + "[role=dialog],dialog,.modal,.modal-dialog,.drawer,[class*=modal],[class*=drawer],[class*=popover]{"
             + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow:auto!important;}"
             + "#offline-cache-panel{position:fixed!important;right:max(12px,env(safe-area-inset-right))!important;top:max(64px,calc(env(safe-area-inset-top) + 56px))!important;bottom:auto!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 88px - env(safe-area-inset-bottom))!important;overflow-y:auto!important;overscroll-behavior:contain!important;}"
@@ -3346,6 +3396,11 @@ public class MainActivity extends Activity {
      * untouched. Bridge thread safe: hops to the UI thread.
      */
     private void maybeAutoInitOffline(final String detectedAccountId) {
+        maybeAutoInitOffline(detectedAccountId, false);
+    }
+
+    private void maybeAutoInitOffline(final String detectedAccountId,
+            boolean deferralElapsed) {
         if (detectedAccountId == null
                 || detectedAccountId.equals(autoInitTriggeredFor)) return;
         runOnUiThread(() -> {
@@ -3369,6 +3424,22 @@ public class MainActivity extends Activity {
                     break;
                 case RESUME_BOOTSTRAP:
                 case OPEN_SETUP: {
+                    if (!deferralElapsed) {
+                        // Never yank the user out of the portal they
+                        // just signed into: open setup only after a
+                        // foreground idle stretch (see runnable).
+                        if (detectedAccountId.equals(
+                                pendingAutoInitAccountId)) break;
+                        pendingAutoInitAccountId = detectedAccountId;
+                        lastUserTouchAtMs = Math.max(lastUserTouchAtMs,
+                                android.os.SystemClock.elapsedRealtime());
+                        updateHandler.removeCallbacks(
+                                deferredAutoInitSetup);
+                        updateHandler.postDelayed(deferredAutoInitSetup,
+                                PortalDesktopPolicy
+                                        .OFFLINE_SETUP_IDLE_MS);
+                        break;
+                    }
                     autoInitTriggeredFor = detectedAccountId;
                     Intent setup = new Intent(this,
                             com.mukuyujuniorschool.portal.provisioning
@@ -3610,7 +3681,7 @@ public class MainActivity extends Activity {
     }
 
     private void showOfflineError(String message) {
-        loadingProgress.setVisibility(View.GONE);
+        loadingProgress.setVisibility(View.INVISIBLE);
         loadingOverlay.setVisibility(View.GONE);
         offlineMessage.setText(message);
         if (offlinePanelButton != null) {
@@ -3990,6 +4061,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        activityForeground = true;
         registerNetworkCallback();
         refreshConnectionStatus();
         schedulePeriodicSyncIfEnrolled();
@@ -4006,6 +4078,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        activityForeground = false;
         unregisterNetworkCallback();
         updateHandler.removeCallbacks(deferredStartupWork);
         updateHandler.removeCallbacks(periodicUpdateCheck);
@@ -4033,8 +4106,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    @Override public boolean dispatchTouchEvent(
+            android.view.MotionEvent event) {
+        lastUserTouchAtMs = android.os.SystemClock.elapsedRealtime();
+        return super.dispatchTouchEvent(event);
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        activityForeground = true;
+        // Refit after returning (setup/file picker/keyboard may
+        // have changed container height while paused; a stale
+        // half-height geometry left cream below the page).
+        if (desktopLayoutForced && portalWebView != null) {
+            portalWebView.post(() -> {
+                if (desktopLayoutForced && portalWebView != null) {
+                    applyForcedDesktopGeometry(portalWebView);
+                }
+            });
+        }
         if (portalWebView != null) portalWebView.onResume();
         if (popupWebView != null) popupWebView.onResume();
     }
