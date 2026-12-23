@@ -155,7 +155,6 @@ public class MainActivity extends Activity {
     private FrameLayout webContainer;
     private View appRoot;
     private View topBar;
-    private View bottomBar;
     private View offlinePanel;
     private View loadingOverlay;
     private TextView offlineMessage;
@@ -323,7 +322,6 @@ public class MainActivity extends Activity {
         webContainer = findViewById(R.id.web_container);
         portalWebView = findViewById(R.id.portal_webview);
         topBar = findViewById(R.id.top_bar);
-        bottomBar = findViewById(R.id.bottom_bar);
         offlinePanel = findViewById(R.id.offline_panel);
         loadingOverlay = findViewById(R.id.loading_overlay);
         appRoot.setBackgroundColor(STABLE_BACKGROUND);
@@ -367,24 +365,11 @@ public class MainActivity extends Activity {
         }
         setupDownloadReceiver();
 
-        // No app top bar: the portal's own cream header is the only
-        // header online (the navy app bar duplicated the school
-        // name above it). Fullscreen/display-mode moved to the
-        // bottom app chrome; connection state is in the portal
-        // header Network pill and the Sync button description.
+        // No app top/bottom bar: portal header/drawer only, as on
+        // the website. Back is system back; sync and updates are
+        // automatic (drawer entries remain offline); downloads
+        // are in the offline drawer.
         topBar.setVisibility(View.GONE);
-        View fullscreenButton = findViewById(R.id.fullscreen_bottom_button);
-        fullscreenButton.setOnClickListener(v -> setFullscreen(!fullscreen));
-        fullscreenButton.setOnLongClickListener(v -> {
-            toggleDisplayMode();
-            return true;
-        });
-        findViewById(R.id.back_button).setOnClickListener(v -> goBack());
-        findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
-        findViewById(R.id.reload_button).setOnClickListener(v -> refreshPortal());
-        findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
-        findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
-        findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
         offlinePanelButton = findViewById(R.id.offline_panel_button);
         offlinePanelButton.setOnClickListener(v -> {
@@ -625,20 +610,6 @@ public class MainActivity extends Activity {
 
     /** Portal type on the app chrome + offline/loading panels. */
     private void styleAppChrome() {
-        if (bottomBar instanceof android.view.ViewGroup) {
-            android.view.ViewGroup group = (android.view.ViewGroup) bottomBar;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View child = group.getChildAt(i);
-                if (child instanceof Button) {
-                    Button button = (Button) child;
-                    button.setTypeface(PortalUi.sans(this, 600));
-                    button.setTextSize(getResources().getConfiguration()
-                            .fontScale > 1.1f ? 8 : 9);
-                    button.setElevation(0);
-                    button.setStateListAnimator(null);
-                }
-            }
-        }
         Button retry = findViewById(R.id.retry_button);
         if (retry != null) PortalUi.restyleButton(retry, true);
         if (offlinePanelButton != null) {
@@ -2320,9 +2291,12 @@ public class MainActivity extends Activity {
         desktopGeometryListenerInstalled = true;
         webContainer.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, orr, ob) -> {
-                    if (desktopLayoutForced
+                    // Never capture a WebView: after render-process
+                    // recovery that instance is dead/destroyed and
+                    // the replacement would never be refit.
+                    if (desktopLayoutForced && portalWebView != null
                             && (r - l != orr - ol || b - t != ob - ot)) {
-                        applyForcedDesktopGeometry(view);
+                        applyForcedDesktopGeometry(portalWebView);
                     }
                 });
         installDesktopDocumentStartScript(view);
@@ -2330,7 +2304,9 @@ public class MainActivity extends Activity {
     }
 
     private void applyForcedDesktopGeometry(WebView view) {
-        if (webContainer == null) return;
+        if (webContainer == null || view == null
+                || view != portalWebView
+                || view.getParent() != webContainer) return;
         int containerW = webContainer.getWidth();
         int containerH = webContainer.getHeight();
         if (containerW <= 0 || containerH <= 0) {
@@ -2901,7 +2877,6 @@ public class MainActivity extends Activity {
     private void setFullscreen(boolean enabled) {
         fullscreen = enabled;
         topBar.setVisibility(View.GONE);
-        bottomBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
@@ -2923,10 +2898,6 @@ public class MainActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         } else {
             getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
-        }
-        ImageButton button = findViewById(R.id.fullscreen_bottom_button);
-        if (button != null) {
-            button.setContentDescription(enabled ? "Exit full screen" : "Enter full screen");
         }
     }
 

@@ -180,20 +180,23 @@ public final class UpdateManager {
                         System.currentTimeMillis())) return;
                 autoInstallInFlight = true;
             }
-            prefs.edit().putString("auto_attempted_tag", metadata.tag)
-                    .putLong("auto_attempted_at",
-                            System.currentTimeMillis()).apply();
+            // Permission gate BEFORE recording an attempt: if the
+            // user grants it and returns, this same tag must install
+            // immediately, not be blocked for 24h by an attempt that
+            // never downloaded anything. Ask once per release tag,
+            // not once ever (a declined first release must not
+            // permanently disable automatic updates).
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && !context.getPackageManager()
                             .canRequestPackageInstalls()) {
                 synchronized (UpdateManager.class) {
                     autoInstallInFlight = false;
                 }
-                // Ask once ever; afterwards only notify, never loop
-                // the settings screen on every launch.
-                if (!prefs.getBoolean("install_permission_asked", false)) {
-                    prefs.edit().putBoolean(
-                            "install_permission_asked", true).apply();
+                if (!metadata.tag.equals(prefs.getString(
+                        "install_permission_asked_tag", ""))) {
+                    prefs.edit().putString(
+                            "install_permission_asked_tag",
+                            metadata.tag).apply();
                     Intent intent = new Intent(
                             android.provider.Settings
                                     .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -205,6 +208,9 @@ public final class UpdateManager {
                 }
                 return;
             }
+            prefs.edit().putString("auto_attempted_tag", metadata.tag)
+                    .putLong("auto_attempted_at",
+                            System.currentTimeMillis()).apply();
             downloadAndInstall(metadata, new Callback() {
                 @Override public void onResult(Result r) {
                     synchronized (UpdateManager.class) {
