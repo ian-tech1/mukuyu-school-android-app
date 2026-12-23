@@ -146,6 +146,43 @@ public final class NativeShellActivity extends Activity {
     String dashboardName;
     private java.util.List<com.mukuyujuniorschool.portal.structured
             .ClassSheetRow> lastMarksRows;
+    // Unsaved marks draft (this activity only, account+selection
+    // keyed): changing selection/route stashes typed cells here and
+    // returning to the same sheet restores them instead of silently
+    // discarding them. Never persisted to prefs (learner data).
+    private String marksDraftKey;
+    private java.util.Map<String, String> marksDraftScores;
+    private java.util.Map<String, String> marksDraftRemarks;
+    private String marksDraftMaximum;
+    private MarksEntryView activeMarksSheet;
+    /** Selection key of the sheet currently shown (typing between a
+     *  picker change and its reload still belongs to the old sheet). */
+    private String activeMarksKey;
+
+    private String marksDraftKeyFor(ShellSelection sel) {
+        return String.valueOf(accountId) + "|" + sel.yearId + "|"
+                + sel.termId + "|" + sel.examId + "|" + sel.gradeId
+                + "|" + sel.streamId + "|" + sel.subjectId;
+    }
+
+    private void stashMarksDraft(MarksEntryView sheet) {
+        if (sheet == null) return;
+        String sheetKey = activeMarksKey != null ? activeMarksKey
+                : marksDraftKeyFor(selection);
+        if (sheet.unsavedCount() == 0) {
+            if (sheetKey.equals(marksDraftKey)) {
+                marksDraftKey = null;
+                marksDraftScores = null;
+                marksDraftRemarks = null;
+                marksDraftMaximum = null;
+            }
+            return;
+        }
+        marksDraftKey = sheetKey;
+        marksDraftScores = sheet.draftScores();
+        marksDraftRemarks = sheet.draftRemarks();
+        marksDraftMaximum = sheet.draftMaximum();
+    }
     String dashboardEmail;
     private FrameLayout content;
     private LinearLayout bottomBar;
@@ -503,6 +540,24 @@ public final class NativeShellActivity extends Activity {
         if (!backStack.isEmpty()) {
             String previous = backStack.remove(backStack.size() - 1);
             selectRoute(previous, false);
+            return;
+        }
+        if ("marks".equals(selectedRouteKey)
+                && activeMarksSheet != null
+                && activeMarksSheet.unsavedCount() > 0) {
+            // Leaving the app would lose the in-memory draft:
+            // confirm instead of discarding typed marks silently.
+            int unsaved = activeMarksSheet.unsavedCount();
+            new AlertDialog.Builder(this)
+                    .setTitle("Unsaved marks")
+                    .setMessage(unsaved + " unsaved change"
+                            + (unsaved == 1 ? "" : "s")
+                            + " on this sheet. Save the sheet first, "
+                            + "or leave and lose them.")
+                    .setNegativeButton("Stay", null)
+                    .setPositiveButton("Leave without saving",
+                            (dialog, which) -> super.onBackPressed())
+                    .show();
             return;
         }
         super.onBackPressed();
@@ -1803,6 +1858,9 @@ public final class NativeShellActivity extends Activity {
         final TextView status = bodyText("Choose year, term, exam, "
                 + "grade, stream and subject to load the marks sheet.");
         final MarksEntryView sheet = new MarksEntryView(this);
+        activeMarksSheet = sheet;
+        activeMarksKey = marksDraftKeyFor(selection);
+        sheet.setDirtyListener(() -> stashMarksDraft(sheet));
         final DenseTableView meritTable = new DenseTableView(this);
         meritTable.setCompact(flags.compactDensity());
         meritTable.setZoom(flags.tableZoom());
@@ -1856,6 +1914,15 @@ public final class NativeShellActivity extends Activity {
                                 // do not schedule or claim a sync.
                                 if (changed && isOnlineNow()) com.mukuyujuniorschool.portal.sync.SyncScheduler.scheduleSyncSoon(NativeShellActivity.this);
                                 refreshSyncStatus();
+                                // Scores are saved: drop their draft
+                                // (remarks draft, if any, stays).
+                                if (marksDraftScores != null) {
+                                    marksDraftScores = null;
+                                    if (marksDraftRemarks == null
+                                            || marksDraftRemarks.isEmpty()) {
+                                        marksDraftKey = null;
+                                    }
+                                }
                                 // Preserve the result across the
                                 // reload: loadMarksSheet used to
                                 // overwrite it with Loading/learners.
@@ -1903,6 +1970,13 @@ public final class NativeShellActivity extends Activity {
                                 // next periodic sync happens to run.
                                 if (changed && isOnlineNow()) com.mukuyujuniorschool.portal.sync.SyncScheduler.scheduleSyncSoon(NativeShellActivity.this);
                                 refreshSyncStatus();
+                                if (marksDraftRemarks != null) {
+                                    marksDraftRemarks = null;
+                                    if (marksDraftScores == null
+                                            || marksDraftScores.isEmpty()) {
+                                        marksDraftKey = null;
+                                    }
+                                }
                             }
                         });
             }
@@ -2058,6 +2132,7 @@ public final class NativeShellActivity extends Activity {
             return;
         }
         final int request = ++loadToken;
+        activeMarksKey = marksDraftKeyFor(selection);
         if (preservedStatus == null) {
             status.setText("Loading marks from this device…");
         }
@@ -2067,12 +2142,34 @@ public final class NativeShellActivity extends Activity {
                         if (request != loadToken) return;
                         lastMarksRows = data.rows;
                         sheet.showSheet(selection.marksTitle(), data.rows, data.bands);
+                        final boolean hasDraft = marksDraftKey != null
+                                && marksDraftKey.equals(
+                                        marksDraftKeyFor(selection));
+                        if (hasDraft) {
+                            sheet.applyDraft(marksDraftScores, null,
+                                    marksDraftMaximum);
+                        }
                         gateway.loadRemarks(selection.copy(),
                                 new ShellCallback<java.util.Map<String, String>>() {
                                     @Override public void onResult(
                                             java.util.Map<String, String> remarks) {
                                         if (request != loadToken) return;
                                         sheet.showRemarks(remarks);
+                                        if (hasDraft) {
+                                            int restored = sheet.applyDraft(
+                                                    marksDraftScores,
+                                                    marksDraftRemarks,
+                                                    marksDraftMaximum);
+                                            if (restored > 0) {
+                                                status.setText(status.getText()
+                                                        + " Unsaved draft restored ("
+                                                        + restored
+                                                        + " change"
+                                                        + (restored == 1
+                                                                ? "" : "s")
+                                                        + ") \u2014 save to keep it.");
+                                            }
+                                        }
                                     }
                                 });
                         String learners = data.rows.isEmpty()
@@ -2618,7 +2715,8 @@ public final class NativeShellActivity extends Activity {
         headerModule.setTextColor(BrandTokens.INK);
         headerModule.setSingleLine(true);
         headerModule.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        {
+        LinearLayout moduleRow = null;
+        if (wide) {
             LinearLayout.LayoutParams moduleParams =
                     new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2626,6 +2724,19 @@ public final class NativeShellActivity extends Activity {
             moduleParams.leftMargin = dp(8);
             moduleParams.rightMargin = dp(4);
             header.addView(headerModule, moduleParams);
+        } else {
+            // Phone: second header row, as promised above, instead
+            // of crowding menu/term/network/pills into one row.
+            moduleRow = new LinearLayout(this);
+            moduleRow.setOrientation(LinearLayout.HORIZONTAL);
+            moduleRow.setGravity(Gravity.CENTER_VERTICAL);
+            moduleRow.setBackgroundColor(BrandTokens.CARD);
+            moduleRow.setPadding(dp(padX), 0, dp(padX), dp(8));
+            // Weighted (0dp + weight) so the single-line module
+            // label is bounded by the row and ellipsizes instead
+            // of measuring wrap-content past the phone width and
+            // clipping at the screen edge.
+            moduleRow.addView(headerModule, PortalUi.weighted());
         }
         headerPill(header, "palette", wide ? "Colour" : null,
                 "Colour settings", false, () -> showQuickDisplay());
@@ -2634,6 +2745,11 @@ public final class NativeShellActivity extends Activity {
         wrap.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
+        if (moduleRow != null) {
+            wrap.addView(moduleRow, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
         wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
         return wrap;
     }
@@ -3371,9 +3487,19 @@ public final class NativeShellActivity extends Activity {
         return String.format(Locale.US, "%.1f", value);
     }
 
+    /** Selection prefs are per-account: another account on this
+     *  device must not inherit grade/stream/learner labels. Legacy
+     *  unscoped keys are ignored once (selection re-heals). */
+    private String selectionPrefix() {
+        String scope = accountId == null || accountId.isEmpty()
+                ? "none"
+                : Integer.toHexString(accountId.hashCode());
+        return ShellFlags.KEY_SELECTION_PREFIX + scope + ".";
+    }
+
     private ShellSelection loadSelection(SharedPreferences prefs) {
         ShellSelection out = new ShellSelection();
-        String prefix = ShellFlags.KEY_SELECTION_PREFIX;
+        String prefix = selectionPrefix();
         out.gradeId = prefs.getString(prefix + "gradeId", null);
         out.gradeLabel = prefs.getString(prefix + "gradeLabel", null);
         out.streamId = prefs.getString(prefix + "streamId", null);
@@ -3389,12 +3515,16 @@ public final class NativeShellActivity extends Activity {
         out.date = prefs.getString(prefix + "date", null);
         out.learnerId = prefs.getString(prefix + "learnerId", null);
         out.learnerLabel = prefs.getString(prefix + "learnerLabel", null);
-        out.periodExplicit = prefs.getBoolean(prefix + "periodExplicit", false);
+        // Legacy single "periodExplicit" is deliberately ignored
+        // (it cannot say which field was picked): both fields heal
+        // to the active period once, then persist split below.
+        out.yearExplicit = prefs.getBoolean(prefix + "yearExplicit", false);
+        out.termExplicit = prefs.getBoolean(prefix + "termExplicit", false);
         return out;
     }
 
     void persistSelection() {
-        String prefix = ShellFlags.KEY_SELECTION_PREFIX;
+        String prefix = selectionPrefix();
         getSharedPreferences(ShellFlags.PREFS, MODE_PRIVATE).edit()
                 .putString(prefix + "gradeId", selection.gradeId)
                 .putString(prefix + "gradeLabel", selection.gradeLabel)
@@ -3411,7 +3541,9 @@ public final class NativeShellActivity extends Activity {
                 .putString(prefix + "date", selection.date)
                 .putString(prefix + "learnerId", selection.learnerId)
                 .putString(prefix + "learnerLabel", selection.learnerLabel)
-                .putBoolean(prefix + "periodExplicit", selection.periodExplicit)
+                .putBoolean(prefix + "yearExplicit", selection.yearExplicit)
+                .putBoolean(prefix + "termExplicit", selection.termExplicit)
+                .remove(prefix + "periodExplicit")
                 .apply();
     }
 

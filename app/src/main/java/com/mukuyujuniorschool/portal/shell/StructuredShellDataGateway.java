@@ -7,6 +7,7 @@ import com.mukuyujuniorschool.portal.attendance.AttendanceRepository;
 import com.mukuyujuniorschool.portal.conflicts.ConflictResolver;
 import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import com.mukuyujuniorschool.portal.marks.MarksRepository;
+import com.mukuyujuniorschool.portal.overview.PeriodFallback;
 import com.mukuyujuniorschool.portal.provisioning.ReadinessVerifier;
 import com.mukuyujuniorschool.portal.structured.AcademicYearEntity;
 import com.mukuyujuniorschool.portal.structured.ConflictEntity;
@@ -131,31 +132,42 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                     out.defaultExamId = out.exams.get(0).id;
                 }
                 out.years = new ArrayList<Option>();
+                List<PeriodFallback.Row> yearRows =
+                        new ArrayList<PeriodFallback.Row>();
                 for (AcademicYearEntity row : database.structureDao().years(accountId)) {
                     out.years.add(new Option(row.id, row.name));
-                    if (out.defaultYearId == null && row.isCurrent) {
-                        out.defaultYearId = row.id;
-                    }
+                    yearRows.add(new PeriodFallback.Row(row.id,
+                            row.name, row.sortOrder, row.isCurrent));
                 }
                 com.mukuyujuniorschool.portal.structured.SchoolProfileEntity profile =
                         database.structureDao().schoolProfile(accountId);
-                if (profile != null && profile.activeYearId != null) {
-                    for (Option o : out.years) if (profile.activeYearId.equals(o.id)) out.defaultYearId = o.id;
-                }
-                if (out.defaultYearId == null && !out.years.isEmpty()) {
-                    out.defaultYearId = out.years.get(0).id;
-                }
                 out.terms = new ArrayList<Option>();
+                List<PeriodFallback.Row> termRows =
+                        new ArrayList<PeriodFallback.Row>();
                 for (TermEntity row : database.structureDao().terms(accountId)) {
                     out.terms.add(new Option(row.id, row.name));
+                    termRows.add(new PeriodFallback.Row(row.id,
+                            row.name, row.sortOrder, false));
                 }
-                if (profile != null && profile.activeTermId != null) {
-                    for (Option o : out.terms) if (profile.activeTermId.equals(o.id)) out.defaultTermId = o.id;
+                java.util.Set<String> markPeriods =
+                        new java.util.HashSet<String>();
+                for (com.mukuyujuniorschool.portal.structured.MarkPeriodRow row
+                        : database.marksDao().markPeriods(accountId)) {
+                    markPeriods.add(PeriodFallback.periodKey(
+                            row.yearId, row.termId));
                 }
-                if (out.defaultTermId == null && !out.terms.isEmpty()) {
-                    // No active term synced: latest term, never Term 1 by default.
-                    out.defaultTermId = out.terms.get(out.terms.size() - 1).id;
-                }
+                // Same fallback as Analysis: explicit profile/current
+                // first, otherwise latest non-future year/term with
+                // recorded marks -- never a future year (years sort
+                // name DESC, so get(0) could be next year) and never
+                // Term 1 merely because it sorts first.
+                String[] period = PeriodFallback.resolve(yearRows,
+                        termRows,
+                        profile == null ? null : profile.activeYearId,
+                        profile == null ? null : profile.activeTermId,
+                        markPeriods, AttendanceRepository.todayNairobi());
+                out.defaultYearId = period[0];
+                out.defaultTermId = period[1];
                 return out;
             }
         }, callback);
@@ -468,8 +480,43 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                         database().structureDao().terms(accountId);
                 java.util.List<com.mukuyujuniorschool.portal.structured.AcademicYearEntity> years =
                         database().structureDao().years(accountId);
-                String term = terms.isEmpty() ? null : terms.get(terms.size() - 1).name;
-                String year = years.isEmpty() ? null : years.get(0).name;
+                // Same resolved period as loadStructure/Analysis,
+                // not newest-named (possibly future) year + latest
+                // term regardless of profile or recorded marks.
+                List<PeriodFallback.Row> yearRows =
+                        new ArrayList<PeriodFallback.Row>();
+                for (com.mukuyujuniorschool.portal.structured.AcademicYearEntity row : years) {
+                    yearRows.add(new PeriodFallback.Row(row.id,
+                            row.name, row.sortOrder, row.isCurrent));
+                }
+                List<PeriodFallback.Row> termRows =
+                        new ArrayList<PeriodFallback.Row>();
+                for (com.mukuyujuniorschool.portal.structured.TermEntity row : terms) {
+                    termRows.add(new PeriodFallback.Row(row.id,
+                            row.name, row.sortOrder, false));
+                }
+                com.mukuyujuniorschool.portal.structured.SchoolProfileEntity profile =
+                        database().structureDao().schoolProfile(accountId);
+                java.util.Set<String> markPeriods =
+                        new java.util.HashSet<String>();
+                for (com.mukuyujuniorschool.portal.structured.MarkPeriodRow row
+                        : database().marksDao().markPeriods(accountId)) {
+                    markPeriods.add(PeriodFallback.periodKey(
+                            row.yearId, row.termId));
+                }
+                String[] period = PeriodFallback.resolve(yearRows,
+                        termRows,
+                        profile == null ? null : profile.activeYearId,
+                        profile == null ? null : profile.activeTermId,
+                        markPeriods, AttendanceRepository.todayNairobi());
+                String term = null;
+                String year = null;
+                for (com.mukuyujuniorschool.portal.structured.TermEntity row : terms) {
+                    if (row.id.equals(period[1])) term = row.name;
+                }
+                for (com.mukuyujuniorschool.portal.structured.AcademicYearEntity row : years) {
+                    if (row.id.equals(period[0])) year = row.name;
+                }
                 if (term != null && year != null) {
                     out.viewingLabel = "Viewing " + term + " \u00b7 " + year
                             + " \u00b7 All grades \u00b7 All streams";

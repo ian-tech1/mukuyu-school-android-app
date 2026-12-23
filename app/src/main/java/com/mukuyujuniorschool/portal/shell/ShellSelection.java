@@ -28,8 +28,13 @@ public final class ShellSelection {
     public String date;
     public String learnerId;
     public String learnerLabel;
-    /** True only when user picked year/term; auto defaults heal to active period. */
-    public boolean periodExplicit;
+    /**
+     * True only when the user picked that field; an auto default in
+     * the other field still heals to the active period. Split so
+     * picking a year cannot lock a stale term (or vice versa).
+     */
+    public boolean yearExplicit;
+    public boolean termExplicit;
 
     public ShellSelection copy() {
         ShellSelection out = new ShellSelection();
@@ -41,7 +46,8 @@ public final class ShellSelection {
         out.termId = termId; out.termLabel = termLabel;
         out.date = date;
         out.learnerId = learnerId; out.learnerLabel = learnerLabel;
-        out.periodExplicit = periodExplicit;
+        out.yearExplicit = yearExplicit;
+        out.termExplicit = termExplicit;
         return out;
     }
 
@@ -116,12 +122,51 @@ public final class ShellSelection {
         return join(gradeLabel, streamLabel);
     }
 
-    /** Snap auto/stale period to school active defaults; keep explicit user pick. */
-    public boolean healPeriod(String defYearId,String defYearLabel,String defTermId,String defTermLabel){
-        if(periodExplicit) return false; boolean changed=false;
-        if(defYearId!=null && !defYearId.equals(yearId)){yearId=defYearId;yearLabel=defYearLabel;changed=true;}
-        if(defTermId!=null && !defTermId.equals(termId)){termId=defTermId;termLabel=defTermLabel;changed=true;}
+    /**
+     * Snap each auto/stale field to the school active default,
+     * independently; keep an explicit user pick in either field.
+     */
+    public boolean healPeriod(String defYearId, String defYearLabel,
+                              String defTermId, String defTermLabel) {
+        boolean changed = false;
+        if (!yearExplicit && defYearId != null
+                && !defYearId.equals(yearId)) {
+            yearId = defYearId; yearLabel = defYearLabel; changed = true;
+        }
+        if (!termExplicit && defTermId != null
+                && !defTermId.equals(termId)) {
+            termId = defTermId; termLabel = defTermLabel; changed = true;
+        }
         return changed;
+    }
+
+    /**
+     * An explicit pick whose id is no longer among the synced
+     * options (deleted/replaced year or term) must not survive:
+     * clear it and its explicit flag so the caller applies the
+     * active default instead of binding an adapter to a missing
+     * id. Empty options mean "not synced yet" and clear nothing.
+     */
+    public boolean clearStaleExplicitYear(
+            java.util.Collection<String> validYearIds) {
+        if (!yearExplicit || yearId == null || validYearIds == null
+                || validYearIds.isEmpty()
+                || validYearIds.contains(yearId)) {
+            return false;
+        }
+        yearId = null; yearLabel = null; yearExplicit = false;
+        return true;
+    }
+
+    public boolean clearStaleExplicitTerm(
+            java.util.Collection<String> validTermIds) {
+        if (!termExplicit || termId == null || validTermIds == null
+                || validTermIds.isEmpty()
+                || validTermIds.contains(termId)) {
+            return false;
+        }
+        termId = null; termLabel = null; termExplicit = false;
+        return true;
     }
 
     public void writeTo(Bundle bundle, String prefix) {
@@ -140,7 +185,8 @@ public final class ShellSelection {
         bundle.putString(prefix + "date", date);
         bundle.putString(prefix + "learnerId", learnerId);
         bundle.putString(prefix + "learnerLabel", learnerLabel);
-        bundle.putBoolean(prefix + "periodExplicit", periodExplicit);
+        bundle.putBoolean(prefix + "yearExplicit", yearExplicit);
+        bundle.putBoolean(prefix + "termExplicit", termExplicit);
     }
 
     public static ShellSelection readFrom(Bundle bundle, String prefix) {
@@ -161,7 +207,11 @@ public final class ShellSelection {
         out.date = bundle.getString(prefix + "date");
         out.learnerId = bundle.getString(prefix + "learnerId");
         out.learnerLabel = bundle.getString(prefix + "learnerLabel");
-        out.periodExplicit = bundle.getBoolean(prefix + "periodExplicit", false);
+        // Legacy single "periodExplicit" is deliberately ignored:
+        // it cannot say which field the user picked, so both heal
+        // to the active period once and are then re-saved split.
+        out.yearExplicit = bundle.getBoolean(prefix + "yearExplicit", false);
+        out.termExplicit = bundle.getBoolean(prefix + "termExplicit", false);
         return out;
     }
 
