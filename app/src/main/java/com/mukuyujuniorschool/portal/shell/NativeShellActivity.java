@@ -18,6 +18,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.mukuyujuniorschool.portal.MainActivity;
+import com.mukuyujuniorschool.portal.UpdateManager;
 import com.mukuyujuniorschool.portal.attendance.AttendanceRegisterView;
 import com.mukuyujuniorschool.portal.attendance.AttendanceRepository;
 import com.mukuyujuniorschool.portal.conflicts.ConflictResolver;
@@ -122,6 +123,7 @@ public final class NativeShellActivity extends Activity {
     /** onCreate just validated; the immediately following onResume
      *  need not validate twice. Consumed once. */
     private boolean sessionCheckedInOnCreate;
+    private UpdateManager updateManager;
     /** Resume gate already redirected; never start setup twice. */
     private boolean sessionGateRedirected;
     ShellFlags flags = ShellFlags.disabled();
@@ -148,6 +150,8 @@ public final class NativeShellActivity extends Activity {
     private FrameLayout content;
     private LinearLayout bottomBar;
     private String selectedRouteKey = "home";
+    private String drawerReturnRouteKey = "home";
+    private boolean fullscreen;
     private final List<String> backStack = new ArrayList<String>();
     int loadToken;
     // Overview scope state: Interventions grade scope follows the
@@ -295,8 +299,10 @@ public final class NativeShellActivity extends Activity {
         // Sync, Offline, Updates, Downloads.
         bottomBar.setBackgroundColor(BrandTokens.NAVY);
         bottomBar.setPadding(dp(3), dp(4), dp(3), dp(4));
-        root.addView(bottomBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        // New offline system (2026-12-23): website has no bottom
+        // bar, so offline has none either. Back is system back;
+        // Sync/Updates/Downloads live in the drawer/header.
+        bottomBar.setVisibility(View.GONE);
         return root;
     }
 
@@ -390,6 +396,13 @@ public final class NativeShellActivity extends Activity {
         if (online) {
             com.mukuyujuniorschool.portal.sync.SyncScheduler
                     .scheduleSyncSoon(this);
+            // Auto-update must also run when the app opens straight
+            // into the native (offline) shell and never visits
+            // MainActivity. UpdateManager coalesces in-flight checks
+            // and reuses a recent successful check, so foregrounding
+            // cannot burn GitHub quota or start duplicate installs.
+            if (updateManager == null) updateManager = new UpdateManager(this);
+            updateManager.autoUpdateIfAvailable();
         }
         if (syncStatusView != null) refreshSyncStatus();
         if (backdrop != null) {
@@ -483,12 +496,54 @@ public final class NativeShellActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (fullscreen) {
+            setFullscreen(false);
+            return;
+        }
         if (!backStack.isEmpty()) {
             String previous = backStack.remove(backStack.size() - 1);
             selectRoute(previous, false);
             return;
         }
         super.onBackPressed();
+    }
+
+    private void setFullscreen(boolean enabled) {
+        fullscreen = enabled;
+        if (android.os.Build.VERSION.SDK_INT
+                >= android.os.Build.VERSION_CODES.R) {
+            android.view.WindowInsetsController controller =
+                    getWindow().getInsetsController();
+            if (controller != null) {
+                if (enabled) {
+                    controller.hide(android.view.WindowInsets
+                            .Type.systemBars());
+                    controller.setSystemBarsBehavior(
+                            android.view.WindowInsetsController
+                                    .BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                } else {
+                    controller.show(android.view.WindowInsets
+                            .Type.systemBars());
+                }
+            }
+        } else if (enabled) {
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_FULLSCREEN
+                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        } else {
+            // No insets listener in this activity (unlike
+            // MainActivity): keeping LAYOUT_FULLSCREEN /
+            // LAYOUT_HIDE_NAVIGATION after exit would leave the
+            // header/drawer drawn under the system bars.
+            getWindow().getDecorView().setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        }
+        View root = findViewById(android.R.id.content);
+        if (root != null) root.requestApplyInsets();
     }
 
     /** Visible for tests and provisioning wiring. */
@@ -509,12 +564,18 @@ public final class NativeShellActivity extends Activity {
         if (pushBackStack && !routeKey.equals(selectedRouteKey)) {
             backStack.add(selectedRouteKey);
         }
+        if (ShellRoutes.MORE.equals(routeKey)
+                && !ShellRoutes.MORE.equals(selectedRouteKey)) {
+            drawerReturnRouteKey = selectedRouteKey;
+        }
         selectedRouteKey = routeKey;
         loadToken++;
         if (backdrop != null) backdrop.setRoute(routeKey);
         if (headerTerm != null) headerTerm.setText(headerTermLabel());
         if (headerModule != null) {
-            ShellTabs.Tab tab = ShellTabs.byRouteKey(routeKey);
+            ShellTabs.Tab tab = ShellTabs.byRouteKey(
+                    ShellRoutes.MORE.equals(routeKey)
+                            ? drawerReturnRouteKey : routeKey);
             headerModule.setText(tab == null ? "" : tab.title);
         }
         // Keep the backdrop (child 0); replace only the route view.
@@ -1767,17 +1828,31 @@ public final class NativeShellActivity extends Activity {
                     return;
                 }
                 status.setText("Saving on this device…");
+                // entries() submits dirty rows only; untouched rows
+                // are unchanged too and must be in the total.
+                final int untouched = sheet.unchangedCount();
                 gateway.saveMarks(selection.copy(), entries,
                         new ShellCallback<MarksRepository.SaveResult>() {
                             @Override public void onResult(
                                     MarksRepository.SaveResult result) {
-                                status.setText("Saved on this device: "
-                                        + result.saved + " changed, "
-                                        + result.cleared + " cleared, "
-                                        + result.unchanged + " unchanged. "
-                                        + "Waiting to sync until you are online.");
+                                boolean changed = MarksEntryView
+                                        .saveHasChanges(result.saved,
+                                                result.cleared);
+                                String resultText = MarksEntryView
+                                        .saveStatusText(result.saved,
+                                                result.cleared,
+                                                result.unchanged + untouched,
+                                                isOnlineNow());
+                                status.setText(resultText);
+                                // A no-change save queued nothing:
+                                // do not schedule or claim a sync.
+                                if (changed && isOnlineNow()) com.mukuyujuniorschool.portal.sync.SyncScheduler.scheduleSyncSoon(NativeShellActivity.this);
                                 refreshSyncStatus();
-                                loadMarksSheet(loadToken, status, sheet);
+                                // Preserve the result across the
+                                // reload: loadMarksSheet used to
+                                // overwrite it with Loading/learners.
+                                loadMarksSheet(loadToken, status, sheet,
+                                        resultText);
                             }
                         });
             }
@@ -1799,11 +1874,26 @@ public final class NativeShellActivity extends Activity {
                         new ShellCallback<MarksRepository.RemarkResult>() {
                             @Override public void onResult(
                                     MarksRepository.RemarkResult result) {
-                                status.setText("Remarks saved on this device: "
-                                        + result.saved + " changed, "
-                                        + result.cleared + " cleared, "
-                                        + result.unchanged + " unchanged. "
-                                        + "Waiting to sync until you are online.");
+                                boolean changed = MarksEntryView
+                                        .saveHasChanges(result.saved,
+                                                result.cleared);
+                                status.setText(changed
+                                        ? "Remarks saved on this device: "
+                                                + result.saved + " changed, "
+                                                + result.cleared + " cleared, "
+                                                + result.unchanged
+                                                + " unchanged. "
+                                                + (isOnlineNow()
+                                                        ? "Syncing automatically now."
+                                                        : "Waiting to sync until you are online.")
+                                        : "No remark changes to save: "
+                                                + result.unchanged
+                                                + " unchanged. Nothing was "
+                                                + "queued to sync.");
+                                // Same as marks: a changed save while
+                                // online syncs now, not whenever the
+                                // next periodic sync happens to run.
+                                if (changed && isOnlineNow()) com.mukuyujuniorschool.portal.sync.SyncScheduler.scheduleSyncSoon(NativeShellActivity.this);
                                 refreshSyncStatus();
                             }
                         });
@@ -1939,13 +2029,30 @@ public final class NativeShellActivity extends Activity {
 
     private void loadMarksSheet(final int token, final TextView status,
                                 final MarksEntryView sheet) {
+        loadMarksSheet(token, status, sheet, null);
+    }
+
+    /**
+     * @param preservedStatus a just-finished save result that the
+     *        reload must not erase; it stays in front of the
+     *        learners summary instead of being overwritten by
+     *        Loading/learners text.
+     */
+    private void loadMarksSheet(final int token, final TextView status,
+                                final MarksEntryView sheet,
+                                final String preservedStatus) {
         if (!selection.completeForMarks()) {
-            status.setText("Choose " + joinMissing(selection.missingForMarks())
-                    + " to load the marks sheet.");
+            String choose = "Choose "
+                    + joinMissing(selection.missingForMarks())
+                    + " to load the marks sheet.";
+            status.setText(preservedStatus == null ? choose
+                    : preservedStatus + " " + choose);
             return;
         }
         final int request = ++loadToken;
-        status.setText("Loading marks from this device…");
+        if (preservedStatus == null) {
+            status.setText("Loading marks from this device…");
+        }
         gateway.loadMarksSheet(selection.copy(),
                 new ShellCallback<ShellDataGateway.MarksSheet>() {
                     @Override public void onResult(ShellDataGateway.MarksSheet data) {
@@ -1960,10 +2067,12 @@ public final class NativeShellActivity extends Activity {
                                         sheet.showRemarks(remarks);
                                     }
                                 });
-                        status.setText(data.rows.isEmpty()
+                        String learners = data.rows.isEmpty()
                                 ? "No learners in this class on this device yet."
                                 : data.rows.size() + " learners. Blank means missing, "
-                                        + "never zero.");
+                                        + "never zero.";
+                        status.setText(preservedStatus == null ? learners
+                                : preservedStatus + " " + learners);
                     }
                 });
     }
@@ -2512,43 +2621,11 @@ public final class NativeShellActivity extends Activity {
         }
         headerPill(header, "palette", wide ? "Colour" : null,
                 "Colour settings", false, () -> showQuickDisplay());
-        if (wide) {
-            headerPill(header, "sliders", "Display",
-                    "Display settings", false, () -> showQuickDisplay());
-        }
+        headerPill(header, "sliders", wide ? "Display" : null,
+                "Display settings", false, () -> showQuickDisplay());
         wrap.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
-        if (!wide) {
-            // Phone header completeness (2026-12-22 parity clone):
-            // Offline copy, the module label and Display used to
-            // vanish below sm, so the phone header was missing
-            // three of the portal controls. They get a second row
-            // in portal order (Offline copy, module, Display)
-            // rather than squeezing into row one, where the term
-            // label would clip at 360dp; nothing is hidden in a
-            // scroller and every pill keeps its label + 40dp height.
-            LinearLayout phoneRow = new LinearLayout(this);
-            phoneRow.setOrientation(LinearLayout.HORIZONTAL);
-            phoneRow.setGravity(Gravity.CENTER_VERTICAL);
-            phoneRow.setBackgroundColor(BrandTokens.CARD);
-            // headerPill adds an 8dp left margin; trim it from
-            // the row padding so the first pill aligns at padX.
-            phoneRow.setPadding(dp(padX - 8), 0, dp(padX), dp(12));
-            headerPill(phoneRow, "hard-drive", "Offline copy",
-                    "Offline copy on this device", false,
-                    () -> selectRoute(ShellRoutes.SYNC_CENTRE, true));
-            LinearLayout.LayoutParams phoneModuleParams =
-                    PortalUi.weighted();
-            phoneModuleParams.leftMargin = dp(8);
-            phoneModuleParams.rightMargin = dp(4);
-            phoneRow.addView(headerModule, phoneModuleParams);
-            headerPill(phoneRow, "sliders", "Display",
-                    "Display settings", false, () -> showQuickDisplay());
-            wrap.addView(phoneRow, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT));
-        }
         wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
         return wrap;
     }
@@ -2857,26 +2934,11 @@ public final class NativeShellActivity extends Activity {
     }
 
     private void buildBottomBar() {
-        bottomBar.removeAllViews();
-        // Identical labels/order/style to the online app bottom bar.
-        bottomBar.addView(navButton("\u2039 Back", () -> onBackPressed()));
-        bottomBar.addView(navButton("Home", () -> selectRoute(
-                isStaff() ? "home" : "results", true)));
-        bottomBar.addView(navButton("Refresh", () -> {
-            online = isOnlineNow();
-            selectRoute(selectedRouteKey, false);
-            refreshSyncStatus();
-        }));
-        bottomBar.addView(navButton("Sync",
-                () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
-        bottomBar.addView(navButton("Offline",
-                () -> selectRoute(ShellRoutes.FIRST_SYNC, true)));
-        bottomBar.addView(navButton("Updates", () -> startActivity(
-                new Intent(this,
-                        com.mukuyujuniorschool.portal.UpdatesActivity.class))));
-        bottomBar.addView(navButton("Downloads", () -> startActivity(
-                new Intent(this,
-                        com.mukuyujuniorschool.portal.DownloadsActivity.class))));
+        // New offline system: no bottom bar (website has none).
+        if (bottomBar != null) {
+            bottomBar.removeAllViews();
+            bottomBar.setVisibility(View.GONE);
+        }
     }
 
     private Button navButton(String label, final Runnable action) {
@@ -3004,16 +3066,28 @@ public final class NativeShellActivity extends Activity {
                     : "newsletters".equals(tab.routeKey)
                             ? unreadNewsletters : -1;
             nav.addView(menuRow(tab.title,
-                    tab.routeKey.equals(selectedRouteKey), badge, firstRow,
+                    tab.routeKey.equals(drawerReturnRouteKey), badge, firstRow,
                     () -> selectRoute(tab.routeKey, true)));
             firstRow = false;
         }
         nav.addView(menuRow("Sync and conflicts",
                 isSyncRoute(selectedRouteKey), -1, false,
                 () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
-        nav.addView(menuRow("Offline setup",
-                ShellRoutes.FIRST_SYNC.equals(selectedRouteKey), -1, false,
-                () -> selectRoute(ShellRoutes.FIRST_SYNC, true)));
+        nav.addView(menuRow("Updates", false, -1, false,
+                () -> startActivity(new Intent(this,
+                        com.mukuyujuniorschool.portal.UpdatesActivity.class))));
+        nav.addView(menuRow("Downloads", false, -1, false,
+                () -> startActivity(new Intent(this,
+                        com.mukuyujuniorschool.portal.DownloadsActivity.class))));
+        // Fullscreen toggle lives in the drawer now that the
+        // bottom bar is gone (website arrangement); Back exits.
+        nav.addView(menuRow(fullscreen
+                        ? "Exit full screen" : "Full screen",
+                false, -1, false,
+                () -> {
+                    setFullscreen(!fullscreen);
+                    selectRoute(drawerReturnRouteKey, false);
+                }));
         if (online) {
             nav.addView(menuRow("Open school portal", false, -1, false,
                     () -> openPortal(selectedRouteKey)));
@@ -3073,7 +3147,7 @@ public final class NativeShellActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BrandTokens.NAVY);
         scroll.addView(column);
-        int drawerWidth = Math.min(dp(320),
+        int drawerWidth = Math.min(dp(360),
                 getResources().getDisplayMetrics().widthPixels - dp(16));
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT);

@@ -51,6 +51,9 @@ public final class AnalysisAnalytics {
         public Double totalMarks;
         public Integer totalPoints;
         public int position;
+        /** Level of the selected assessment mean (not Average). */
+        public String level;
+        public Integer levelPoints;
         public List<Double> subjectScores = new ArrayList<Double>();
         public List<Integer> subjectPoints = new ArrayList<Integer>();
         public List<String> subjectLevels = new ArrayList<String>();
@@ -131,9 +134,6 @@ public final class AnalysisAnalytics {
         ctx.input = input;
         ctx.bands = OverviewAnalytics.bandsOf(input);
         ctx.subjects = OverviewAnalytics.sortedBySort(input.subjects);
-        ctx.exams = OverviewAnalytics.activeExams(input,
-                scope.yearId != null ? scope.yearId : input.currentYearId,
-                scope.termId != null ? scope.termId : input.currentTermId);
         ctx.gradeNames = OverviewAnalytics.names(input.grades);
         ctx.streamNames = OverviewAnalytics.names(input.streams);
         ctx.subjectNames = OverviewAnalytics.names(input.subjects);
@@ -162,9 +162,27 @@ public final class AnalysisAnalytics {
             scope.gradeId = input.grades.size() > 1
                     ? input.grades.get(1).id : input.grades.get(0).id;
         }
+        // Exams for the resolved period (after year/term defaults,
+        // so a null current period still honours the default
+        // term's term_assessments).
+        ctx.exams = OverviewAnalytics.activeExams(input,
+                scope.yearId, scope.termId);
         if ("__unset__".equals(scope.examId)) {
             scope.examId = ctx.exams.isEmpty() ? null
                     : ctx.exams.get(0).id;
+        } else if (scope.examId != null) {
+            // Stale/deleted/inactive-for-this-term exam (saved
+            // settings, term switch): resolve to the first active
+            // exam instead of blanking every row while labelling
+            // it "Average".
+            boolean active = false;
+            for (NamedRow exam : ctx.exams) {
+                if (scope.examId.equals(exam.id)) active = true;
+            }
+            if (!active) {
+                scope.examId = ctx.exams.isEmpty() ? null
+                        : ctx.exams.get(0).id;
+            }
         }
 
         Result out = new Result();
@@ -218,6 +236,10 @@ public final class AnalysisAnalytics {
         Set<String> gradeIds = new HashSet<String>();
         List<LearnerRow> learners = new ArrayList<LearnerRow>();
         for (LearnerRow learner : yearLearners) {
+            // Inactive/archived/transferred learners are not part
+            // of the class analysis (roster, means, positions,
+            // downloads), matching mark lists and report cards.
+            if (!learner.isActive()) continue;
             if (scope.gradeId != null
                     && scope.gradeId.equals(learner.gradeId)) {
                 gradeIds.add(learner.id);
@@ -253,6 +275,10 @@ public final class AnalysisAnalytics {
             LearnerRowOut row = new LearnerRowOut();
             row.board = board;
             row.value = valueOf(board, scope.examId);
+            row.level = row.value == null ? null
+                    : OverviewAnalytics.bandCodeFor(row.value, ctx.bands);
+            row.levelPoints = OverviewAnalytics.pointsFor(
+                    input, ctx.bands, row.value);
             row.totalMarks = totalMarks(board, scope.examId);
             row.totalPoints = totalPoints(input, ctx, board, scope.examId);
             row.rankingScore = pointsMode
@@ -335,6 +361,7 @@ public final class AnalysisAnalytics {
             List<LearnerRow> streamLearners = new ArrayList<LearnerRow>();
             Set<String> streamIds = new HashSet<String>();
             for (LearnerRow learner : yearLearners) {
+                if (!learner.isActive()) continue;
                 if (scope.gradeId != null
                         && scope.gradeId.equals(learner.gradeId)
                         && stream.id != null
@@ -966,7 +993,7 @@ public final class AnalysisAnalytics {
                             : String.format(Locale.US, "%.2f",
                                     row.totalMarks))
                     .append(',').append(OverviewAnalytics.csvCell(
-                            board.level))
+                            row.level))
                     .append('\n');
         }
         return csv.toString();

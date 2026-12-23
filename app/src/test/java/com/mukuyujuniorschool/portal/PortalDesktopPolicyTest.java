@@ -446,6 +446,29 @@ public final class PortalDesktopPolicyTest {
     }
 
     @Test
+    public void forcedViewportMetaUsesCanvasNotContainer() {
+        // Forced layout: View scaleX is the one fit authority, so
+        // the meta pins the 1280 canvas at initial-scale 1 whatever
+        // the container width is -- not container/1280 again.
+        assertEquals(1280,
+                PortalDesktopPolicy.viewportWidthDpFor(true, 360));
+        assertEquals(1280,
+                PortalDesktopPolicy.viewportWidthDpFor(true, 800));
+        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(
+                PortalDesktopPolicy.viewportWidthDpFor(true, 360))
+                .contains("width=1280, initial-scale=1.0000"));
+        assertEquals(100, PortalDesktopPolicy
+                .initialScalePercentForWidthDp(
+                        PortalDesktopPolicy.viewportWidthDpFor(true, 360)));
+        // Unforced: container width still drives the meta fit.
+        assertEquals(360,
+                PortalDesktopPolicy.viewportWidthDpFor(false, 360));
+        assertTrue(PortalDesktopPolicy.viewportContentForWidthDp(
+                PortalDesktopPolicy.viewportWidthDpFor(false, 360))
+                .contains("initial-scale=0.2813"));
+    }
+
+    @Test
     public void desktopRecoveryEscalatesToForcedWidth() {
         assertEquals(1, PortalDesktopPolicy
                 .nextDesktopRecoveryStage(360, 0, false));
@@ -460,6 +483,46 @@ public final class PortalDesktopPolicyTest {
                 .nextDesktopRecoveryStage(360, 1, true));
         assertEquals(0, PortalDesktopPolicy
                 .nextDesktopRecoveryStage(0, 0, false));
+    }
+
+    @Test
+    public void renderProcessGoneRecoveryIsBounded() {
+        // First death ever / after a quiet window: new streak.
+        assertEquals(1, PortalDesktopPolicy
+                .renderProcessGoneStreak(0, Long.MAX_VALUE));
+        assertEquals(1, PortalDesktopPolicy
+                .renderProcessGoneStreak(3, 121_000L));
+        // Deaths inside the window accumulate.
+        assertEquals(2, PortalDesktopPolicy
+                .renderProcessGoneStreak(1, 5_000L));
+        assertEquals(4, PortalDesktopPolicy
+                .renderProcessGoneStreak(3, 5_000L));
+        // Recreate for the first few, then stop the flashing loop.
+        assertTrue(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(1));
+        assertTrue(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(3));
+        assertFalse(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(4));
+        assertFalse(PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(0));
+    }
+
+    @Test
+    public void loadingOverlayOnlyWithoutCommittedPage() {
+        // First load / renderer replacement: splash is the screen.
+        assertTrue(PortalDesktopPolicy
+                .shouldShowLoadingOverlay(false, false));
+        // Returning from the offline panel: cover the stale page.
+        assertTrue(PortalDesktopPolicy
+                .shouldShowLoadingOverlay(true, true));
+        assertTrue(PortalDesktopPolicy
+                .shouldShowLoadingOverlay(false, true));
+        // Later navigation/redirect over a committed page: keep
+        // the page visible (progress bar only), never flash the
+        // full-screen navy overlay on and off.
+        assertFalse(PortalDesktopPolicy
+                .shouldShowLoadingOverlay(true, false));
     }
 
     @Test

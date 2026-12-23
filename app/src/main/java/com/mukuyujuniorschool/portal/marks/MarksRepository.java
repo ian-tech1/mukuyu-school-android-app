@@ -177,10 +177,6 @@ public final class MarksRepository {
                 for (Map.Entry<String, Double> cell : parsed.entrySet()) {
                     String learnerId = cell.getKey();
                     Double score = cell.getValue();
-                    // Fail closed: a sheet/import entry may only write
-                    // for an active learner in the selected grade and
-                    // stream on this device, never an arbitrary id.
-                    requireLearnerInClass(selection, learnerId);
                     // Including tombstones: mark() hides a cleared
                     // row, which would lose its server version/base
                     // and queue a second op beside the pending delete.
@@ -201,9 +197,16 @@ public final class MarksRepository {
                                     && existing.score != null
                                     && Double.compare(existing.score, score) == 0);
                     if (unchanged) {
+                        // As with remarks: an unchanged mark writes
+                        // nothing, so it must never block the sheet
+                        // on a learner who has since left the class.
                         result.unchanged++;
                         continue;
                     }
+                    // Fail closed: a sheet/import entry may only write
+                    // for an active learner in the selected grade and
+                    // stream on this device, never an arbitrary id.
+                    requireLearnerInClass(selection, learnerId);
                     // No settings row = online default (open, no
                     // deadline), matching markControlFor online;
                     // never block an authorised save for missing
@@ -213,7 +216,8 @@ public final class MarksRepository {
                             control != null,
                             control == null || control.entryOpen,
                             control == null || control.editOpen,
-                            deadlineMs(control), nowMs, existing != null,
+                            deadlineMs(control), nowMs,
+                            countsAsEdit(existing),
                             kinds[0], kinds[1], kinds[2], flagsOf(control));
                     if (!decision.allowed) {
                         throw new IllegalStateException(decision.reason);
@@ -372,7 +376,6 @@ public final class MarksRepository {
                 for (Map.Entry<String, String> entry : cleaned.entrySet()) {
                     final String learnerId = entry.getKey();
                     final String text = entry.getValue();
-                    requireLearnerInClass(selection, learnerId);
                     final SubjectRemarkEntity existing =
                             remarkRow(selection, learnerId);
                     String existingText = existing == null
@@ -386,16 +389,19 @@ public final class MarksRepository {
                                     ? text.isEmpty()
                                     : existingText.equals(text);
                     if (remarkUnchanged) {
+                        // Unchanged remarks never block on a learner
+                        // who has since left the class.
                         result.unchanged++;
                         continue;
                     }
+                    requireLearnerInClass(selection, learnerId);
                     MarksPolicy.Decision decision = MarksPolicy.canSave(
                             role, profile != null && profile.isDeputy,
                             control != null,
                             control == null || control.entryOpen,
                             control == null || control.editOpen,
                             deadlineMs(control), nowMs,
-                            existing != null,
+                            countsAsEdit(existing),
                             kinds[0], kinds[1], kinds[2], flagsOf(control));
                     if (!decision.allowed) {
                         throw new IllegalStateException(decision.reason);
@@ -487,7 +493,8 @@ public final class MarksRepository {
                 "SELECT full_name FROM learners WHERE account_id = ?"
                         + " AND is_tombstone = 0 AND id = ?"
                         + " AND grade_id = ? AND stream_id = ?"
-                        + " AND (status = 'active' OR status = '') LIMIT 1",
+                        + " AND (status = 'active' OR status = ''"
+                        + " OR status IS NULL) LIMIT 1",
                 new Object[]{accountId, learnerId, selection.gradeId,
                         selection.streamId});
         try {
@@ -524,7 +531,8 @@ public final class MarksRepository {
         Cursor roster = db.getOpenHelper().getWritableDatabase().query(
                 "SELECT id, full_name FROM learners WHERE account_id = ?"
                         + " AND is_tombstone = 0 AND grade_id = ? AND stream_id = ?"
-                        + " ORDER BY full_name",
+                        + " AND (status = 'active' OR status = ''"
+                        + " OR status IS NULL) ORDER BY full_name",
                 new Object[]{accountId, selection.gradeId, selection.streamId});
         try {
             while (roster.moveToNext()) {
@@ -560,6 +568,30 @@ public final class MarksRepository {
         return MarksCalculator.rank(results);
     }
 
+
+    /**
+     * Whether writing over {@code existing} is an edit of a mark
+     * the server still holds, for the entry/edit locks. A live row
+     * is an edit. A tombstone is an edit only while its delete is
+     * still pending against a server-known row (the server mark
+     * still exists until that delete syncs); a tombstone the
+     * server never knew (created and cleared offline) or whose
+     * delete already synced is a fresh entry, so entry-open /
+     * edit-closed must not block re-entering it and entry-closed /
+     * edit-open must not let it in as a supposed edit.
+     */
+    static boolean countsAsEdit(MarkEntity existing) {
+        return existing != null && (!existing.isTombstone
+                || (existing.serverVersion != 0
+                        && "pending".equals(existing.syncState)));
+    }
+
+    /** Same rule for subject remarks; see {@link #countsAsEdit(MarkEntity)}. */
+    static boolean countsAsEdit(SubjectRemarkEntity existing) {
+        return existing != null && (!existing.isTombstone
+                || (existing.serverVersion != 0
+                        && "pending".equals(existing.syncState)));
+    }
 
     private Long deadlineMs(MarkControlEntity control) {
         if (control == null || control.deadlineAt == null) return null;

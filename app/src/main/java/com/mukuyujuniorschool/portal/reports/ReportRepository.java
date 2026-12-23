@@ -231,6 +231,23 @@ public final class ReportRepository {
             throw new ReportUnavailableException(
                     "No active learners for this class are saved on this device yet.");
         }
+        // Whole-class zero-marks guard (mirrors individual): if
+        // nobody in the class has a recorded mark for the chosen
+        // period, it is almost certainly the wrong year/term/exams
+        // — refuse instead of printing a full set of empty cards
+        // that look official. A class where some learners are
+        // unmarked still renders those pages truthfully.
+        boolean anyMarks = false;
+        for (ReportCalculator.LearnerReport report : bundle.toRender) {
+            if (report.recordedMarkCount > 0) { anyMarks = true; break; }
+        }
+        if (!anyMarks) {
+            throw new ReportUnavailableException(
+                    "No marks are recorded for this class in "
+                            + bundle.periodLabel + ". Check the year, "
+                            + "term and exams selected, or sync to "
+                            + "refresh marks.");
+        }
         // Learners with no marks still get a truthful page in a class
         // set (unranked, "no marks recorded"); dropping them would
         // silently shrink the class.
@@ -1044,6 +1061,11 @@ public final class ReportRepository {
         AccountProfileEntity profile = profile();
         if (isStaff(profile.role)) return;
         if ("parent".equals(profile.role)) {
+            // Floor: the server-synced account profile itself may
+            // carry the linked child (the family screen already
+            // treats profile.learnerId as linked); honour it even
+            // when parent_links has not replicated yet.
+            if (learnerId.equals(profile.learnerId)) return;
             for (ParentLinkEntity link : db.learnerDao().parentLinks(accountId)) {
                 if (learnerId.equals(link.learnerId)) return;
             }

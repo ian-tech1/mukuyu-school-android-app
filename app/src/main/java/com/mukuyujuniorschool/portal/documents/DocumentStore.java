@@ -1,5 +1,6 @@
 package com.mukuyujuniorschool.portal.documents;
 
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -215,6 +216,7 @@ public final class DocumentStore {
                 .putExtra(Intent.EXTRA_SUBJECT, title)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_ACTIVITY_NEW_TASK);
+        intent.setClipData(ClipData.newRawUri("", uri));
         return Intent.createChooser(intent, "Share document")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }

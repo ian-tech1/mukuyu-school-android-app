@@ -151,13 +151,16 @@ public final class MarksImportParser {
      */
     private static RosterEntry match(List<RosterEntry> roster, String key) {
         String wantedAdmission = key.trim().toUpperCase(Locale.US);
+        RosterEntry admissionMatch = null;
         for (RosterEntry entry : roster) {
             if (entry.admissionNumber != null
                     && wantedAdmission.equals(entry.admissionNumber.trim()
                             .toUpperCase(Locale.US))) {
-                return entry;
+                if (admissionMatch != null) return null; // ambiguous: fail closed
+                admissionMatch = entry;
             }
         }
+        if (admissionMatch != null) return admissionMatch;
         String wantedName = normalisedName(key);
         RosterEntry found = null;
         for (RosterEntry entry : roster) {

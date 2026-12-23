@@ -193,7 +193,7 @@ public final class ParityRepository {
     public MarkList markList(String gradeId, String streamId, String yearId,
                              String termId, String examId) {
         Reference ref = reference();
-        List<LearnerEntity> roster = db.learnerDao().classRosterPage(
+        List<LearnerEntity> roster = db.learnerDao().activeClassRosterPage(
                 accountId, gradeId, streamId, PAGE, 0);
         Map<String, String> names = new LinkedHashMap<String, String>();
         for (LearnerEntity learner : roster) names.put(learner.id, learner.fullName);

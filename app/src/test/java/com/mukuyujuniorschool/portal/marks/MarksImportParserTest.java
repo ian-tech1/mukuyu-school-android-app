@@ -60,6 +60,14 @@ public final class MarksImportParserTest {
     }
 
     @Test
+    public void duplicateAdmissionFailsClosed() {
+        List<MarksImportParser.RosterEntry> dupRoster = Arrays.asList(
+                new MarksImportParser.RosterEntry("l1", "AMINA TEST", "ADM001"),
+                new MarksImportParser.RosterEntry("l2", "BRIAN TEST", "adm001"));
+        assertFalse(MarksImportParser.parse("ADM001,50", dupRoster).ok());
+    }
+
+    @Test
     public void outOfRangeAndFormulaAndDuplicateFailClosed() {
         assertFalse(MarksImportParser.parse("ADM001,101", roster()).ok());
         assertFalse(MarksImportParser.parse("ADM001,80/70", roster()).ok());

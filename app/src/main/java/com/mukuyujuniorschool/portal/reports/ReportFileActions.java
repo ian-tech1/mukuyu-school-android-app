@@ -1,5 +1,6 @@
 package com.mukuyujuniorschool.portal.reports;
 
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -55,19 +56,56 @@ public final class ReportFileActions {
     }
 
     public static String sanitiseFileName(String fileName) {
+        return sanitiseFileName(fileName, MIME_PDF);
+    }
+
+    /** Extension follows the real type: CSV/XLSX never become .pdf. */
+    public static String sanitiseFileName(String fileName, String mimeType) {
+        String ext = extensionFor(mimeType, fileName);
         String name = fileName == null ? "" : fileName.trim();
         name = name.replaceAll("[^A-Za-z0-9._-]+", "-");
         name = name.replaceAll("^-+|-+$", "");
-        if (name.isEmpty() || ".pdf".equalsIgnoreCase(name)) {
-            name = "mukuyu-report-card.pdf";
+        String lower = name.toLowerCase(java.util.Locale.US);
+        for (String known : new String[]{".pdf", ".csv", ".xlsx", ".xls"}) {
+            if (lower.endsWith(known) && !known.equals(ext)) {
+                name = name.substring(0, name.length() - known.length());
+                break;
+            }
         }
-        if (!name.toLowerCase(java.util.Locale.US).endsWith(".pdf")) {
-            name = name + ".pdf";
+        if (name.isEmpty() || ext.equalsIgnoreCase(name)) {
+            name = "mukuyu-report" + ext;
+        }
+        if (!name.toLowerCase(java.util.Locale.US).endsWith(ext)) {
+            name = name + ext;
         }
         if (name.length() > 120) {
-            name = name.substring(0, 116) + ".pdf";
+            name = name.substring(0, 120 - ext.length()) + ext;
         }
         return name;
+    }
+
+    static String extensionFor(String mimeType, String fileName) {
+        String mime = mimeType == null ? "" : mimeType.toLowerCase(java.util.Locale.US);
+        if (mime.contains("csv")) return ".csv";
+        if (mime.contains("spreadsheetml")) return ".xlsx";
+        // application/vnd.ms-excel is the legacy .xls type (see
+        // DownloadFilePolicy), not .xlsx.
+        if (mime.contains("excel")) return ".xls";
+        String lower = fileName == null ? "" : fileName.toLowerCase(java.util.Locale.US);
+        if (lower.endsWith(".csv")) return ".csv";
+        if (lower.endsWith(".xlsx")) return ".xlsx";
+        if (lower.endsWith(".xls")) return ".xls";
+        return ".pdf";
+    }
+
+    /** MIME from the actual file extension, never assume PDF. */
+    public static String mimeForFile(File file) {
+        String name = file == null ? "" : file.getName()
+                .toLowerCase(java.util.Locale.US);
+        if (name.endsWith(".csv")) return "text/csv";
+        if (name.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if (name.endsWith(".xls")) return "application/vnd.ms-excel";
+        return MIME_PDF;
     }
 
     public static Uri uriFor(Context context, File file) {
@@ -86,15 +124,17 @@ public final class ReportFileActions {
     /** Open in an external PDF viewer; caller catches ActivityNotFound. */
     public static Intent openIntent(Context context, File file) {
         Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.setDataAndType(uriFor(context, file), MIME_PDF);
+        intent.setDataAndType(uriFor(context, file), mimeForFile(file));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return Intent.createChooser(intent, "Open report card");
     }
 
     public static Intent shareIntent(Context context, File file, String title) {
         Intent intent = new Intent(Intent.ACTION_SEND);
-        intent.setType(MIME_PDF);
-        intent.putExtra(Intent.EXTRA_STREAM, uriFor(context, file));
+        intent.setType(mimeForFile(file));
+        android.net.Uri uri = uriFor(context, file);
+        intent.putExtra(Intent.EXTRA_STREAM, uri);
+        intent.setClipData(ClipData.newRawUri("", uri));
         if (title != null && !title.trim().isEmpty()) {
             intent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
         }
@@ -106,8 +146,9 @@ public final class ReportFileActions {
     public static Intent createDocumentIntent(String fileName) {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(MIME_PDF);
-        intent.putExtra(Intent.EXTRA_TITLE, sanitiseFileName(fileName));
+        String name = sanitiseFileName(fileName);
+        intent.setType(mimeForFile(new File(name)));
+        intent.putExtra(Intent.EXTRA_TITLE, name);
         return intent;
     }
 
@@ -136,7 +177,13 @@ public final class ReportFileActions {
 
     public static Uri saveToDownloads(Context context, File source,
             String fileName, String mimeType) throws IOException {
-        String name = sanitiseFileName(fileName);
+        String effectiveMime = mimeType;
+        String sourceMime = mimeForFile(source);
+        if (effectiveMime == null || MIME_PDF.equals(effectiveMime)) {
+            effectiveMime = sourceMime;
+        }
+        String name = sanitiseFileName(fileName, effectiveMime);
+        mimeType = effectiveMime;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return saveViaMediaStore(context, source, name, mimeType);
         }
@@ -203,12 +250,14 @@ public final class ReportFileActions {
     private static File uniqueFile(File dir, String name) {
         File target = new File(dir, name);
         if (!target.exists()) return target;
-        String base = name.substring(0, name.length() - 4);
+        int dot = name.lastIndexOf('.');
+        String base = dot > 0 ? name.substring(0, dot) : name;
+        String ext = dot > 0 ? name.substring(dot) : "";
         for (int i = 2; i < 1000; i++) {
-            target = new File(dir, base + " (" + i + ").pdf");
+            target = new File(dir, base + " (" + i + ")" + ext);
             if (!target.exists()) return target;
         }
-        return new File(dir, base + "-" + System.currentTimeMillis() + ".pdf");
+        return new File(dir, base + "-" + System.currentTimeMillis() + ext);
     }
 
     private static void copy(File source, OutputStream out) throws IOException {
@@ -222,6 +271,94 @@ public final class ReportFileActions {
             out.flush();
         } finally {
             in.close();
+        }
+    }
+
+    /**
+     * Expand print page ranges (0-based inclusive [start,end]
+     * pairs) to the sorted unique page indices within
+     * [0,pageCount). Pure, for unit tests. Empty/invalid ranges
+     * yield no pages; callers fall back to the whole document.
+     */
+    static java.util.List<Integer> selectedPages(int[][] ranges,
+                                                 int pageCount) {
+        java.util.TreeSet<Integer> pages =
+                new java.util.TreeSet<Integer>();
+        if (ranges != null && pageCount > 0) {
+            for (int[] range : ranges) {
+                if (range == null || range.length < 2) continue;
+                int start = Math.max(0, range[0]);
+                int end = Math.min(pageCount - 1, range[1]);
+                for (int page = start; page <= end; page++) {
+                    pages.add(page);
+                }
+            }
+        }
+        return new java.util.ArrayList<Integer>(pages);
+    }
+
+    /**
+     * Write only the selected pages of a PDF to {@code out} by
+     * rendering them (200dpi A4 landscape) into a new document.
+     * Used when the user picks a page range in the print dialog:
+     * previously onWrite ignored the range and printed every
+     * page while claiming ALL_PAGES. Rendering is the only
+     * dependency-free way to subset a PDF on API 23; the source
+     * file itself is unchanged.
+     */
+    private static void writeSelectedPages(File file,
+            java.util.List<Integer> pages, OutputStream out,
+            CancellationSignal cancellationSignal) throws IOException {
+        ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(
+                file, ParcelFileDescriptor.MODE_READ_ONLY);
+        android.graphics.pdf.PdfRenderer renderer = null;
+        android.graphics.pdf.PdfDocument document =
+                new android.graphics.pdf.PdfDocument();
+        try {
+            renderer = new android.graphics.pdf.PdfRenderer(descriptor);
+            // A4 landscape at 200dpi.
+            final int width = 2339;
+            final int height = 1654;
+            for (int index : pages) {
+                if (cancellationSignal.isCanceled()) {
+                    throw new IOException("cancelled");
+                }
+                android.graphics.pdf.PdfRenderer.Page page =
+                        renderer.openPage(index);
+                try {
+                    android.graphics.Bitmap bitmap =
+                            android.graphics.Bitmap.createBitmap(
+                                    width, height,
+                                    android.graphics.Bitmap.Config
+                                            .ARGB_8888);
+                    try {
+                        bitmap.eraseColor(0xFFFFFFFF);
+                        page.render(bitmap, null, null,
+                                android.graphics.pdf.PdfRenderer.Page
+                                        .RENDER_MODE_FOR_PRINT);
+                        android.graphics.pdf.PdfDocument.PageInfo info =
+                                new android.graphics.pdf.PdfDocument
+                                        .PageInfo.Builder(842, 595,
+                                                index + 1).create();
+                        android.graphics.pdf.PdfDocument.Page target =
+                                document.startPage(info);
+                        target.getCanvas().drawBitmap(bitmap, null,
+                                new android.graphics.RectF(0, 0, 842,
+                                        595), null);
+                        document.finishPage(target);
+                    } finally {
+                        bitmap.recycle();
+                    }
+                } finally {
+                    page.close();
+                }
+            }
+            document.writeTo(out);
+            out.flush();
+        } finally {
+            document.close();
+            if (renderer != null) renderer.close();
+            descriptor.close();
         }
     }
 
@@ -259,21 +396,42 @@ public final class ReportFileActions {
                 InputStream in = null;
                 OutputStream out = null;
                 try {
-                    in = new FileInputStream(file);
                     out = new FileOutputStream(destination.getFileDescriptor());
-                    byte[] buffer = new byte[8192];
-                    int read;
-                    while ((read = in.read(buffer)) != -1) {
-                        if (cancellationSignal.isCanceled()) {
-                            callback.onWriteCancelled();
-                            return;
-                        }
-                        out.write(buffer, 0, read);
+                    int[][] ranges = new int[pages == null ? 0
+                            : pages.length][2];
+                    for (int i = 0; i < ranges.length; i++) {
+                        ranges[i][0] = pages[i].getStart();
+                        ranges[i][1] = pages[i].getEnd();
                     }
-                    out.flush();
-                    callback.onWriteFinished(new PageRange[]{PageRange.ALL_PAGES});
+                    java.util.List<Integer> selected =
+                            selectedPages(ranges, pageCount);
+                    if (selected.isEmpty()
+                            || selected.size() == pageCount) {
+                        in = new FileInputStream(file);
+                        byte[] buffer = new byte[8192];
+                        int read;
+                        while ((read = in.read(buffer)) != -1) {
+                            if (cancellationSignal.isCanceled()) {
+                                callback.onWriteCancelled();
+                                return;
+                            }
+                            out.write(buffer, 0, read);
+                        }
+                        out.flush();
+                        callback.onWriteFinished(
+                                new PageRange[]{PageRange.ALL_PAGES});
+                    } else {
+                        writeSelectedPages(file, selected, out,
+                                cancellationSignal);
+                        callback.onWriteFinished(pages);
+                    }
                 } catch (IOException e) {
-                    callback.onWriteFailed("The report could not be sent to the printer.");
+                    if (cancellationSignal.isCanceled()) {
+                        callback.onWriteCancelled();
+                    } else {
+                        callback.onWriteFailed(
+                                "The report could not be sent to the printer.");
+                    }
                 } finally {
                     closeQuietly(in);
                     closeQuietly(out);

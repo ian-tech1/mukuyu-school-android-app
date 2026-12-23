@@ -53,6 +53,16 @@ public class NativeWorkspaceAnalyticsTest {
         assertEquals(100.0, analysis.coverage, 0.001);
     }
 
+    @Test public void unscoredLearnerRanksLastUnranked() throws Exception {
+        JSONObject data=snapshot();
+        data.getJSONArray("marks").getJSONObject(1).remove("score");
+        List<NativeWorkspaceAnalytics.LearnerSummary> rows=new NativeWorkspaceAnalytics(data,workspace("teacher")).learnerSummaries("y1","t1","","");
+        assertEquals("l1", rows.get(0).id);
+        assertEquals(1, rows.get(0).position);
+        assertEquals("l2", rows.get(1).id);
+        assertEquals(0, rows.get(1).position);
+    }
+
     @Test public void familyScopeOnlyExposesAuthorizedLearner() throws Exception {
         NativeWorkspaceAnalytics analytics=new NativeWorkspaceAnalytics(snapshot(),workspace("student"));
         List<NativeWorkspaceAnalytics.LearnerSummary> rows=analytics.learnerSummaries("y1","t1","","");

@@ -34,6 +34,7 @@ public interface MarksDao {
         + "AND m.account_id = :accountId AND m.is_tombstone = 0 "
         + "WHERE l.account_id = :accountId AND l.is_tombstone = 0 "
         + "AND l.grade_id = :gradeId AND l.stream_id = :streamId "
+        + "AND (l.status = 'active' OR l.status = '' OR l.status IS NULL) "
         + "ORDER BY l.full_name LIMIT :limit OFFSET :offset")
     List<ClassSheetRow> classSheet(String accountId, String gradeId, String streamId,
                                    String subjectId, String examId, String yearId, String termId,

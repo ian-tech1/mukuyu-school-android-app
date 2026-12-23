@@ -48,6 +48,38 @@ public final class UpdaterUtils {
         return releaseCode > 0 && installedVersionCode > 0 && releaseCode > installedVersionCode;
     }
 
+    /** Auto-install attempt gate: same tag handed to the installer
+     *  (or declined there) at most once per day, so prompts never
+     *  loop. A download/verify failure is NOT an attempt: it only
+     *  cools down briefly, so one transient network drop cannot
+     *  disable automatic update for that release for 24 hours. */
+    public static boolean shouldAutoInstall(String tag, String attemptedTag,
+            long attemptedAt, long now) {
+        return shouldAutoInstall(tag, attemptedTag, attemptedAt,
+                null, 0L, now);
+    }
+
+    public static boolean shouldAutoInstall(String tag, String attemptedTag,
+            long attemptedAt, String failedTag, long failedAt, long now) {
+        if (tag == null || tag.isEmpty()) return false;
+        // A stamp in the future means the device clock moved
+        // backwards after it was written. It must not throttle
+        // this release until the clock catches up plus the whole
+        // cooldown (potentially days): treat it as expired. The
+        // next attempt/failure overwrites it with a sane stamp.
+        long attemptedAge = now - attemptedAt;
+        if (tag.equals(attemptedTag) && attemptedAge >= 0L
+                && attemptedAge < 24L * 60L * 60L * 1000L) {
+            return false;
+        }
+        long failedAge = now - failedAt;
+        if (tag.equals(failedTag) && failedAge >= 0L
+                && failedAge < 60L * 60L * 1000L) {
+            return false;
+        }
+        return true;
+    }
+
     /**
      * Automatic update checks reuse a successful check for a short window instead of
      * spending unauthenticated GitHub API quota on every foreground launch. A manual
@@ -94,18 +126,74 @@ public final class UpdaterUtils {
         }
     }
 
+    /**
+     * Both assets must belong to the release named by {@code tag}:
+     * {@code .../releases/download/<tag>/<file>}. Checking only the
+     * repository prefix let mismatched metadata (a newer tag paired
+     * with an older release's APK+checksum, e.g. from a corrupted
+     * cache) install that older build and then throttle the real
+     * release for a day as "already attempted". The APK file name
+     * itself is not pinned, so a future rename still updates; the
+     * checksum asset keeps its published name.
+     */
     public static boolean validMetadata(String apiUrl, String tag, String apkUrl, String checksumUrl) {
-        return isGithubApi(apiUrl) && !isBlank(tag) && isReleaseAsset(apkUrl) && isReleaseAsset(checksumUrl);
+        if (!isGithubApi(apiUrl) || isBlank(tag)) return false;
+        String cleanTag = tag.trim();
+        if (!cleanTag.equals(tag) || cleanTag.contains("/")
+                || cleanTag.contains("?") || cleanTag.contains("#")
+                || cleanTag.contains(" ")) return false;
+        String prefix = "https://github.com/" + BuildConfig.UPDATE_REPOSITORY
+                + "/releases/download/" + cleanTag + "/";
+        return isReleaseAsset(apkUrl, prefix, true)
+                && (prefix + "SHA256SUMS.txt").equals(checksumUrl);
     }
 
     private static boolean isGithubApi(String value) {
         return value != null && value.equals(UpdateManager.API_URL);
     }
 
-    private static boolean isReleaseAsset(String value) {
-        return value != null
-            && value.startsWith("https://github.com/" + BuildConfig.UPDATE_REPOSITORY + "/releases/download/")
-            && !value.contains(" ");
+    private static boolean isReleaseAsset(String value, String prefix,
+            boolean requireApk) {
+        if (value == null || !value.startsWith(prefix)) return false;
+        String fileName = value.substring(prefix.length());
+        if (fileName.isEmpty() || fileName.contains("/")
+                || fileName.contains("?") || fileName.contains("#")
+                || fileName.contains(" ")) return false;
+        return !requireApk
+                || fileName.toLowerCase(Locale.ROOT).endsWith(".apk");
+    }
+
+    /**
+     * Picks the SHA-256 for {@code apkFileName} out of a
+     * SHA256SUMS.txt body. The previous parser returned the first
+     * checksum line in the file whatever file it named (its
+     * filename test was {@code contains("")}, always true), so a
+     * sums file listing more than one asset could verify the APK
+     * against another file's hash and fail every auto-update for
+     * that release. Exact basename match wins (a leading
+     * {@code *} binary marker or a directory prefix is ignored);
+     * a file with exactly one checksum entry is still accepted
+     * for compatibility with older single-asset sums files.
+     * Returns null when no entry can be trusted for this APK.
+     */
+    public static String parseChecksum(String sumsText, String apkFileName) {
+        if (sumsText == null || isBlank(apkFileName)) return null;
+        String onlyChecksum = null;
+        int entries = 0;
+        for (String rawLine : sumsText.split("\\R")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) continue;
+            String[] fields = line.split("\\s+", 2);
+            if (fields.length != 2 || !isSha256(fields[0])) continue;
+            entries++;
+            onlyChecksum = fields[0].toLowerCase(Locale.ROOT);
+            String name = fields[1].trim();
+            if (name.startsWith("*")) name = name.substring(1);
+            int slash = name.lastIndexOf('/');
+            if (slash >= 0) name = name.substring(slash + 1);
+            if (name.equals(apkFileName)) return onlyChecksum;
+        }
+        return entries == 1 ? onlyChecksum : null;
     }
 
     private static boolean isBlank(String value) { return value == null || value.trim().isEmpty(); }

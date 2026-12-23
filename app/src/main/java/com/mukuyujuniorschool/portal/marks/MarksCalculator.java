@@ -41,17 +41,18 @@ public final class MarksCalculator {
         return Collections.unmodifiableList(bands);
     }
 
-    /** Band code for a score, or null when below the lowest band / missing. */
+    /** Band code for a recorded score; below lowest band still gets lowest. */
     public static String gradeFor(Double score, List<Band> bands) {
-        if (score == null) return null;
+        if (score == null || score.isNaN() || score < 0) return null;
         Band best = null;
+        Band lowest = null;
         for (Band band : bands) {
+            if (lowest == null || band.minScore < lowest.minScore) lowest = band;
             if (score >= band.minScore
-                    && (best == null || band.minScore > best.minScore)) {
-                best = band;
-            }
+                    && (best == null || band.minScore > best.minScore)) best = band;
         }
-        return best == null ? null : best.code;
+        Band chosen = best == null ? lowest : best;
+        return chosen == null ? null : chosen.code;
     }
 
     public static final class LearnerResult {
@@ -62,7 +63,7 @@ public final class MarksCalculator {
         /** Average over recorded marks only; null when none recorded. */
         public Double average;
         public String grade;
-        /** Competition position on average; 0 when unranked (no marks). */
+        /** Competition position on total marks; 0 when unranked (no marks). */
         public int position;
     }
 
@@ -87,7 +88,7 @@ public final class MarksCalculator {
     }
 
     /**
-     * Assign competition positions by average (descending) and return a
+     * Assign competition positions by total marks (descending) and return a
      * merit list: ranked learners first (position, then name), unranked
      * learners last by name with position 0.
      */
@@ -104,19 +105,19 @@ public final class MarksCalculator {
         }
         Collections.sort(ranked, new Comparator<LearnerResult>() {
             @Override public int compare(LearnerResult a, LearnerResult b) {
-                int byAverage = Double.compare(b.average, a.average);
-                if (byAverage != 0) return byAverage;
+                int byTotal = Double.compare(b.total, a.total);
+                if (byTotal != 0) return byTotal;
                 return String.valueOf(a.fullName).compareTo(String.valueOf(b.fullName));
             }
         });
         int position = 0;
-        Double previousAverage = null;
+        Double previousTotal = null;
         for (int i = 0; i < ranked.size(); i++) {
             LearnerResult current = ranked.get(i);
-            if (previousAverage == null
-                    || Double.compare(current.average, previousAverage) != 0) {
+            if (previousTotal == null
+                    || Double.compare(current.total, previousTotal) != 0) {
                 position = i + 1;
-                previousAverage = current.average;
+                previousTotal = current.total;
             }
             current.position = position;
         }

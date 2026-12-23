@@ -46,6 +46,20 @@ public final class PortalDesktopPolicy {
                 + ", minimum-scale=0.1, maximum-scale=5, user-scalable=yes";
     }
 
+    /**
+     * Width whose fit scale the viewport meta may pin. Normally the
+     * container/view width (meta initial-scale is the fit). When
+     * the forced 1280dp layout width is active, the View's own
+     * scaleX/scaleY is the one scale authority, so the meta must
+     * describe the 1280 canvas itself (initial-scale 1) -- pinning
+     * container/1280 in the meta as well double-scales/conflicts.
+     */
+    public static int viewportWidthDpFor(boolean forcedLayout,
+                                         int containerWidthDp) {
+        return forcedLayout ? DESKTOP_CANVAS_WIDTH_PX
+                : containerWidthDp;
+    }
+
     public static int initialScalePercentForWidthDp(int widthDp) {
         return Math.max(1, (int) Math.round(fitScaleForWidthDp(widthDp) * 100d));
     }
@@ -694,6 +708,55 @@ public final class PortalDesktopPolicy {
         return at > 0 && at < trimmed.length() - 1
                 && trimmed.indexOf('@', at + 1) < 0
                 && trimmed.indexOf(' ') < 0;
+    }
+
+    /** Renderer deaths closer than this count as one streak. */
+    public static final long RENDER_PROCESS_GONE_WINDOW_MS =
+            120_000L;
+    /** Auto-recreations allowed inside one streak window. */
+    public static final int RENDER_PROCESS_GONE_MAX_RECREATE = 3;
+
+    /**
+     * Streak of renderer deaths: a death after a quiet window
+     * starts a new streak at 1; deaths inside the window add up.
+     * Pure so the recovery bound is unit-testable without a
+     * WebView.
+     */
+    public static int renderProcessGoneStreak(int previousStreak,
+            long msSincePrevious) {
+        if (previousStreak <= 0
+                || msSincePrevious > RENDER_PROCESS_GONE_WINDOW_MS) {
+            return 1;
+        }
+        return previousStreak + 1;
+    }
+
+    /**
+     * Recreate-and-reload only for the first few deaths in a
+     * streak. Beyond that the page is killing its renderer:
+     * stop auto-reloading (flashing loop) and let the user retry
+     * manually from the panel.
+     */
+    public static boolean shouldRecreateAfterRenderProcessGone(
+            int streak) {
+        return streak >= 1
+                && streak <= RENDER_PROCESS_GONE_MAX_RECREATE;
+    }
+
+    /**
+     * Full-screen loading overlay only when there is no committed
+     * page to keep on screen (first load, renderer replacement) or
+     * the user is coming back from the offline panel. Re-showing it
+     * on every onPageStarted -- each redirect in a sign-in bounce,
+     * each navigation -- covered the visible portal with the navy
+     * splash and dropped it again at commit-visible: the reported
+     * screen flashing on and off. Later navigations keep the
+     * current page visible under the thin progress bar instead.
+     */
+    public static boolean shouldShowLoadingOverlay(
+            boolean pageCommittedVisible,
+            boolean offlinePanelVisible) {
+        return !pageCommittedVisible || offlinePanelVisible;
     }
 
     /** Website login card can sit below fold; centre password form once. */

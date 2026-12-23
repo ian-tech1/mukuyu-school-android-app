@@ -37,6 +37,18 @@ public interface LearnerDao {
     @Query("SELECT COUNT(*) FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND grade_id = :gradeId AND stream_id = :streamId")
     int classRosterCount(String accountId, String gradeId, String streamId);
+    /** Active-only roster for mark lists (blank status = legacy active,
+     *  matching MarksDao.classSheet); inactive/archived/transferred
+     *  learners must not appear on a downloaded mark list. */
+    @Query("SELECT * FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "AND grade_id = :gradeId AND stream_id = :streamId "
+        + "AND (status = 'active' OR status = '' OR status IS NULL) "
+        + "ORDER BY full_name LIMIT :limit OFFSET :offset")
+    List<LearnerEntity> activeClassRosterPage(String accountId, String gradeId, String streamId, int limit, int offset);
+    @Query("SELECT COUNT(*) FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
+        + "AND grade_id = :gradeId AND stream_id = :streamId "
+        + "AND (status = 'active' OR status = '' OR status IS NULL)")
+    int activeClassRosterCount(String accountId, String gradeId, String streamId);
     /** Caller supplies a LIKE pattern with % wildcards, already escaped. */
     @Query("SELECT * FROM learners WHERE account_id = :accountId AND is_tombstone = 0 "
         + "AND (full_name LIKE :pattern ESCAPE '\\' OR admission_number LIKE :pattern ESCAPE '\\') "

@@ -13,6 +13,7 @@ import android.content.IntentFilter;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
@@ -21,6 +22,9 @@ import android.os.Environment;
 import android.os.Message;
 import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -65,6 +69,7 @@ import android.widget.Toast;
 import android.util.Base64;
 import android.util.Base64InputStream;
 import android.webkit.MimeTypeMap;
+import android.webkit.RenderProcessGoneDetail;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -124,7 +129,29 @@ public class MainActivity extends Activity {
     private final java.util.WeakHashMap<WebView, ScriptHandler>
             desktopScriptHandlers = new java.util.WeakHashMap<>();
     private int desktopRecoveryStage;
-    private boolean desktopLayoutForced;
+    private volatile boolean desktopLayoutForced;
+    private boolean desktopGeometryListenerInstalled;
+    private boolean desktopVerifiedThisProcess;
+    private long lastDesktopVerifyAt;
+    // Single pending zero-size geometry wait (see
+    // applyForcedDesktopGeometry): never a post loop.
+    private boolean forcedGeometryWaitPending;
+    private View.OnLayoutChangeListener forcedGeometryWaitListener;
+    // Renderer-death recovery bookkeeping (UI thread only): a
+    // bounded streak so a page that kills its renderer cannot
+    // recreate/flash in a loop.
+    private int renderProcessGoneStreak;
+    private long lastRenderProcessGoneAtMs;
+    // True once the current portal WebView has committed a page
+    // to screen. Gates the full-screen loading overlay so later
+    // navigations/redirects do not flash it over the live page
+    // (PortalDesktopPolicy.shouldShowLoadingOverlay). Reset when
+    // the WebView is replaced after renderer death.
+    private boolean portalPageCommittedVisible;
+    // One stable backdrop for window, container, WebView and
+    // loading overlay: mismatched layers flashing navy/white/cream
+    // between paints read as the screen switching on and off.
+    private static final int STABLE_BACKGROUND = 0xFF0E2A4A;
     private boolean serviceWorkerClientInstalled;
     private static final java.util.concurrent.atomic.AtomicInteger
             desktopInterceptInvoked =
@@ -141,7 +168,6 @@ public class MainActivity extends Activity {
     private FrameLayout webContainer;
     private View appRoot;
     private View topBar;
-    private View bottomBar;
     private View offlinePanel;
     private View loadingOverlay;
     private TextView offlineMessage;
@@ -230,10 +256,25 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (isNetworkAvailable()) {
                 if (updateManager == null) updateManager = new UpdateManager(MainActivity.this);
-                updateManager.checkForUpdates(true, result -> { });
+                updateManager.autoUpdateIfAvailable();
             }
             updateHandler.postDelayed(this, 6L * 60L * 60L * 1000L);
         }
+    };
+    // Deferred non-essential startup work (see onStart). Named so
+    // it can be de-duplicated and cancelled: the old anonymous
+    // postDelayed stacked one copy per onStart (every return from
+    // offline setup / file picker / unlock within 20s), none was
+    // removed on stop, and all of them fired -- backgrounded or
+    // not -- queueing duplicate sync scheduling on the single
+    // startup executor ahead of status/failure-routing checks.
+    private final Runnable deferredStartupWork = () -> {
+        if (isFinishing() || isDestroyed()) return;
+        if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
+            startupExecutor.execute(() ->
+                OfflineSyncWorker.schedule(getApplicationContext()));
+        }
+        maybeAutoRefreshSnapshot();
     };
 
     private static final class SyncHttpException extends java.io.IOException {
@@ -298,15 +339,24 @@ public class MainActivity extends Activity {
         // layout inflation left an already-active portal SW
         // bypassing the desktop intercept on install-over.
         installServiceWorkerDesktopIntercept();
+        // Stable background from the first frame: the window theme
+        // colour must not flash behind/around the WebView while it
+        // paints, resizes to the desktop canvas or recovers.
+        getWindow().setBackgroundDrawable(
+                new ColorDrawable(STABLE_BACKGROUND));
         setContentView(R.layout.activity_main);
 
         appRoot = findViewById(R.id.app_root);
         webContainer = findViewById(R.id.web_container);
         portalWebView = findViewById(R.id.portal_webview);
         topBar = findViewById(R.id.top_bar);
-        bottomBar = findViewById(R.id.bottom_bar);
         offlinePanel = findViewById(R.id.offline_panel);
         loadingOverlay = findViewById(R.id.loading_overlay);
+        appRoot.setBackgroundColor(STABLE_BACKGROUND);
+        webContainer.setBackgroundColor(STABLE_BACKGROUND);
+        portalWebView.setBackgroundColor(STABLE_BACKGROUND);
+        loadingOverlay.setBackgroundColor(STABLE_BACKGROUND);
+        offlinePanel.setBackgroundColor(STABLE_BACKGROUND);
         offlineMessage = findViewById(R.id.offline_message);
         connectionStatus = findViewById(R.id.connection_status);
         loadingProgress = findViewById(R.id.loading_progress);
@@ -333,27 +383,21 @@ public class MainActivity extends Activity {
         configureSystemBars();
         requestNotificationPermissionSafely();
         configureWebView(portalWebView, true);
+        // If this device already proved the meta path fails, force the
+        // 1280 layout BEFORE first load: no mobile->purge->resize
+        // flashing sequence on every cold start.
+        if (getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+                .getBoolean("desktop_layout_forced", false)) {
+            desktopRecoveryStage = 2;
+            forceDesktopLayoutWidth(portalWebView);
+        }
         setupDownloadReceiver();
 
-        // No app top bar: the portal's own cream header is the only
-        // header online (the navy app bar duplicated the school
-        // name above it). Fullscreen/display-mode moved to the
-        // bottom app chrome; connection state is in the portal
-        // header Network pill and the Sync button description.
+        // No app top/bottom bar: portal header/drawer only, as on
+        // the website. Back is system back; sync and updates are
+        // automatic (drawer entries remain offline); downloads
+        // are in the offline drawer.
         topBar.setVisibility(View.GONE);
-        View fullscreenButton = findViewById(R.id.fullscreen_bottom_button);
-        fullscreenButton.setOnClickListener(v -> setFullscreen(!fullscreen));
-        fullscreenButton.setOnLongClickListener(v -> {
-            toggleDisplayMode();
-            return true;
-        });
-        findViewById(R.id.back_button).setOnClickListener(v -> goBack());
-        findViewById(R.id.home_button).setOnClickListener(v -> loadPortalHome());
-        findViewById(R.id.reload_button).setOnClickListener(v -> refreshPortal());
-        findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
-        findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
-        findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
-        findViewById(R.id.offline_setup_button).setOnClickListener(v -> openOfflineSetup());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
         offlinePanelButton = findViewById(R.id.offline_panel_button);
         offlinePanelButton.setOnClickListener(v -> {
@@ -404,7 +448,17 @@ public class MainActivity extends Activity {
     /** ANR fix: usable-snapshot decrypt/validate never on main thread. */
     private interface UsableCallback { void accept(boolean usable); }
     private void checkUsableOfflineAsync(UsableCallback callback) {
-        if (loadingOverlay != null) loadingOverlay.setVisibility(View.VISIBLE);
+        // No overlay flash over a committed page while the usable
+        // check runs; the failure routing that follows decides the
+        // next screen (retry/panel/offline) itself.
+        // (Panel-visible does not count here: the panel is already
+        // the screen, covering it would itself flash.)
+        final boolean showOverlay = PortalDesktopPolicy
+                .shouldShowLoadingOverlay(portalPageCommittedVisible,
+                        false);
+        if (showOverlay && loadingOverlay != null) {
+            loadingOverlay.setVisibility(View.VISIBLE);
+        }
         if (startupExecutor.isShutdown()) { callback.accept(false); return; }
         startupExecutor.execute(() -> {
             boolean usable;
@@ -415,7 +469,9 @@ public class MainActivity extends Activity {
             }
             final boolean usableResult = usable;
             runOnUiThread(() -> {
-                if (loadingOverlay != null) loadingOverlay.setVisibility(View.GONE);
+                if (showOverlay && loadingOverlay != null) {
+                    loadingOverlay.setVisibility(View.GONE);
+                }
                 if (!isFinishing() && !isDestroyed()) callback.accept(usableResult);
             });
         });
@@ -594,20 +650,6 @@ public class MainActivity extends Activity {
 
     /** Portal type on the app chrome + offline/loading panels. */
     private void styleAppChrome() {
-        if (bottomBar instanceof android.view.ViewGroup) {
-            android.view.ViewGroup group = (android.view.ViewGroup) bottomBar;
-            for (int i = 0; i < group.getChildCount(); i++) {
-                View child = group.getChildAt(i);
-                if (child instanceof Button) {
-                    Button button = (Button) child;
-                    button.setTypeface(PortalUi.sans(this, 600));
-                    button.setTextSize(getResources().getConfiguration()
-                            .fontScale > 1.1f ? 8 : 9);
-                    button.setElevation(0);
-                    button.setStateListAnimator(null);
-                }
-            }
-        }
         Button retry = findViewById(R.id.retry_button);
         if (retry != null) PortalUi.restyleButton(retry, true);
         if (offlinePanelButton != null) {
@@ -678,6 +720,17 @@ public class MainActivity extends Activity {
         // phone page. NORMAL keeps the 1280 layout as served.
         settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        // Algorithmic darkening OFF: the portal ships its own
+        // burgundy/cream/navy palette. On a dark-theme phone the
+        // WebView otherwise auto-darkens it, and the inversion
+        // repaints (cream<->dark) as pages load/resize -- part of
+        // the reported screen flashing on and off, plus extra
+        // renderer work on a low-end phone.
+        if (WebViewFeature.isFeatureSupported(
+                WebViewFeature.ALGORITHMIC_DARKENING)) {
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(
+                    settings, false);
+        }
         // Fit the whole 1280 desktop canvas to this screen from the
         // first load; 0/default left a phone-width visual viewport.
         applyDesktopInitialScale(view);
@@ -700,8 +753,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
-        // Portal backdrop navy, never white flash before the page paints.
-        view.setBackgroundColor(0xFF0E2A4A);
+        // Stable portal backdrop, same colour as window/container/
+        // overlay, never a white flash before the page paints.
+        view.setBackgroundColor(STABLE_BACKGROUND);
         view.setWebViewClient(new PortalWebViewClient());
         view.setWebChromeClient(createChromeClient(mainWindow));
         if (mainWindow) {
@@ -856,11 +910,19 @@ public class MainActivity extends Activity {
     }
 
     private void closeLoginPopup() {
+        closeLoginPopup(false);
+    }
+
+    private void closeLoginPopup(boolean rendererGone) {
         if (popupWebView != null) {
             removeDesktopDocumentStartScript(popupWebView);
             desktopRefitWidthDp.remove(popupWebView);
-            popupWebView.stopLoading();
-            popupWebView.loadUrl("about:blank");
+            if (!rendererGone) {
+                popupWebView.stopLoading();
+                popupWebView.loadUrl("about:blank");
+            }
+            // A dead renderer must only be destroyed: stopLoading/
+            // loadUrl on it can crash the app process.
             popupWebView.destroy();
             popupWebView = null;
         }
@@ -958,7 +1020,17 @@ public class MainActivity extends Activity {
                 offlineFallbackOpened = false;
                 portalWebView.setVisibility(View.VISIBLE);
                 loadingProgress.setVisibility(View.VISIBLE);
-                loadingOverlay.setVisibility(View.VISIBLE);
+                // Overlay only with no committed page to preserve
+                // (or returning from the offline panel): showing
+                // the navy splash on every navigation/redirect and
+                // dropping it at commit-visible flashed the screen
+                // on and off. The progress bar alone signals later
+                // loads over the still-visible page.
+                if (PortalDesktopPolicy.shouldShowLoadingOverlay(
+                        portalPageCommittedVisible,
+                        offlinePanel.getVisibility() == View.VISIBLE)) {
+                    loadingOverlay.setVisibility(View.VISIBLE);
+                }
                 offlinePanel.setVisibility(View.GONE);
             }
         }
@@ -971,7 +1043,10 @@ public class MainActivity extends Activity {
             // started and commit-visible must not leave a phone-width
             // first paint.
             if (isTrustedUrl(url)) applyResponsiveViewport(view);
-            if (view == portalWebView) loadingOverlay.setVisibility(View.GONE);
+            if (view == portalWebView) {
+                portalPageCommittedVisible = true;
+                loadingOverlay.setVisibility(View.GONE);
+            }
         }
 
         @Override
@@ -1015,6 +1090,7 @@ public class MainActivity extends Activity {
                 }
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
+                portalPageCommittedVisible = true;
                 portalWebView.setVisibility(View.VISIBLE);
                 if (downloadBridgeCapability == null) downloadBridgeCapability = UUID.randomUUID().toString();
                 loadingProgress.setVisibility(View.GONE);
@@ -1028,6 +1104,23 @@ public class MainActivity extends Activity {
                 injectBlobDownloadHook(view);
                 injectWorkspaceCacheBridge(view);
             }
+        }
+
+        /**
+         * Renderer process died (OOM/crash under the forced
+         * 1280dp canvas on a low-end phone). Returning false --
+         * the default when unhandled -- kills the whole app,
+         * which presented as "App not responding" then a blank/
+         * flashing restart. Handle it: destroy the dead WebView
+         * and recreate a fresh one on the same route (bounded,
+         * see handleRenderProcessGone).
+         */
+        @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+        @Override
+        public boolean onRenderProcessGone(WebView view,
+                RenderProcessGoneDetail detail) {
+            return handleRenderProcessGone(view,
+                    detail != null && detail.didCrash());
         }
 
         @Override
@@ -1103,6 +1196,126 @@ public class MainActivity extends Activity {
             }
         }
 
+    }
+
+    /**
+     * onRenderProcessGone recovery. Always returns true (handled):
+     * false would let Android kill the app process. The dead
+     * WebView is destroyed without touching its renderer again
+     * and replaced in place -- same container slot, stable
+     * background, desktop configuration and forced geometry --
+     * then the canonical trusted route reloads. Recreation is
+     * bounded by PortalDesktopPolicy: repeated renderer deaths
+     * in a short window stop auto-reloading and show the honest
+     * panel (manual Retry/Home still work on the fresh WebView)
+     * instead of flashing recreate/load/die in a loop.
+     */
+    private boolean handleRenderProcessGone(WebView view,
+            boolean didCrash) {
+        if (view == null) return true;
+        if (view == popupWebView) {
+            closeLoginPopup(true);
+            if (!isFinishing() && !isDestroyed()) {
+                Toast.makeText(this,
+                        "That page closed unexpectedly. "
+                                + "Please open it again.",
+                        Toast.LENGTH_LONG).show();
+            }
+            return true;
+        }
+        if (view != portalWebView || webContainer == null
+                || isFinishing() || isDestroyed()) {
+            destroyDeadWebView(view);
+            return true;
+        }
+        long now = SystemClock.elapsedRealtime();
+        long sincePrevious = lastRenderProcessGoneAtMs == 0L
+                ? Long.MAX_VALUE : now - lastRenderProcessGoneAtMs;
+        renderProcessGoneStreak = PortalDesktopPolicy
+                .renderProcessGoneStreak(renderProcessGoneStreak,
+                        sincePrevious);
+        lastRenderProcessGoneAtMs = now;
+        boolean recreate = PortalDesktopPolicy
+                .shouldRecreateAfterRenderProcessGone(
+                        renderProcessGoneStreak);
+        android.util.Log.w("MukuyuWebView",
+                "Render process gone crash=" + didCrash
+                        + " streak=" + renderProcessGoneStreak
+                        + " recreate=" + recreate);
+        // Restore only the canonical trusted route: never replay
+        // a raw current URL (auth bounce / smuggled query state).
+        String currentUrl = null;
+        try {
+            currentUrl = view.getUrl();
+        } catch (Exception ignored) {
+            // Dead renderer: fall through to last trusted route.
+        }
+        String canonical =
+                PortalRoutePolicy.canonicalLastTrustedUrl(currentUrl);
+        String restoreUrl = canonical != null ? canonical
+                : PortalRoutePolicy.retryUrl(null,
+                        lastTrustedPortalUrl, requestedPortalRoute,
+                        persistedPortalHost());
+        if (customView != null) hideCustomView();
+        int index = webContainer.indexOfChild(view);
+        ViewGroup.LayoutParams oldParams = view.getLayoutParams();
+        destroyDeadWebView(view);
+        WebView replacement = new WebView(this);
+        replacement.setId(R.id.portal_webview);
+        replacement.setBackgroundColor(STABLE_BACKGROUND);
+        portalWebView = replacement;
+        webContainer.addView(replacement, Math.max(0, index),
+                oldParams != null ? oldParams
+                        : new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT));
+        configureWebView(replacement, true);
+        // The replacement has committed nothing yet: its first
+        // load gets the loading overlay again.
+        portalPageCommittedVisible = false;
+        // The dead view's desktop proof does not transfer.
+        resetDesktopVerification();
+        if (desktopLayoutForced) {
+            // Same forced 1280 canvas as before the crash, applied
+            // before load: no mobile->resize flash on recovery.
+            forceDesktopLayoutWidth(replacement);
+        }
+        downloadBridgeCapability = null;
+        portalBridgePageUrl = null;
+        mainFrameLoadingUrl = null;
+        portalDocumentGeneration++;
+        replacement.setVisibility(View.VISIBLE);
+        if (recreate && isNetworkAvailable()) {
+            offlinePanel.setVisibility(View.GONE);
+            loadingOverlay.setBackgroundColor(STABLE_BACKGROUND);
+            loadingOverlay.setVisibility(View.VISIBLE);
+            replacement.loadUrl(restoreUrl);
+        } else if (recreate) {
+            showOfflineError(PortalFallbackPolicy.unreachableMessage(
+                    false, isEnrolledReady()));
+        } else {
+            showOfflineError("The portal display restarted "
+                    + "repeatedly and was paused to stop it "
+                    + "flashing. Tap Retry to load it again; your "
+                    + "saved offline changes were not erased.");
+        }
+        return true;
+    }
+
+    /** Destroy a WebView whose renderer is gone: no renderer calls. */
+    private void destroyDeadWebView(WebView view) {
+        removeDesktopDocumentStartScript(view);
+        desktopRefitWidthDp.remove(view);
+        try {
+            view.removeJavascriptInterface("MukuyuDownloads");
+        } catch (Exception ignored) {
+            // Bridge may already be gone with the renderer.
+        }
+        view.setWebChromeClient(null);
+        view.setWebViewClient(null);
+        ViewGroup parent = (ViewGroup) view.getParent();
+        if (parent != null) parent.removeView(view);
+        view.destroy();
     }
 
     private boolean isTrustedUrl(String value) {
@@ -1262,14 +1475,6 @@ public class MainActivity extends Activity {
             // a WebView that rejects it still gets the desktop UA
             // string and viewport pinning.
         }
-    }
-
-    private void toggleDisplayMode() {
-        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
-            .edit().putBoolean(KEY_DESKTOP_MODE, true).apply();
-        Toast.makeText(this,
-            "Desktop view is fixed to match the school portal on a computer.",
-            Toast.LENGTH_LONG).show();
     }
 
     private void hideCustomView() {
@@ -1781,7 +1986,19 @@ public class MainActivity extends Activity {
     private void applyDesktopInitialScale(WebView view) {
         if (view == null) return;
         view.setInitialScale(PortalDesktopPolicy
-                .initialScalePercentForWidthDp(currentWidthDp(view)));
+                .initialScalePercentForWidthDp(viewportWidthDp(view)));
+    }
+
+    /**
+     * Width for viewport-meta / initial-scale purposes. Forced
+     * layout: the 1280 canvas (scale 1 in the meta; the View
+     * transform alone fits it to the container). Otherwise the
+     * view/container width, whose fit scale the meta pins.
+     */
+    private int viewportWidthDp(WebView view) {
+        boolean forced = desktopLayoutForced && view == portalWebView;
+        return PortalDesktopPolicy.viewportWidthDpFor(
+                forced, currentWidthDp(view));
     }
 
     private int currentWidthDp(View view) {
@@ -1838,7 +2055,7 @@ public class MainActivity extends Activity {
             ScriptHandler handler =
                     WebViewCompat.addDocumentStartJavaScript(view,
                             PortalDesktopPolicy.viewportScript(
-                                    currentWidthDp(view)),
+                                    viewportWidthDp(view)),
                             origins);
             desktopScriptHandlers.put(view, handler);
         } catch (Exception ignored) {
@@ -1870,6 +2087,13 @@ public class MainActivity extends Activity {
         view.post(() -> {
             if (isFinishing() || isDestroyed()) return;
             if (view != portalWebView && view != popupWebView) return;
+            if (desktopLayoutForced && view == portalWebView) {
+                // Forced canvas width (1280dp) is not a rotation:
+                // refitting from it re-pinned viewport at scale 1 and
+                // looped resize/reflow = screen flashing + ANR.
+                applyForcedDesktopGeometry(view);
+                return;
+            }
             int widthDp = currentWidthDp(view);
             Integer last = desktopRefitWidthDp.get(view);
             if (last != null && last == widthDp) return;
@@ -2025,7 +2249,7 @@ public class MainActivity extends Activity {
             String html = new String(body, StandardCharsets.UTF_8);
             desktopInterceptRewritten.incrementAndGet();
             String rewritten = PortalDesktopPolicy.rewriteHtmlViewport(
-                    html, currentWidthDp(view));
+                    html, viewportWidthDp(view));
             return new WebResourceResponse("text/html", "UTF-8", status,
                     "OK", headers, new java.io.ByteArrayInputStream(
                             rewritten.getBytes(StandardCharsets.UTF_8)));
@@ -2038,17 +2262,44 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** A replacement WebView / new configuration has proven
+     *  nothing yet: forget the old verification and its throttle. */
+    private void resetDesktopVerification() {
+        desktopVerifiedThisProcess = false;
+        lastDesktopVerifyAt = 0L;
+    }
+
     /** Settings can claim desktop while SW/cache/SPA still lays out
      * mobile. Verify actual innerWidth; one cache-clear reload only,
      * never loop, never during a load/POST navigation. */
+
     private void verifyDesktopInnerWidth(final WebView view,
             final String url) {
-        if (view == null) return;
+        verifyDesktopInnerWidth(view, url, false);
+    }
+
+    private void verifyDesktopInnerWidth(final WebView view,
+            final String url, boolean bypassThrottle) {
+        if (view == null || desktopVerifiedThisProcess) return;
+        // Never consume the throttle for a page that cannot be
+        // verified (config change on blank/untrusted): the next
+        // trusted pageFinished must still verify immediately.
+        if (!isTrustedUrl(url)) return;
+        if (isFinishing() || isDestroyed()) return;
+        long now = System.currentTimeMillis();
+        // Stage-2 escalation re-verifies immediately: it must not
+        // be swallowed by the throttle timestamp its own stage-1
+        // verification just set.
+        if (!bypassThrottle && now - lastDesktopVerifyAt < 10_000L) return;
+        lastDesktopVerifyAt = now;
         view.postDelayed(() -> {
+            if (isFinishing() || isDestroyed()) return;
             if (view != portalWebView || !isTrustedUrl(view.getUrl())) return;
             view.evaluateJavascript(
                     PortalDesktopPolicy.desktopDiagnosticsScript(),
                     value -> {
+                        if (isFinishing() || isDestroyed()
+                                || view != portalWebView) return;
                         String diagnostics = String.valueOf(value);
                         int inner = 0;
                         try {
@@ -2078,6 +2329,10 @@ public class MainActivity extends Activity {
                                 .edit().putString(
                                         "last_desktop_diagnostics",
                                         diagnostics).apply();
+                        if (PortalDesktopPolicy.isDesktopInnerWidth(inner)) {
+                            desktopVerifiedThisProcess = true;
+                            return;
+                        }
                         int next = PortalDesktopPolicy
                                 .nextDesktopRecoveryStage(inner,
                                         desktopRecoveryStage,
@@ -2097,7 +2352,7 @@ public class MainActivity extends Activity {
                             // itself (no reload needed, resize
                             // reflows CSS to desktop breakpoints).
                             forceDesktopLayoutWidth(view);
-                            verifyDesktopInnerWidth(view, url);
+                            verifyDesktopInnerWidth(view, url, true);
                         }
                     });
         }, 700);
@@ -2113,12 +2368,32 @@ public class MainActivity extends Activity {
     private void forceDesktopLayoutWidth(WebView view) {
         if (view == null || webContainer == null) return;
         desktopLayoutForced = true;
+        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit()
+                .putBoolean("desktop_layout_forced", true).apply();
+        // View transform is the fit authority from now on, even
+        // before the container has a size to compute it from.
+        view.setInitialScale(100);
         applyForcedDesktopGeometry(view);
+        if (desktopGeometryListenerInstalled) {
+            // Replacement WebView after render-process recovery:
+            // the listener already exists (it reads portalWebView),
+            // but this fresh view still needs its document-start
+            // script AND the responsive-viewport pin applied --
+            // skipping the pin left the replacement on the served
+            // mobile viewport until a later page event.
+            installDesktopDocumentStartScript(view);
+            applyResponsiveViewport(view);
+            return;
+        }
+        desktopGeometryListenerInstalled = true;
         webContainer.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, orr, ob) -> {
-                    if (desktopLayoutForced
+                    // Never capture a WebView: after render-process
+                    // recovery that instance is dead/destroyed and
+                    // the replacement would never be refit.
+                    if (desktopLayoutForced && portalWebView != null
                             && (r - l != orr - ol || b - t != ob - ot)) {
-                        applyForcedDesktopGeometry(view);
+                        applyForcedDesktopGeometry(portalWebView);
                     }
                 });
         installDesktopDocumentStartScript(view);
@@ -2126,26 +2401,63 @@ public class MainActivity extends Activity {
     }
 
     private void applyForcedDesktopGeometry(WebView view) {
-        if (webContainer == null) return;
+        if (isFinishing() || isDestroyed()) return;
+        if (webContainer == null || view == null
+                || view != portalWebView
+                || view.getParent() != webContainer) return;
         int containerW = webContainer.getWidth();
         int containerH = webContainer.getHeight();
         if (containerW <= 0 || containerH <= 0) {
-            webContainer.post(() -> applyForcedDesktopGeometry(view));
+            // Wait for the layout that gives the container a size.
+            // The old unconditional post() re-ran immediately while
+            // still zero-size: a busy UI-thread loop until layout
+            // (and forever if the container stayed hidden). One
+            // pending layout listener only; it removes itself,
+            // re-checks destroyed, and fits the CURRENT portal
+            // WebView (the captured one may have been replaced).
+            if (forcedGeometryWaitPending) return;
+            forcedGeometryWaitPending = true;
+            forcedGeometryWaitListener =
+                    new View.OnLayoutChangeListener() {
+                        @Override public void onLayoutChange(View v,
+                                int l, int t, int r, int b,
+                                int ol, int ot, int orr, int ob) {
+                            if (r - l <= 0 || b - t <= 0) return;
+                            webContainer.removeOnLayoutChangeListener(
+                                    forcedGeometryWaitListener);
+                            forcedGeometryWaitListener = null;
+                            forcedGeometryWaitPending = false;
+                            if (isFinishing() || isDestroyed()) return;
+                            if (portalWebView != null) {
+                                applyForcedDesktopGeometry(portalWebView);
+                            }
+                        }
+                    };
+            webContainer.addOnLayoutChangeListener(
+                    forcedGeometryWaitListener);
             return;
         }
         float density = getResources().getDisplayMetrics().density;
         float scale = PortalDesktopPolicy.desktopViewScale(
                 containerW, density);
         ViewGroup.LayoutParams params = view.getLayoutParams();
-        params.width = PortalDesktopPolicy
-                .desktopLayoutWidthPx(density);
-        params.height = PortalDesktopPolicy
+        int targetW = PortalDesktopPolicy.desktopLayoutWidthPx(density);
+        int targetH = PortalDesktopPolicy
                 .desktopLayoutHeightPx(containerH, scale);
-        view.setLayoutParams(params);
-        view.setPivotX(0f);
-        view.setPivotY(0f);
-        view.setScaleX(scale);
-        view.setScaleY(scale);
+        // Only touch layout when geometry actually changes: calling
+        // setLayoutParams every layout pass re-requested layout,
+        // repainting/flashing and blocking the UI thread (ANR).
+        if (params.width != targetW || params.height != targetH) {
+            params.width = targetW;
+            params.height = targetH;
+            view.setLayoutParams(params);
+        }
+        if (Math.abs(view.getScaleX() - scale) > 0.001f) {
+            view.setPivotX(0f);
+            view.setPivotY(0f);
+            view.setScaleX(scale);
+            view.setScaleY(scale);
+        }
         view.setInitialScale(100);
     }
 
@@ -2158,7 +2470,12 @@ public class MainActivity extends Activity {
         // (commit-visible, rotation) updates the pinned width
         // without stacking observers or a stale closure. No narrow
         // redesign.
-        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(currentWidthDp(view)), null);
+        // Forced layout: meta describes the 1280 canvas at scale 1
+        // and the View transform is the sole fit authority; using
+        // the container width here pinned a second, conflicting
+        // initial-scale inside the already-scaled view.
+        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(
+                viewportWidthDp(view)), null);
     }
 
     /** Applies only inside the native app; normal browser/PWA behavior is unchanged. */
@@ -2686,10 +3003,47 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Fullscreen toggle restored without the removed bottom bar:
+    // it lives in the options menu (Menu key / openOptionsMenu),
+    // mirroring the offline drawer's Full screen row.
+    private static final int MENU_FULLSCREEN = 7001;
+
+    @Override public boolean onCreateOptionsMenu(Menu menu) {
+        menu.add(0, MENU_FULLSCREEN, 0,
+                fullscreen ? "Exit full screen" : "Full screen");
+        return true;
+    }
+
+    @Override public boolean onPrepareOptionsMenu(Menu menu) {
+        MenuItem item = menu.findItem(MENU_FULLSCREEN);
+        if (item != null) {
+            item.setTitle(fullscreen
+                    ? "Exit full screen" : "Full screen");
+        }
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == MENU_FULLSCREEN) {
+            setFullscreen(!fullscreen);
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_MENU
+                && event.getAction() == KeyEvent.ACTION_DOWN) {
+            openOptionsMenu();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     private void setFullscreen(boolean enabled) {
         fullscreen = enabled;
         topBar.setVisibility(View.GONE);
-        bottomBar.setVisibility(enabled ? View.GONE : View.VISIBLE);
+        invalidateOptionsMenu();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
@@ -2710,12 +3064,17 @@ public class MainActivity extends Activity {
                     | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                     | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         } else {
-            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+            // Restore the full configureSystemBars flag set, not
+            // just LAYOUT_STABLE, or pre-API-30 devices keep stale
+            // insets padding and clip the portal header/drawer.
+            getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         }
-        ImageButton button = findViewById(R.id.fullscreen_bottom_button);
-        if (button != null) {
-            button.setContentDescription(enabled ? "Exit full screen" : "Enter full screen");
-        }
+        if (appRoot != null) appRoot.requestApplyInsets();
+        // Container size changed: refit desktop geometry/viewport.
+        if (portalWebView != null) postDesktopRefit(portalWebView);
     }
 
     private void loadPortalHome() {
@@ -3457,14 +3816,8 @@ public class MainActivity extends Activity {
         // ANR: do not fire worker + snapshot sync + status + update
         // check concurrently with first WebView paint. Stagger
         // non-essential work; queued edits still sync via worker.
-        updateHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
-                startupExecutor.execute(() ->
-                    OfflineSyncWorker.schedule(getApplicationContext()));
-            }
-            maybeAutoRefreshSnapshot();
-        }, 20000L);
+        updateHandler.removeCallbacks(deferredStartupWork);
+        updateHandler.postDelayed(deferredStartupWork, 20000L);
         updateHandler.removeCallbacks(periodicUpdateCheck);
         // Let Android 6 complete the first WebView frame before starting network work.
         // The delayed check still runs on every foreground launch and repeats periodically.
@@ -3474,6 +3827,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         unregisterNetworkCallback();
+        updateHandler.removeCallbacks(deferredStartupWork);
         updateHandler.removeCallbacks(periodicUpdateCheck);
         super.onStop();
     }
@@ -3541,6 +3895,14 @@ public class MainActivity extends Activity {
         // split-screen).
         postDesktopRefit(portalWebView);
         postDesktopRefit(popupWebView);
+        // New width/orientation/density: previous innerWidth proof
+        // (and its throttle) no longer applies. Re-verify the live
+        // page; recovery stages stay bounded as before.
+        resetDesktopVerification();
+        if (portalWebView != null && mainFrameLoadingUrl == null) {
+            verifyDesktopInnerWidth(portalWebView,
+                    portalWebView.getUrl());
+        }
     }
 
     @Override

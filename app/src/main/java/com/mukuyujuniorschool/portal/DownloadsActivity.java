@@ -2,6 +2,7 @@ package com.mukuyujuniorschool.portal;
 
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.content.ClipData;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
@@ -251,6 +252,7 @@ public final class DownloadsActivity extends Activity {
             manager.getMimeTypeForDownloadedFile(id), uri.getLastPathSegment());
         Intent intent = new Intent(Intent.ACTION_SEND).setType(mime);
         intent.putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.setClipData(ClipData.newRawUri("", uri));
         try { startActivity(Intent.createChooser(intent, "Share file")); }
         catch (Exception exception) { Toast.makeText(this, "No sharing app is available.", Toast.LENGTH_LONG).show(); }
     }
