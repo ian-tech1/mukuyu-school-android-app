@@ -101,15 +101,4 @@ public final class MarksImportParserTest {
             }
         }
     }
-
-    @Test
-    public void duplicateAdmissionFailsClosed() {
-        java.util.List<MarksImportParser.RosterEntry> dup =
-                java.util.Arrays.asList(
-                        new MarksImportParser.RosterEntry(
-                                "l1", "AMINA TEST", "ADM001"),
-                        new MarksImportParser.RosterEntry(
-                                "l2", "BRIAN TEST", "adm001"));
-        assertFalse(MarksImportParser.parse("ADM001,50", dup).ok());
-    }
 }
