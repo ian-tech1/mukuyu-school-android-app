@@ -142,6 +142,12 @@ public class MainActivity extends Activity {
     // recreate/flash in a loop.
     private int renderProcessGoneStreak;
     private long lastRenderProcessGoneAtMs;
+    // True once the current portal WebView has committed a page
+    // to screen. Gates the full-screen loading overlay so later
+    // navigations/redirects do not flash it over the live page
+    // (PortalDesktopPolicy.shouldShowLoadingOverlay). Reset when
+    // the WebView is replaced after renderer death.
+    private boolean portalPageCommittedVisible;
     // One stable backdrop for window, container, WebView and
     // loading overlay: mismatched layers flashing navy/white/cream
     // between paints read as the screen switching on and off.
@@ -254,6 +260,21 @@ public class MainActivity extends Activity {
             }
             updateHandler.postDelayed(this, 6L * 60L * 60L * 1000L);
         }
+    };
+    // Deferred non-essential startup work (see onStart). Named so
+    // it can be de-duplicated and cancelled: the old anonymous
+    // postDelayed stacked one copy per onStart (every return from
+    // offline setup / file picker / unlock within 20s), none was
+    // removed on stop, and all of them fired -- backgrounded or
+    // not -- queueing duplicate sync scheduling on the single
+    // startup executor ahead of status/failure-routing checks.
+    private final Runnable deferredStartupWork = () -> {
+        if (isFinishing() || isDestroyed()) return;
+        if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
+            startupExecutor.execute(() ->
+                OfflineSyncWorker.schedule(getApplicationContext()));
+        }
+        maybeAutoRefreshSnapshot();
     };
 
     private static final class SyncHttpException extends java.io.IOException {
@@ -427,7 +448,17 @@ public class MainActivity extends Activity {
     /** ANR fix: usable-snapshot decrypt/validate never on main thread. */
     private interface UsableCallback { void accept(boolean usable); }
     private void checkUsableOfflineAsync(UsableCallback callback) {
-        if (loadingOverlay != null) loadingOverlay.setVisibility(View.VISIBLE);
+        // No overlay flash over a committed page while the usable
+        // check runs; the failure routing that follows decides the
+        // next screen (retry/panel/offline) itself.
+        // (Panel-visible does not count here: the panel is already
+        // the screen, covering it would itself flash.)
+        final boolean showOverlay = PortalDesktopPolicy
+                .shouldShowLoadingOverlay(portalPageCommittedVisible,
+                        false);
+        if (showOverlay && loadingOverlay != null) {
+            loadingOverlay.setVisibility(View.VISIBLE);
+        }
         if (startupExecutor.isShutdown()) { callback.accept(false); return; }
         startupExecutor.execute(() -> {
             boolean usable;
@@ -438,7 +469,9 @@ public class MainActivity extends Activity {
             }
             final boolean usableResult = usable;
             runOnUiThread(() -> {
-                if (loadingOverlay != null) loadingOverlay.setVisibility(View.GONE);
+                if (showOverlay && loadingOverlay != null) {
+                    loadingOverlay.setVisibility(View.GONE);
+                }
                 if (!isFinishing() && !isDestroyed()) callback.accept(usableResult);
             });
         });
@@ -987,7 +1020,17 @@ public class MainActivity extends Activity {
                 offlineFallbackOpened = false;
                 portalWebView.setVisibility(View.VISIBLE);
                 loadingProgress.setVisibility(View.VISIBLE);
-                loadingOverlay.setVisibility(View.VISIBLE);
+                // Overlay only with no committed page to preserve
+                // (or returning from the offline panel): showing
+                // the navy splash on every navigation/redirect and
+                // dropping it at commit-visible flashed the screen
+                // on and off. The progress bar alone signals later
+                // loads over the still-visible page.
+                if (PortalDesktopPolicy.shouldShowLoadingOverlay(
+                        portalPageCommittedVisible,
+                        offlinePanel.getVisibility() == View.VISIBLE)) {
+                    loadingOverlay.setVisibility(View.VISIBLE);
+                }
                 offlinePanel.setVisibility(View.GONE);
             }
         }
@@ -1000,7 +1043,10 @@ public class MainActivity extends Activity {
             // started and commit-visible must not leave a phone-width
             // first paint.
             if (isTrustedUrl(url)) applyResponsiveViewport(view);
-            if (view == portalWebView) loadingOverlay.setVisibility(View.GONE);
+            if (view == portalWebView) {
+                portalPageCommittedVisible = true;
+                loadingOverlay.setVisibility(View.GONE);
+            }
         }
 
         @Override
@@ -1044,6 +1090,7 @@ public class MainActivity extends Activity {
                 }
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
+                portalPageCommittedVisible = true;
                 portalWebView.setVisibility(View.VISIBLE);
                 if (downloadBridgeCapability == null) downloadBridgeCapability = UUID.randomUUID().toString();
                 loadingProgress.setVisibility(View.GONE);
@@ -1223,6 +1270,9 @@ public class MainActivity extends Activity {
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT));
         configureWebView(replacement, true);
+        // The replacement has committed nothing yet: its first
+        // load gets the loading overlay again.
+        portalPageCommittedVisible = false;
         // The dead view's desktop proof does not transfer.
         resetDesktopVerification();
         if (desktopLayoutForced) {
@@ -3766,14 +3816,8 @@ public class MainActivity extends Activity {
         // ANR: do not fire worker + snapshot sync + status + update
         // check concurrently with first WebView paint. Stagger
         // non-essential work; queued edits still sync via worker.
-        updateHandler.postDelayed(() -> {
-            if (isFinishing() || isDestroyed()) return;
-            if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
-                startupExecutor.execute(() ->
-                    OfflineSyncWorker.schedule(getApplicationContext()));
-            }
-            maybeAutoRefreshSnapshot();
-        }, 20000L);
+        updateHandler.removeCallbacks(deferredStartupWork);
+        updateHandler.postDelayed(deferredStartupWork, 20000L);
         updateHandler.removeCallbacks(periodicUpdateCheck);
         // Let Android 6 complete the first WebView frame before starting network work.
         // The delayed check still runs on every foreground launch and repeats periodically.
@@ -3783,6 +3827,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         unregisterNetworkCallback();
+        updateHandler.removeCallbacks(deferredStartupWork);
         updateHandler.removeCallbacks(periodicUpdateCheck);
         super.onStop();
     }

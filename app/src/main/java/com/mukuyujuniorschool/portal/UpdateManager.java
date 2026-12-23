@@ -28,8 +28,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.cert.CertificateEncodingException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -61,10 +63,24 @@ public final class UpdateManager {
     private static final Object INSTALL_LOCK = new Object();
     private final Context context;
     private final SharedPreferences prefs;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    // Shared, not per-instance: every activity that touched the
+    // updater (MainActivity, NativeShellActivity, UpdatesActivity)
+    // used to leak one never-shut-down single-thread executor for
+    // the life of the process, so rotations accumulated idle
+    // threads. A cached pool reuses threads and lets them die when
+    // idle; check coalescing and INSTALL_LOCK still bound the work
+    // that can actually run at once.
+    private static final ExecutorService executor =
+            Executors.newCachedThreadPool();
     // Static so MainActivity, NativePortalActivity and UpdatesActivity share one
     // in-flight check instead of each spending GitHub API quota.
     private static final List<Callback> pendingCheckCallbacks = new ArrayList<>();
+    // A forceRefresh caller must not join an in-flight automatic
+    // check: that check may reuse cached metadata / send ETags and
+    // would silently defeat the user's explicit refresh. Forced
+    // callers queue for one unconditional rerun instead.
+    private static final List<Callback> pendingForceCallbacks = new ArrayList<>();
+    private static boolean pendingForceAllowCache;
     private static boolean checkInFlight;
 
     public interface Callback {
@@ -124,10 +140,25 @@ public final class UpdateManager {
      * UI can say the information may be stale instead of implying "up to date".
      */
     public void checkForUpdates(boolean allowCacheFallback, boolean forceRefresh, Callback callback) {
+        List<Callback> callbacks = new ArrayList<>();
+        callbacks.add(callback);
+        startCheck(callbacks, allowCacheFallback, forceRefresh);
+    }
+
+    private void startCheck(List<Callback> initial, boolean allowCacheFallback,
+                            boolean forceRefresh) {
         synchronized (pendingCheckCallbacks) {
-            if (checkInFlight) { pendingCheckCallbacks.add(callback); return; }
+            if (checkInFlight) {
+                if (forceRefresh) {
+                    pendingForceCallbacks.addAll(initial);
+                    pendingForceAllowCache |= allowCacheFallback;
+                } else {
+                    pendingCheckCallbacks.addAll(initial);
+                }
+                return;
+            }
             checkInFlight = true;
-            pendingCheckCallbacks.add(callback);
+            pendingCheckCallbacks.addAll(initial);
         }
         executor.execute(() -> {
             Result result;
@@ -137,9 +168,28 @@ public final class UpdateManager {
                         getLastCheck(), System.currentTimeMillis(), CHECK_REUSE_WINDOW_MS, forceRefresh)) {
                     result = new Result(cached, true, null);
                 } else {
-                    Metadata metadata = fetchMetadata(cached, forceRefresh);
-                    prefs.edit().putString("metadata", metadata.toJson().toString()).putLong("last_check", metadata.checkedAt).apply();
-                    notifyIfNewer(metadata);
+                    Map<String, String> etags = new HashMap<>();
+                    Metadata metadata = fetchMetadata(cached, forceRefresh, etags);
+                    // Commit ETags only together with the metadata
+                    // they describe. Storing an ETag first meant a
+                    // crash/parse failure left a new ETag paired
+                    // with old cached metadata: every later check
+                    // got 304 and returned the stale release forever.
+                    SharedPreferences.Editor editor = prefs.edit()
+                            .putString("metadata", metadata.toJson().toString())
+                            .putLong("last_check", metadata.checkedAt);
+                    for (Map.Entry<String, String> e : etags.entrySet()) {
+                        editor.putString(e.getKey(), e.getValue());
+                    }
+                    editor.apply();
+                    // A notification failure (permission revoked
+                    // mid-check, OEM NotificationManager error)
+                    // must not fail the whole check: it previously
+                    // landed in the catch below, turning a
+                    // successful fresh check into an error result
+                    // that also blocked auto-install for that round.
+                    try { notifyIfNewer(metadata); }
+                    catch (Throwable ignored) { }
                     result = new Result(metadata, false, null);
                 }
             } catch (Throwable exception) {
@@ -147,12 +197,19 @@ public final class UpdateManager {
                 result = new Result(cached, cached != null, exception.getMessage() == null ? "Could not check for updates." : exception.getMessage());
             }
             List<Callback> callbacks;
+            List<Callback> forced;
+            boolean forcedAllowCache;
             synchronized (pendingCheckCallbacks) {
                 callbacks = new ArrayList<>(pendingCheckCallbacks);
                 pendingCheckCallbacks.clear();
+                forced = new ArrayList<>(pendingForceCallbacks);
+                pendingForceCallbacks.clear();
+                forcedAllowCache = pendingForceAllowCache;
+                pendingForceAllowCache = false;
                 checkInFlight = false;
             }
             for (Callback pending : callbacks) callbackOnMain(pending, result);
+            if (!forced.isEmpty()) startCheck(forced, forcedAllowCache, true);
         });
     }
 
@@ -210,9 +267,22 @@ public final class UpdateManager {
             // never downloaded anything. Ask once per release tag,
             // not once ever (a declined first release must not
             // permanently disable automatic updates).
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    && !context.getPackageManager()
-                            .canRequestPackageInstalls()) {
+            boolean canInstall;
+            try {
+                canInstall = Build.VERSION.SDK_INT
+                        < Build.VERSION_CODES.O
+                        || context.getPackageManager()
+                                .canRequestPackageInstalls();
+            } catch (Exception exception) {
+                // Never leave autoInstallInFlight latched: that
+                // would silently disable auto-update until the
+                // process dies.
+                synchronized (UpdateManager.class) {
+                    autoInstallInFlight = false;
+                }
+                return;
+            }
+            if (!canInstall) {
                 synchronized (UpdateManager.class) {
                     autoInstallInFlight = false;
                 }
@@ -228,7 +298,14 @@ public final class UpdateManager {
                                     + context.getPackageName()));
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     try { context.startActivity(intent); }
-                    catch (Exception ignored) { }
+                    catch (Exception ignored) {
+                        // The settings screen never opened, so this
+                        // tag was not really "asked": clear the stamp
+                        // or auto-update stays blocked for this
+                        // release with no way to grant permission.
+                        prefs.edit().remove(
+                                "install_permission_asked_tag").apply();
+                    }
                 }
                 return;
             }
@@ -271,6 +348,26 @@ public final class UpdateManager {
         if (metadata == null || !UpdaterUtils.validMetadata(API_URL, metadata.tag, metadata.apkUrl, metadata.checksumUrl)) {
             callbackOnMain(callback, new Result(null, false, "Release metadata is incomplete or not HTTPS.")); return;
         }
+        // Gate on the install permission before spending the
+        // user's data on a full APK download: without it the
+        // PackageInstaller session can only fail, and that failure
+        // also stamped the auto-update throttle for a day. The
+        // automatic path asks for the permission itself; the
+        // manual Updates screen surfaces this message instead.
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !context.getPackageManager()
+                            .canRequestPackageInstalls()) {
+                callbackOnMain(callback, new Result(null, false,
+                        "Allow \"Install unknown apps\" for Mukuyu "
+                                + "Junior School in Settings, then "
+                                + "try the update again."));
+                return;
+            }
+        } catch (Exception ignored) {
+            // If the permission cannot be read, let the installer
+            // be the judge rather than blocking the update here.
+        }
         executor.execute(() -> {
             // Whole download-verify-install sequence under one lock:
             // the bytes streamed into the PackageInstaller session
@@ -282,12 +379,18 @@ public final class UpdateManager {
                 try {
                     File parent = apk.getParentFile();
                     if (parent != null && !parent.exists() && !parent.mkdirs()) throw new IOException("Unable to create update cache.");
-                    String publishedChecksum = downloadChecksum(metadata.checksumUrl);
+                    String publishedChecksum = downloadChecksum(
+                            metadata.checksumUrl, metadata.apkUrl);
                     downloadFile(metadata.apkUrl, apk, callback);
                     verifyApk(apk, publishedChecksum);
                     launchInstaller(apk, metadata.tag);
                     callbackOnMain(callback, new Result(metadata, false, null));
-                } catch (Exception exception) {
+                } catch (Throwable exception) {
+                    // Throwable, not Exception: an Error here (e.g.
+                    // OOM verifying a large APK) previously killed
+                    // the executor thread without ever calling back,
+                    // latching autoInstallInFlight for the process
+                    // and leaving the manual screen stuck disabled.
                     // Do not leave a partial/oversized/unverified APK
                     // occupying the cache.
                     try { if (apk.exists()) apk.delete(); } catch (Exception ignored) { }
@@ -308,7 +411,7 @@ public final class UpdateManager {
      * GitHub's unauthenticated rate limit and reuses the cached metadata. If one
      * source fails but the other succeeds, the successful one is used.
      */
-    private Metadata fetchMetadata(Metadata cached, boolean forceRefresh) throws Exception {
+    private Metadata fetchMetadata(Metadata cached, boolean forceRefresh, Map<String, String> etags) throws Exception {
         JSONArray candidates = new JSONArray();
         Exception failure = null;
         boolean notModified = false;
@@ -321,13 +424,15 @@ public final class UpdateManager {
             HttpResponse latest = readUrlConditional(LATEST_API_URL, "etag_latest",
                 cached != null && !forceRefresh);
             if (latest.notModified) notModified = true;
-            else candidates.put(new JSONObject(latest.body));
+            else { candidates.put(new JSONObject(latest.body));
+                if (latest.etag != null) etags.put("etag_latest", latest.etag); }
         } catch (Exception exception) { failure = exception; }
         try {
             HttpResponse firstPage = readUrlConditional(API_URL, "etag_releases",
                 cached != null && !forceRefresh);
             if (firstPage.notModified) notModified = true;
             else {
+                if (firstPage.etag != null) etags.put("etag_releases", firstPage.etag);
                 JSONArray page = new JSONArray(firstPage.body);
                 for (int i = 0; i < page.length(); i++) {
                     JSONObject item = page.optJSONObject(i);
@@ -343,12 +448,14 @@ public final class UpdateManager {
             }
         } catch (Exception exception) { if (failure == null) failure = exception; }
         JSONObject release = selectLatestValidAndroidRelease(candidates);
+        if (failure != null) etags.clear();
         if (release != null) return metadataFromRelease(release);
         if (forceRefresh && notModified) {
             // Defensive retry for proxies that incorrectly return 304 for a
             // release collection after publication. Do not fall back to the
             // stale cached release until this unconditional retry is tried.
-            return fetchMetadataUnconditionally();
+            etags.clear();
+            return fetchMetadataUnconditionally(etags);
         }
         if (notModified && cached != null) {
             // GitHub confirms nothing changed since the cached metadata was fetched.
@@ -359,16 +466,20 @@ public final class UpdateManager {
         throw new IOException("No published Android release with valid APK and SHA-256 assets was found.");
     }
 
-    private Metadata fetchMetadataUnconditionally() throws Exception {
+    private Metadata fetchMetadataUnconditionally(Map<String, String> etags) throws Exception {
         JSONArray candidates = new JSONArray();
         Exception failure = null;
         try {
-            candidates.put(new JSONObject(readUrl(LATEST_API_URL)));
+            HttpResponse latest = readUrlConditional(LATEST_API_URL, "etag_latest", false);
+            candidates.put(new JSONObject(latest.body));
+            if (latest.etag != null) etags.put("etag_latest", latest.etag);
         } catch (Exception exception) {
             failure = exception;
         }
         try {
-            JSONArray page = new JSONArray(readUrl(API_URL));
+            HttpResponse first = readUrlConditional(API_URL, "etag_releases", false);
+            JSONArray page = new JSONArray(first.body);
+            if (first.etag != null) etags.put("etag_releases", first.etag);
             for (int i = 0; i < page.length(); i++) {
                 JSONObject item = page.optJSONObject(i);
                 if (item != null) candidates.put(item);
@@ -384,6 +495,7 @@ public final class UpdateManager {
             if (failure == null) failure = exception;
         }
         JSONObject release = selectLatestValidAndroidRelease(candidates);
+        if (failure != null) etags.clear();
         if (release != null) return metadataFromRelease(release);
         if (failure != null) throw failure;
         throw new IOException("No published Android release with valid APK and SHA-256 assets was found.");
@@ -396,13 +508,24 @@ public final class UpdateManager {
             release.optString("body"), assetUrls[0], assetUrls[1], "", System.currentTimeMillis());
     }
 
-    private static String[] releaseAssetUrls(JSONObject release) {
+    // Package-private for unit tests.
+    static String[] releaseAssetUrls(JSONObject release) {
         String apkUrl = null, checksumUrl = null;
         JSONArray assets = release == null ? null : release.optJSONArray("assets");
         if (assets != null) for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.optJSONObject(i); if (asset == null) continue;
             String name = asset.optString("name"); String url = asset.optString("browser_download_url");
-            if (name.toLowerCase(Locale.ROOT).endsWith(".apk")) apkUrl = url;
+            if (name.equals("Mukuyu-Junior-School.apk")) {
+                // The published universal APK always wins. Taking
+                // the last .apk in the array meant any extra APK
+                // asset (debug/split build) uploaded after it was
+                // downloaded instead, then rejected by the
+                // signature check on every auto-update attempt.
+                apkUrl = url;
+            } else if (apkUrl == null
+                    && name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                apkUrl = url;
+            }
             if (name.equalsIgnoreCase("SHA256SUMS.txt")) checksumUrl = url;
         }
         return new String[]{apkUrl, checksumUrl};
@@ -440,15 +563,16 @@ public final class UpdateManager {
         return release;
     }
 
-    private String downloadChecksum(String url) throws Exception {
-        String text = readUrl(url);
-        String apkName = url.substring(url.lastIndexOf('/') + 1).replace("SHA256SUMS.txt", "");
-        for (String line : text.split("\\R")) {
-            String[] fields = line.trim().split("\\s+", 2);
-            if (fields.length == 2 && UpdaterUtils.isSha256(fields[0]) && (fields[1].contains(".apk") || fields[1].contains(apkName))) return fields[0];
+    private String downloadChecksum(String checksumUrl, String apkUrl)
+            throws Exception {
+        String text = readUrl(checksumUrl);
+        String apkName = apkUrl.substring(apkUrl.lastIndexOf('/') + 1);
+        String checksum = UpdaterUtils.parseChecksum(text, apkName);
+        if (checksum == null) {
+            throw new IOException(
+                    "Published SHA-256 checksum was not found.");
         }
-        for (String line : text.split("\\R")) { String[] fields = line.trim().split("\\s+"); if (fields.length > 0 && UpdaterUtils.isSha256(fields[0])) return fields[0]; }
-        throw new IOException("Published SHA-256 checksum was not found.");
+        return checksum;
     }
 
     private void verifyApk(File apk, String expectedChecksum) throws Exception {
@@ -547,7 +671,11 @@ public final class UpdateManager {
     private static final class HttpResponse {
         final String body;
         final boolean notModified;
-        HttpResponse(String body, boolean notModified) { this.body = body; this.notModified = notModified; }
+        final String etag;
+        HttpResponse(String body, boolean notModified) { this(body, notModified, null); }
+        HttpResponse(String body, boolean notModified, String etag) {
+            this.body = body; this.notModified = notModified; this.etag = etag;
+        }
     }
 
     private String readUrl(String address) throws Exception {
@@ -591,11 +719,12 @@ public final class UpdateManager {
                     }
                     output.write(buffer, 0, count);
                 }
-                if (etagPreferenceKey != null) {
-                    String etag = connection.getHeaderField("ETag");
-                    if (etag != null && !etag.isEmpty()) prefs.edit().putString(etagPreferenceKey, etag).apply();
-                }
-                return new HttpResponse(output.toString(StandardCharsets.UTF_8.name()), false);
+                // Returned, not persisted here: caller commits it
+                // only with successfully parsed+persisted metadata.
+                String etag = etagPreferenceKey == null ? null
+                        : connection.getHeaderField("ETag");
+                return new HttpResponse(output.toString(StandardCharsets.UTF_8.name()),
+                        false, etag == null || etag.isEmpty() ? null : etag);
             }
         } finally { connection.disconnect(); }
     }

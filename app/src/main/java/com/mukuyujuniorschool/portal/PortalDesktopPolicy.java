@@ -743,6 +743,22 @@ public final class PortalDesktopPolicy {
                 && streak <= RENDER_PROCESS_GONE_MAX_RECREATE;
     }
 
+    /**
+     * Full-screen loading overlay only when there is no committed
+     * page to keep on screen (first load, renderer replacement) or
+     * the user is coming back from the offline panel. Re-showing it
+     * on every onPageStarted -- each redirect in a sign-in bounce,
+     * each navigation -- covered the visible portal with the navy
+     * splash and dropped it again at commit-visible: the reported
+     * screen flashing on and off. Later navigations keep the
+     * current page visible under the thin progress bar instead.
+     */
+    public static boolean shouldShowLoadingOverlay(
+            boolean pageCommittedVisible,
+            boolean offlinePanelVisible) {
+        return !pageCommittedVisible || offlinePanelVisible;
+    }
+
     /** Website login card can sit below fold; centre password form once. */
     public static String loginFormVisibilityScript() {
         return "(function(){if(window.__mukuyuLoginCentered)return;"
