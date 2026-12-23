@@ -101,7 +101,10 @@ public final class ReportsModule implements ShellTabModule {
                             + "generating report cards without internet.",
                     "reports");
         }
-        ReportFlags flags = ReportFlags.fromContext(shell.context);
+        // Enrolled shell = verified bootstrap; heal the flag for
+        // devices that enrolled before it was wired to setup.
+        ReportFlags flags = ReportFlags.forEnrolledDevice(
+                shell.context, shell.enrolled());
         if (!flags.reportPdfEnabled()) {
             return messageView(shell, "Report cards",
                     "Generating report-card PDFs in the app is not enabled "
@@ -113,8 +116,9 @@ public final class ReportsModule implements ShellTabModule {
                     "reports");
         }
         final ReportCardView view = new ReportCardView(shell.context);
-        view.showMessage("Choose the academic year, term and exams. "
-                + "Nothing is selected automatically.");
+        view.showMessage("Showing the latest term with results. "
+                + "Change the year, term or exams if you need another "
+                + "period.");
         Session session = new Session(shell, view, flags);
         view.setListener(session);
         session.loadOptions();
@@ -154,11 +158,15 @@ public final class ReportsModule implements ShellTabModule {
                     new ShellDataGateway.Callback<ShellDataGateway.Structure>() {
                         @Override public void onResult(
                                 ShellDataGateway.Structure structure) {
-                            view.setYears(convert(structure.years, null));
-                            view.setTerms(convert(structure.terms, null));
+                            view.setYears(convert(structure.years, null),
+                                    structure.defaultYearId);
+                            view.setTerms(convert(structure.terms, null),
+                                    structure.defaultTermId);
                             view.setExams(convert(structure.exams, null));
                             view.setGrades(convert(structure.grades,
-                                    gradeLabels));
+                                    gradeLabels),
+                                    shell.selection.gradeId,
+                                    shell.selection.streamId);
                             loadAllStreams(structure.grades);
                         }
                         @Override public void onError(String message) {

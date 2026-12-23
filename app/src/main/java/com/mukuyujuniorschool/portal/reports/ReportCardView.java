@@ -16,8 +16,9 @@ import com.mukuyujuniorschool.portal.shell.BrandTokens;
 import com.mukuyujuniorschool.portal.shell.PortalUi;
 
 /**
- * Native report-card screen: explicit period selection (year, term and
- * exams start unselected - there is no "latest" default), grade/stream
+ * Native report-card screen: period selection preselected to the
+ * latest year/term with recorded marks (all exams ticked, changeable),
+ * grade/stream
  * and learner selection, then preview/open/share/print/save actions
  * once a PDF exists. The view owns only widgets; the host Activity
  * supplies option lists, runs generation off the main thread, handles
@@ -702,17 +703,58 @@ public final class ReportCardView extends ScrollView {
     }
 
     public void setYears(List<Option> options) {
+        setYears(options, null);
+    }
+
+    /**
+     * Preselect the resolved current period (latest year/term with
+     * recorded marks, from PeriodFallback via the gateway) so
+     * results open on the term that has results instead of an
+     * unselected placeholder the user must hunt through. The user
+     * can still change it.
+     */
+    public void setYears(List<Option> options, String defaultId) {
         fill(years, yearSpinner, "Select academic year", options);
+        selectById(years, yearSpinner, defaultId);
     }
 
     public void setTerms(List<Option> options) {
+        setTerms(options, null);
+    }
+
+    public void setTerms(List<Option> options, String defaultId) {
         fill(terms, termSpinner, "Select term", options);
+        selectById(terms, termSpinner, defaultId);
+    }
+
+    private void selectById(List<Option> options, Spinner spinner,
+            String id) {
+        if (id == null) return;
+        for (int i = 0; i < options.size(); i++) {
+            if (id.equals(options.get(i).id)) {
+                boolean wasBinding = binding;
+                binding = true;
+                spinner.setSelection(i + 1);
+                binding = wasBinding;
+                return;
+            }
+        }
     }
 
     public void setGrades(List<Option> options) {
+        setGrades(options, null, null);
+    }
+
+    /** Preselect the shell's current grade/stream when known. */
+    public void setGrades(List<Option> options, String defaultGradeId,
+            String defaultStreamId) {
+        pendingDefaultStreamId = defaultStreamId;
         fill(grades, gradeSpinner, "Select grade", options);
+        selectById(grades, gradeSpinner, defaultGradeId);
         refilterStreams();
     }
+
+    private String pendingDefaultStreamId;
 
     public void setStreams(List<Option> options) {
         allStreams.clear();
@@ -741,6 +783,8 @@ public final class ReportCardView extends ScrollView {
                     break;
                 }
             }
+        } else if (pendingDefaultStreamId != null) {
+            selectById(streams, streamSpinner, pendingDefaultStreamId);
         }
     }
 
@@ -772,6 +816,12 @@ public final class ReportCardView extends ScrollView {
                             if (!binding) invalidateStale();
                         }
                     });
+            // Preselect every exam (same set My results uses) so a
+            // report generates in one tap; untick to narrow it.
+            boolean wasBinding = binding;
+            binding = true;
+            box.setChecked(true);
+            binding = wasBinding;
             examColumn.addView(box);
             examBoxes.add(box);
         }

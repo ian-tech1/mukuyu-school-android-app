@@ -41,4 +41,23 @@ public final class ReportFlags {
                 .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putBoolean(KEY_REPORT_PDF_ENABLED, true).apply();
     }
+
+    /**
+     * Self-heal for devices that enrolled before the flag was wired
+     * (or reached READY through auto-init, which never runs the
+     * setup screen): an enrolled shell account means a verified
+     * bootstrap already completed, so report PDFs may generate from
+     * the replica. Without this, report cards demanded internet
+     * forever on exactly the devices offline mode was set up on.
+     * Role scoping is still enforced by ReportRepository.
+     */
+    public static ReportFlags forEnrolledDevice(Context context,
+            boolean enrolled) {
+        ReportFlags flags = fromContext(context);
+        if (enrolled && !flags.reportPdfEnabled()) {
+            enableAfterSuccessfulEnrolment(context);
+            return new ReportFlags(true);
+        }
+        return flags;
+    }
 }
