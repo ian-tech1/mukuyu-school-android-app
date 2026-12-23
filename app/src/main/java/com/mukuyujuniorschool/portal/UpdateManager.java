@@ -8,6 +8,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -149,6 +150,69 @@ public final class UpdateManager {
     }
     public long getInstalledVersionCode() {
         try { return versionCode(installedPackageInfo()); } catch (Exception ignored) { return 0L; }
+    }
+
+    private static boolean autoInstallInFlight;
+
+    /**
+     * Fully automatic self-update: check, and if a newer signed
+     * release exists download, verify (SHA-256 + package + signing
+     * certificate + newer versionCode) and install it via
+     * PackageInstaller, preserving all app data (same package and
+     * certificate, install-over). Android limits: the one-time
+     * "install unknown apps" permission must be granted once, and
+     * if this app is not yet installer of record Android may show
+     * one confirmation dialog (handled by InstallResultReceiver).
+     * Same tag is attempted at most once per day.
+     */
+    public void autoUpdateIfAvailable() {
+        checkForUpdates(true, result -> {
+            if (result == null || result.metadata == null) return;
+            Metadata metadata = result.metadata;
+            if (!UpdaterUtils.isUpdateAvailable(metadata.tag,
+                    getInstalledVersionName(),
+                    getInstalledVersionCode())) return;
+            synchronized (UpdateManager.class) {
+                if (autoInstallInFlight) return;
+                if (!UpdaterUtils.shouldAutoInstall(metadata.tag,
+                        prefs.getString("auto_attempted_tag", ""),
+                        prefs.getLong("auto_attempted_at", 0L),
+                        System.currentTimeMillis())) return;
+                autoInstallInFlight = true;
+            }
+            prefs.edit().putString("auto_attempted_tag", metadata.tag)
+                    .putLong("auto_attempted_at",
+                            System.currentTimeMillis()).apply();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !context.getPackageManager()
+                            .canRequestPackageInstalls()) {
+                synchronized (UpdateManager.class) {
+                    autoInstallInFlight = false;
+                }
+                // Ask once ever; afterwards only notify, never loop
+                // the settings screen on every launch.
+                if (!prefs.getBoolean("install_permission_asked", false)) {
+                    prefs.edit().putBoolean(
+                            "install_permission_asked", true).apply();
+                    Intent intent = new Intent(
+                            android.provider.Settings
+                                    .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:"
+                                    + context.getPackageName()));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try { context.startActivity(intent); }
+                    catch (Exception ignored) { }
+                }
+                return;
+            }
+            downloadAndInstall(metadata, new Callback() {
+                @Override public void onResult(Result r) {
+                    synchronized (UpdateManager.class) {
+                        autoInstallInFlight = false;
+                    }
+                }
+            });
+        });
     }
 
     public void downloadAndInstall(Metadata metadata, Callback callback) {
@@ -350,15 +414,51 @@ public final class UpdateManager {
         return signatures[0].toByteArray();
     }
 
-    private void launchInstaller(File apk) {
-        Uri uri = FileProvider.getUriForFile(context, context.getPackageName() + ".fileprovider", apk);
-        Intent intent = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive");
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.getPackageManager().canRequestPackageInstalls()) {
-            intent = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    private void launchInstaller(File apk) throws IOException {
+        // PackageInstaller session (install-over, data preserved).
+        // USER_ACTION_NOT_REQUIRED is honoured when Android allows
+        // it (app is installer of record); otherwise the system
+        // sends STATUS_PENDING_USER_ACTION to InstallResultReceiver
+        // for a single confirmation.
+        PackageInstaller installer =
+                context.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params =
+                new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(context.getPackageName());
+        if (Build.VERSION.SDK_INT >= 31) {
+            params.setRequireUserAction(PackageInstaller.SessionParams
+                    .USER_ACTION_NOT_REQUIRED);
         }
-        context.startActivity(intent);
+        int sessionId = installer.createSession(params);
+        PackageInstaller.Session session =
+                installer.openSession(sessionId);
+        try {
+            try (InputStream in = new BufferedInputStream(
+                    new FileInputStream(apk));
+                 java.io.OutputStream out = session.openWrite(
+                         "mukuyu-update", 0, apk.length())) {
+                byte[] buffer = new byte[64 * 1024];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                    out.write(buffer, 0, count);
+                }
+                session.fsync(out);
+            }
+            Intent resultIntent = new Intent(context,
+                    InstallResultReceiver.class)
+                    .setAction(InstallResultReceiver.ACTION);
+            int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= 31) {
+                flags |= android.app.PendingIntent.FLAG_MUTABLE;
+            }
+            android.app.PendingIntent pending =
+                    android.app.PendingIntent.getBroadcast(
+                            context, sessionId, resultIntent, flags);
+            session.commit(pending.getIntentSender());
+        } finally {
+            session.close();
+        }
     }
 
     private static final class HttpResponse {

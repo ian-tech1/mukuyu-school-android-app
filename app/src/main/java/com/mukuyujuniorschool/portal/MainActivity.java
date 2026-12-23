@@ -125,6 +125,9 @@ public class MainActivity extends Activity {
             desktopScriptHandlers = new java.util.WeakHashMap<>();
     private int desktopRecoveryStage;
     private boolean desktopLayoutForced;
+    private boolean desktopGeometryListenerInstalled;
+    private boolean desktopVerifiedThisProcess;
+    private long lastDesktopVerifyAt;
     private boolean serviceWorkerClientInstalled;
     private static final java.util.concurrent.atomic.AtomicInteger
             desktopInterceptInvoked =
@@ -230,7 +233,7 @@ public class MainActivity extends Activity {
         @Override public void run() {
             if (isNetworkAvailable()) {
                 if (updateManager == null) updateManager = new UpdateManager(MainActivity.this);
-                updateManager.checkForUpdates(true, result -> { });
+                updateManager.autoUpdateIfAvailable();
             }
             updateHandler.postDelayed(this, 6L * 60L * 60L * 1000L);
         }
@@ -333,6 +336,14 @@ public class MainActivity extends Activity {
         configureSystemBars();
         requestNotificationPermissionSafely();
         configureWebView(portalWebView, true);
+        // If this device already proved the meta path fails, force the
+        // 1280 layout BEFORE first load: no mobile->purge->resize
+        // flashing sequence on every cold start.
+        if (getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+                .getBoolean("desktop_layout_forced", false)) {
+            desktopRecoveryStage = 2;
+            forceDesktopLayoutWidth(portalWebView);
+        }
         setupDownloadReceiver();
 
         // No app top bar: the portal's own cream header is the only
@@ -353,7 +364,6 @@ public class MainActivity extends Activity {
         findViewById(R.id.updates_button).setOnClickListener(v -> openUpdatePage());
         findViewById(R.id.downloads_button).setOnClickListener(v -> openDownloads());
         findViewById(R.id.sync_button).setOnClickListener(v -> beginOfflineSync());
-        findViewById(R.id.offline_setup_button).setOnClickListener(v -> openOfflineSetup());
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
         offlinePanelButton = findViewById(R.id.offline_panel_button);
         offlinePanelButton.setOnClickListener(v -> {
@@ -1870,6 +1880,13 @@ public class MainActivity extends Activity {
         view.post(() -> {
             if (isFinishing() || isDestroyed()) return;
             if (view != portalWebView && view != popupWebView) return;
+            if (desktopLayoutForced && view == portalWebView) {
+                // Forced canvas width (1280dp) is not a rotation:
+                // refitting from it re-pinned viewport at scale 1 and
+                // looped resize/reflow = screen flashing + ANR.
+                applyForcedDesktopGeometry(view);
+                return;
+            }
             int widthDp = currentWidthDp(view);
             Integer last = desktopRefitWidthDp.get(view);
             if (last != null && last == widthDp) return;
@@ -2043,7 +2060,10 @@ public class MainActivity extends Activity {
      * never loop, never during a load/POST navigation. */
     private void verifyDesktopInnerWidth(final WebView view,
             final String url) {
-        if (view == null) return;
+        if (view == null || desktopVerifiedThisProcess) return;
+        long now = System.currentTimeMillis();
+        if (now - lastDesktopVerifyAt < 10_000L) return;
+        lastDesktopVerifyAt = now;
         view.postDelayed(() -> {
             if (view != portalWebView || !isTrustedUrl(view.getUrl())) return;
             view.evaluateJavascript(
@@ -2078,6 +2098,10 @@ public class MainActivity extends Activity {
                                 .edit().putString(
                                         "last_desktop_diagnostics",
                                         diagnostics).apply();
+                        if (PortalDesktopPolicy.isDesktopInnerWidth(inner)) {
+                            desktopVerifiedThisProcess = true;
+                            return;
+                        }
                         int next = PortalDesktopPolicy
                                 .nextDesktopRecoveryStage(inner,
                                         desktopRecoveryStage,
@@ -2113,7 +2137,14 @@ public class MainActivity extends Activity {
     private void forceDesktopLayoutWidth(WebView view) {
         if (view == null || webContainer == null) return;
         desktopLayoutForced = true;
+        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit()
+                .putBoolean("desktop_layout_forced", true).apply();
         applyForcedDesktopGeometry(view);
+        if (desktopGeometryListenerInstalled) {
+            installDesktopDocumentStartScript(view);
+            return;
+        }
+        desktopGeometryListenerInstalled = true;
         webContainer.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, orr, ob) -> {
                     if (desktopLayoutForced
@@ -2137,15 +2168,23 @@ public class MainActivity extends Activity {
         float scale = PortalDesktopPolicy.desktopViewScale(
                 containerW, density);
         ViewGroup.LayoutParams params = view.getLayoutParams();
-        params.width = PortalDesktopPolicy
-                .desktopLayoutWidthPx(density);
-        params.height = PortalDesktopPolicy
+        int targetW = PortalDesktopPolicy.desktopLayoutWidthPx(density);
+        int targetH = PortalDesktopPolicy
                 .desktopLayoutHeightPx(containerH, scale);
-        view.setLayoutParams(params);
-        view.setPivotX(0f);
-        view.setPivotY(0f);
-        view.setScaleX(scale);
-        view.setScaleY(scale);
+        // Only touch layout when geometry actually changes: calling
+        // setLayoutParams every layout pass re-requested layout,
+        // repainting/flashing and blocking the UI thread (ANR).
+        if (params.width != targetW || params.height != targetH) {
+            params.width = targetW;
+            params.height = targetH;
+            view.setLayoutParams(params);
+        }
+        if (Math.abs(view.getScaleX() - scale) > 0.001f) {
+            view.setPivotX(0f);
+            view.setPivotY(0f);
+            view.setScaleX(scale);
+            view.setScaleY(scale);
+        }
         view.setInitialScale(100);
     }
 
@@ -2158,7 +2197,7 @@ public class MainActivity extends Activity {
         // (commit-visible, rotation) updates the pinned width
         // without stacking observers or a stale closure. No narrow
         // redesign.
-        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(currentWidthDp(view)), null);
+        view.evaluateJavascript(PortalDesktopPolicy.viewportScript(desktopLayoutForced && webContainer != null ? currentWidthDp(webContainer) : currentWidthDp(view)), null);
     }
 
     /** Applies only inside the native app; normal browser/PWA behavior is unchanged. */

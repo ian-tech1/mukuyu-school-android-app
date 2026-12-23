@@ -48,6 +48,15 @@ public final class UpdaterUtils {
         return releaseCode > 0 && installedVersionCode > 0 && releaseCode > installedVersionCode;
     }
 
+    /** Auto-install attempt gate: same tag at most once per day,
+     *  so a declined/failed install never loops prompts. */
+    public static boolean shouldAutoInstall(String tag, String attemptedTag,
+            long attemptedAt, long now) {
+        if (tag == null || tag.isEmpty()) return false;
+        if (!tag.equals(attemptedTag)) return true;
+        return now - attemptedAt >= 24L * 60L * 60L * 1000L;
+    }
+
     /**
      * Automatic update checks reuse a successful check for a short window instead of
      * spending unauthenticated GitHub API quota on every foreground launch. A manual
