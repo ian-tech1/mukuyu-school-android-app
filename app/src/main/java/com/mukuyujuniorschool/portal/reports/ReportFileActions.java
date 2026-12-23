@@ -94,6 +94,16 @@ public final class ReportFileActions {
         return ".pdf";
     }
 
+    /** MIME from the actual file extension, never assume PDF. */
+    public static String mimeForFile(File file) {
+        String name = file == null ? "" : file.getName()
+                .toLowerCase(java.util.Locale.US);
+        if (name.endsWith(".csv")) return "text/csv";
+        if (name.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if (name.endsWith(".xls")) return "application/vnd.ms-excel";
+        return MIME_PDF;
+    }
+
     public static Uri uriFor(Context context, File file) {
         return FileProvider.getUriForFile(
                 context, context.getPackageName() + ".fileprovider", file);
@@ -110,14 +120,14 @@ public final class ReportFileActions {
     /** Open in an external PDF viewer; caller catches ActivityNotFound. */
     public static Intent openIntent(Context context, File file) {
         Intent intent = new Intent(Intent.ACTION_VIEW);
-        intent.setDataAndType(uriFor(context, file), MIME_PDF);
+        intent.setDataAndType(uriFor(context, file), mimeForFile(file));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         return Intent.createChooser(intent, "Open report card");
     }
 
     public static Intent shareIntent(Context context, File file, String title) {
         Intent intent = new Intent(Intent.ACTION_SEND);
-        intent.setType(MIME_PDF);
+        intent.setType(mimeForFile(file));
         android.net.Uri uri = uriFor(context, file);
         intent.putExtra(Intent.EXTRA_STREAM, uri);
         intent.setClipData(ClipData.newRawUri("", uri));
@@ -132,8 +142,9 @@ public final class ReportFileActions {
     public static Intent createDocumentIntent(String fileName) {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType(MIME_PDF);
-        intent.putExtra(Intent.EXTRA_TITLE, sanitiseFileName(fileName));
+        String name = sanitiseFileName(fileName);
+        intent.setType(mimeForFile(new File(name)));
+        intent.putExtra(Intent.EXTRA_TITLE, name);
         return intent;
     }
 
@@ -162,7 +173,13 @@ public final class ReportFileActions {
 
     public static Uri saveToDownloads(Context context, File source,
             String fileName, String mimeType) throws IOException {
-        String name = sanitiseFileName(fileName, mimeType);
+        String effectiveMime = mimeType;
+        String sourceMime = mimeForFile(source);
+        if (effectiveMime == null || MIME_PDF.equals(effectiveMime)) {
+            effectiveMime = sourceMime;
+        }
+        String name = sanitiseFileName(fileName, effectiveMime);
+        mimeType = effectiveMime;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return saveViaMediaStore(context, source, name, mimeType);
         }
