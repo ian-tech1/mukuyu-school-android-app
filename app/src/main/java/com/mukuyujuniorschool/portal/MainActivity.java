@@ -148,6 +148,8 @@ public class MainActivity extends Activity {
     // (PortalDesktopPolicy.shouldShowLoadingOverlay). Reset when
     // the WebView is replaced after renderer death.
     private boolean portalPageCommittedVisible;
+    private long blankWatchdogGeneration = -1L;
+    private Runnable blankWatchdogRunnable;
     // One stable backdrop for window, container, WebView and
     // loading overlay: mismatched layers flashing navy/white/cream
     // between paints read as the screen switching on and off.
@@ -384,7 +386,7 @@ public class MainActivity extends Activity {
         requestNotificationPermissionSafely();
         configureWebView(portalWebView, true);
         // If this device already proved the meta path fails, force the
-        // 1280 layout BEFORE first load: no mobile->purge->resize
+        // 1080 layout BEFORE first load: no mobile->purge->resize
         // flashing sequence on every cold start.
         if (getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
                 .getBoolean("desktop_layout_forced", false)) {
@@ -705,8 +707,25 @@ public class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setSupportMultipleWindows(true);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        // COMPATIBILITY (not ALWAYS_ALLOW): https portal may embed
+        // http video/media; NEVER_ALLOW left those players grey/blank.
+        // Scripts/frames stay blocked by compatibility rules.
+        settings.setMixedContentMode(
+                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        // NO explicit hardware layer: forced desktop geometry sizes
+        // this view at canvas-width x density by containerHeight/scale
+        // (e.g. ~3360x7500px on a Redmi). An explicit layer forces
+        // an offscreen texture of that full size, exceeding common
+        // GPU texture limits and leaving grey/blank tiles after
+        // desktop load. The window is hardware-accelerated and
+        // WebView rasters its visible tiles itself; the view scale
+        // transform then composites at display size.
+        view.setLayerType(View.LAYER_TYPE_NONE, null);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setRendererPriorityPolicy(
+                    WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        }
         // Render the real desktop portal exactly as on a computer, with
         // pinch zoom for the wide canvas. The Android app intentionally
         // does not switch to the site's phone breakpoint.
@@ -717,7 +736,7 @@ public class MainActivity extends Activity {
         settings.setDisplayZoomControls(false);
         settings.setTextZoom(100);
         // No text autosizing: it reflows the desktop canvas like a
-        // phone page. NORMAL keeps the 1280 layout as served.
+        // phone page. NORMAL keeps the 1080 layout as served.
         settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         // Algorithmic darkening OFF: the portal ships its own
@@ -731,7 +750,7 @@ public class MainActivity extends Activity {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(
                     settings, false);
         }
-        // Fit the whole 1280 desktop canvas to this screen from the
+        // Fit the whole 1080 desktop canvas to this screen from the
         // first load; 0/default left a phone-width visual viewport.
         applyDesktopInitialScale(view);
         // Refit whenever the laid-out width actually changes
@@ -752,7 +771,16 @@ public class MainActivity extends Activity {
         installServiceWorkerDesktopIntercept();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
+            // Keep the renderer at important priority and do not
+            // waive it when off-screen: the forced desktop canvas
+            // is a large raster surface and a deprioritised renderer
+            // leaves grey unpainted tiles while scrolling Overview.
+            view.setRendererPriorityPolicy(
+                    WebView.RENDERER_PRIORITY_IMPORTANT, false);
         }
+        // No explicit hardware layer: a LAYER_TYPE_HARDWARE layer
+        // would raster the whole unscaled canvas into one texture.
+        // WebView's own compositor tiles are the cheap path.
         // Stable portal backdrop, same colour as window/container/
         // overlay, never a white flash before the page paints.
         view.setBackgroundColor(STABLE_BACKGROUND);
@@ -857,6 +885,27 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public Bitmap getDefaultVideoPoster() {
+                // Default grey poster = reported grey blank video.
+                Bitmap poster = Bitmap.createBitmap(1, 1,
+                        Bitmap.Config.ARGB_8888);
+                poster.eraseColor(Color.BLACK);
+                return poster;
+            }
+
+            @Override
+            public View getVideoLoadingProgressView() {
+                ProgressBar spinner = new ProgressBar(MainActivity.this);
+                FrameLayout wrap = new FrameLayout(MainActivity.this);
+                wrap.setBackgroundColor(Color.BLACK);
+                wrap.addView(spinner, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.CENTER));
+                return wrap;
+            }
+
+            @Override
             public void onShowCustomView(View view, CustomViewCallback callback) {
                 if (customView != null) {
                     callback.onCustomViewHidden();
@@ -864,6 +913,8 @@ public class MainActivity extends Activity {
                 }
                 customView = view;
                 customViewCallback = callback;
+                view.setBackgroundColor(Color.BLACK);
+                view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                 webContainer.addView(view, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
                 setFullscreen(true);
@@ -1032,6 +1083,7 @@ public class MainActivity extends Activity {
                     loadingOverlay.setVisibility(View.VISIBLE);
                 }
                 offlinePanel.setVisibility(View.GONE);
+                startBlankPageWatchdog(view);
             }
         }
 
@@ -1044,8 +1096,10 @@ public class MainActivity extends Activity {
             // first paint.
             if (isTrustedUrl(url)) applyResponsiveViewport(view);
             if (view == portalWebView) {
-                portalPageCommittedVisible = true;
-                loadingOverlay.setVisibility(View.GONE);
+                // Commit-visible can be only the grey portal
+                // background. Keep splash until visual state +
+                // meaningful DOM prove content (watchdog bounds it).
+                startBlankPageWatchdog(view, 0L);
             }
         }
 
@@ -1090,16 +1144,18 @@ public class MainActivity extends Activity {
                 }
                 portalMainFrameRetried = false;
                 nativeOfflineRouteOpened = false;
-                portalPageCommittedVisible = true;
                 portalWebView.setVisibility(View.VISIBLE);
                 if (downloadBridgeCapability == null) downloadBridgeCapability = UUID.randomUUID().toString();
                 loadingProgress.setVisibility(View.GONE);
-                loadingOverlay.setVisibility(View.GONE);
+                checkMeaningfulPortalContent(view,
+                        portalDocumentGeneration, 0);
                 offlinePanel.setVisibility(View.GONE);
                 applyResponsiveViewport(view);
                 verifyDesktopInnerWidth(view, url);
                 view.evaluateJavascript(
                         PortalDesktopPolicy.loginFormVisibilityScript(), null);
+                view.evaluateJavascript(
+                        PortalDesktopPolicy.videoInlineScript(), null);
                 injectNativeAndroidPresentation(view);
                 injectBlobDownloadHook(view);
                 injectWorkspaceCacheBridge(view);
@@ -1108,7 +1164,7 @@ public class MainActivity extends Activity {
 
         /**
          * Renderer process died (OOM/crash under the forced
-         * 1280dp canvas on a low-end phone). Returning false --
+         * 1080px canvas on a low-end phone). Returning false --
          * the default when unhandled -- kills the whole app,
          * which presented as "App not responding" then a blank/
          * flashing restart. Handle it: destroy the dead WebView
@@ -1198,6 +1254,121 @@ public class MainActivity extends Activity {
 
     }
 
+    /** Bounded grey-blank watchdog for the current document. */
+    private void startBlankPageWatchdog(WebView view) {
+        startBlankPageWatchdog(view, 750L);
+    }
+
+    private void startBlankPageWatchdog(WebView view, long delayMs) {
+        long generation = portalDocumentGeneration;
+        // One chain per document: a commit-visible check replaces
+        // the page-started poll instead of running a second chain
+        // that keeps evaluating JS after content already painted.
+        scheduleBlankPageCheck(view, generation, 0, delayMs);
+    }
+
+    private void scheduleBlankPageCheck(WebView view,
+            long generation, int attempt, long delayMs) {
+        clearBlankPageWatchdog();
+        blankWatchdogGeneration = generation;
+        blankWatchdogRunnable = () ->
+                checkMeaningfulPortalContent(view, generation, attempt);
+        updateHandler.postDelayed(blankWatchdogRunnable, delayMs);
+    }
+
+    /** Stop polling: content painted, panel shown, or destroyed. */
+    private void clearBlankPageWatchdog() {
+        if (blankWatchdogRunnable != null) {
+            updateHandler.removeCallbacks(blankWatchdogRunnable);
+            blankWatchdogRunnable = null;
+        }
+        blankWatchdogGeneration = -1L;
+    }
+
+    private void clearBlankPageWatchdog(long generation) {
+        if (blankWatchdogGeneration == generation) {
+            clearBlankPageWatchdog();
+        }
+    }
+
+    private void checkMeaningfulPortalContent(final WebView view,
+            final long generation, final int attempt) {
+        if (isFinishing() || isDestroyed() || view != portalWebView
+                || generation != portalDocumentGeneration
+                || offlinePanel.getVisibility() == View.VISIBLE) {
+            clearBlankPageWatchdog(generation);
+            return;
+        }
+        view.evaluateJavascript(
+                PortalDesktopPolicy.meaningfulContentScript(), value -> {
+            if (isFinishing() || isDestroyed()
+                    || view != portalWebView
+                    || generation != portalDocumentGeneration) return;
+            int text = 0;
+            int elements = 0;
+            try {
+                org.json.JSONObject json = new org.json.JSONObject(
+                        new org.json.JSONTokener(String.valueOf(value))
+                                .nextValue().toString());
+                text = json.optInt("text", 0);
+                elements = json.optInt("elements", 0);
+            } catch (Exception ignored) { }
+            if (PortalDesktopPolicy.shouldHideLoadingOverlay(
+                    true, text, elements)) {
+                // DOM is meaningful; still wait for Chromium to
+                // report that visual state ready to draw before
+                // dropping the splash over a grey raster.
+                view.postVisualStateCallback(generation,
+                        new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) {
+                        if (isFinishing() || isDestroyed()
+                                || view != portalWebView
+                                || requestId != portalDocumentGeneration) {
+                            return;
+                        }
+                        portalPageCommittedVisible = true;
+                        loadingOverlay.setVisibility(View.GONE);
+                        clearBlankPageWatchdog(requestId);
+                        // Only now -- meaningful content actually
+                        // painted in the forced canvas -- may the
+                        // forced layout persist across cold starts.
+                        if (PortalDesktopPolicy
+                                .shouldPersistForcedDesktopLayout(
+                                        desktopLayoutForced, true)) {
+                            getSharedPreferences(DISPLAY_PREFS,
+                                    MODE_PRIVATE).edit().putBoolean(
+                                    "desktop_layout_forced", true)
+                                    .apply();
+                        }
+                    }
+                });
+                // If the visual callback never lands, the watchdog
+                // re-checks (bounded) instead of stranding the
+                // splash; a landed paint clears it above.
+                scheduleBlankPageCheck(view, generation, attempt + 1,
+                        1500L);
+                return;
+            }
+            if (PortalDesktopPolicy.blankPageWatchdogExpired(attempt)) {
+                clearBlankPageWatchdog(generation);
+                // A forced canvas that only ever paints grey must
+                // not trap the next cold start: unpersist it so
+                // the meta path gets a fresh chance.
+                getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE)
+                        .edit().remove("desktop_layout_forced").apply();
+                android.util.Log.w("MukuyuWebView",
+                        "Blank portal watchdog expired text=" + text
+                                + " elements=" + elements);
+                showOfflineError("The portal display stayed blank. "
+                        + "Tap Retry to load it again; your saved "
+                        + "offline changes were not erased.");
+                return;
+            }
+            scheduleBlankPageCheck(view, generation, attempt + 1,
+                    750L);
+        });
+    }
+
     /**
      * onRenderProcessGone recovery. Always returns true (handled):
      * false would let Android kill the app process. The dead
@@ -1276,7 +1447,7 @@ public class MainActivity extends Activity {
         // The dead view's desktop proof does not transfer.
         resetDesktopVerification();
         if (desktopLayoutForced) {
-            // Same forced 1280 canvas as before the crash, applied
+            // Same forced 1080 canvas as before the crash, applied
             // before load: no mobile->resize flash on recovery.
             forceDesktopLayoutWidth(replacement);
         }
@@ -1981,7 +2152,7 @@ public class MainActivity extends Activity {
      * (routeNavigation) and on width change keeps a pinch-zoom or
      * a served initial-scale=1 from carrying a phone-width visual
      * viewport into the next page. Layout width itself comes from
-     * the rewritten viewport meta (width=1280).
+     * the rewritten viewport meta (width=1080).
      */
     private void applyDesktopInitialScale(WebView view) {
         if (view == null) return;
@@ -1991,7 +2162,7 @@ public class MainActivity extends Activity {
 
     /**
      * Width for viewport-meta / initial-scale purposes. Forced
-     * layout: the 1280 canvas (scale 1 in the meta; the View
+     * layout: the 1080 canvas (scale 1 in the meta; the View
      * transform alone fits it to the container). Otherwise the
      * view/container width, whose fit scale the meta pins.
      */
@@ -2088,7 +2259,7 @@ public class MainActivity extends Activity {
             if (isFinishing() || isDestroyed()) return;
             if (view != portalWebView && view != popupWebView) return;
             if (desktopLayoutForced && view == portalWebView) {
-                // Forced canvas width (1280dp) is not a rotation:
+                // Forced canvas width (1080px) is not a rotation:
                 // refitting from it re-pinned viewport at scale 1 and
                 // looped resize/reflow = screen flashing + ANR.
                 applyForcedDesktopGeometry(view);
@@ -2359,8 +2530,8 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Size the WebView at the 1280dp desktop canvas and scale it
-     * down to the container. Layout/CSS width becomes 1280
+     * Size the WebView at the 1080 physical-px canvas, scale it
+     * down to the container. Layout/CSS width becomes 1080
      * regardless of served viewport meta, SW or SPA head; View
      * scaling maps touches. Recomputed on container resize
      * (rotation/keyboard) while forced.
@@ -2368,8 +2539,10 @@ public class MainActivity extends Activity {
     private void forceDesktopLayoutWidth(WebView view) {
         if (view == null || webContainer == null) return;
         desktopLayoutForced = true;
-        getSharedPreferences(DISPLAY_PREFS, MODE_PRIVATE).edit()
-                .putBoolean("desktop_layout_forced", true).apply();
+        // NOT persisted here: only a meaningful visual paint in
+        // this canvas earns persistence (watchdog success path).
+        // Persisting on apply re-entered a grey-only layout on
+        // every cold start with no way out.
         // View transform is the fit authority from now on, even
         // before the container has a size to compute it from.
         view.setInitialScale(100);
@@ -2437,11 +2610,12 @@ public class MainActivity extends Activity {
                     forcedGeometryWaitListener);
             return;
         }
-        float density = getResources().getDisplayMetrics().density;
-        float scale = PortalDesktopPolicy.desktopViewScale(
-                containerW, density);
+        // Physical-pixel canvas (1080px), never 1080*density:
+        // the density-multiplied raster starved the renderer
+        // into grey unpainted tiles on the Redmi.
+        float scale = PortalDesktopPolicy.desktopViewScale(containerW);
         ViewGroup.LayoutParams params = view.getLayoutParams();
-        int targetW = PortalDesktopPolicy.desktopLayoutWidthPx(density);
+        int targetW = PortalDesktopPolicy.desktopLayoutWidthPx();
         int targetH = PortalDesktopPolicy
                 .desktopLayoutHeightPx(containerH, scale);
         // Only touch layout when geometry actually changes: calling
@@ -2463,14 +2637,14 @@ public class MainActivity extends Activity {
 
     private void applyResponsiveViewport(WebView view) {
         if (view == null) return;
-        // Desktop canvas pinned (1280px, PortalDesktopPolicy); the
+        // Desktop canvas pinned (1080px, PortalDesktopPolicy); the
         // script's observer watches <head> (childList + content/name
         // attributes in its small subtree) so a replaced head or an
         // in-place mutated meta is re-pinned, and re-running it
         // (commit-visible, rotation) updates the pinned width
         // without stacking observers or a stale closure. No narrow
         // redesign.
-        // Forced layout: meta describes the 1280 canvas at scale 1
+        // Forced layout: meta describes the 1080 canvas at scale 1
         // and the View transform is the sole fit authority; using
         // the container width here pinned a second, conflicting
         // initial-scale inside the already-scaled view.
@@ -2487,6 +2661,12 @@ public class MainActivity extends Activity {
             + "var styleId='mukuyu-native-android-layout';var style=document.getElementById(styleId);"
             + "if(!style){style=document.createElement('style');style.id=styleId;style.textContent='"
             + "html{min-width:0!important;}"
+            // Paint-cost cuts for the large forced canvas: backdrop
+            // blur and continuous animation/transition repaint whole
+            // tiles every frame on a low-end GPU (grey blank scroll).
+            + "*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;"
+            + "animation-duration:0.01ms!important;animation-iteration-count:1!important;"
+            + "transition-duration:0.01ms!important;scroll-behavior:auto!important;}"
             + "body{overflow-x:auto!important;}"
             + "[role=dialog],dialog,.modal,.modal-dialog,.drawer,[class*=modal],[class*=drawer],[class*=popover]{"
             + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow:auto!important;}"
@@ -3907,6 +4087,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        clearBlankPageWatchdog();
         downloadBridgeCapability = null;
         portalDocumentGeneration++;
         updateHandler.removeCallbacksAndMessages(null);
