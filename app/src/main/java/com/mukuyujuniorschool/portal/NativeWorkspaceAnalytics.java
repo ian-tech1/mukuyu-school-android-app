@@ -133,7 +133,14 @@ public final class NativeWorkspaceAnalytics {
         }
         Collections.sort(result, new Comparator<LearnerSummary>() {
             @Override public int compare(LearnerSummary a, LearnerSummary b) {
-                if (Double.compare(b.mean, a.mean) != 0) return Double.compare(b.mean, a.mean);
+                // Double.compare ranks NaN above every score, which would
+                // put unscored learners first; they must rank last.
+                boolean aUnscored = Double.isNaN(a.mean);
+                boolean bUnscored = Double.isNaN(b.mean);
+                if (aUnscored != bUnscored) return aUnscored ? 1 : -1;
+                if (!aUnscored && Double.compare(b.mean, a.mean) != 0) {
+                    return Double.compare(b.mean, a.mean);
+                }
                 return Integer.compare(a.roll, b.roll);
             }
         });
