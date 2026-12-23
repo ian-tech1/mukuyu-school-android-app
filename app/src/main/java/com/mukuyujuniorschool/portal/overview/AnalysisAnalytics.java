@@ -134,9 +134,6 @@ public final class AnalysisAnalytics {
         ctx.input = input;
         ctx.bands = OverviewAnalytics.bandsOf(input);
         ctx.subjects = OverviewAnalytics.sortedBySort(input.subjects);
-        ctx.exams = OverviewAnalytics.activeExams(input,
-                scope.yearId != null ? scope.yearId : input.currentYearId,
-                scope.termId != null ? scope.termId : input.currentTermId);
         ctx.gradeNames = OverviewAnalytics.names(input.grades);
         ctx.streamNames = OverviewAnalytics.names(input.streams);
         ctx.subjectNames = OverviewAnalytics.names(input.subjects);
@@ -165,6 +162,11 @@ public final class AnalysisAnalytics {
             scope.gradeId = input.grades.size() > 1
                     ? input.grades.get(1).id : input.grades.get(0).id;
         }
+        // Exams for the resolved period (after year/term defaults,
+        // so a null current period still honours the default
+        // term's term_assessments).
+        ctx.exams = OverviewAnalytics.activeExams(input,
+                scope.yearId, scope.termId);
         if ("__unset__".equals(scope.examId)) {
             scope.examId = ctx.exams.isEmpty() ? null
                     : ctx.exams.get(0).id;
@@ -234,6 +236,10 @@ public final class AnalysisAnalytics {
         Set<String> gradeIds = new HashSet<String>();
         List<LearnerRow> learners = new ArrayList<LearnerRow>();
         for (LearnerRow learner : yearLearners) {
+            // Inactive/archived/transferred learners are not part
+            // of the class analysis (roster, means, positions,
+            // downloads), matching mark lists and report cards.
+            if (!learner.isActive()) continue;
             if (scope.gradeId != null
                     && scope.gradeId.equals(learner.gradeId)) {
                 gradeIds.add(learner.id);
@@ -355,6 +361,7 @@ public final class AnalysisAnalytics {
             List<LearnerRow> streamLearners = new ArrayList<LearnerRow>();
             Set<String> streamIds = new HashSet<String>();
             for (LearnerRow learner : yearLearners) {
+                if (!learner.isActive()) continue;
                 if (scope.gradeId != null
                         && scope.gradeId.equals(learner.gradeId)
                         && stream.id != null
