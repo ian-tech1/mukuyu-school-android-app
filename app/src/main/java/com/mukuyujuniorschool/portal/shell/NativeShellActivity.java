@@ -148,6 +148,7 @@ public final class NativeShellActivity extends Activity {
     private FrameLayout content;
     private LinearLayout bottomBar;
     private String selectedRouteKey = "home";
+    private String drawerReturnRouteKey = "home";
     private final List<String> backStack = new ArrayList<String>();
     int loadToken;
     // Overview scope state: Interventions grade scope follows the
@@ -295,8 +296,10 @@ public final class NativeShellActivity extends Activity {
         // Sync, Offline, Updates, Downloads.
         bottomBar.setBackgroundColor(BrandTokens.NAVY);
         bottomBar.setPadding(dp(3), dp(4), dp(3), dp(4));
-        root.addView(bottomBar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        // New offline system (2026-12-23): website has no bottom
+        // bar, so offline has none either. Back is system back;
+        // Sync/Updates/Downloads live in the drawer/header.
+        bottomBar.setVisibility(View.GONE);
         return root;
     }
 
@@ -509,12 +512,18 @@ public final class NativeShellActivity extends Activity {
         if (pushBackStack && !routeKey.equals(selectedRouteKey)) {
             backStack.add(selectedRouteKey);
         }
+        if (ShellRoutes.MORE.equals(routeKey)
+                && !ShellRoutes.MORE.equals(selectedRouteKey)) {
+            drawerReturnRouteKey = selectedRouteKey;
+        }
         selectedRouteKey = routeKey;
         loadToken++;
         if (backdrop != null) backdrop.setRoute(routeKey);
         if (headerTerm != null) headerTerm.setText(headerTermLabel());
         if (headerModule != null) {
-            ShellTabs.Tab tab = ShellTabs.byRouteKey(routeKey);
+            ShellTabs.Tab tab = ShellTabs.byRouteKey(
+                    ShellRoutes.MORE.equals(routeKey)
+                            ? drawerReturnRouteKey : routeKey);
             headerModule.setText(tab == null ? "" : tab.title);
         }
         // Keep the backdrop (child 0); replace only the route view.
@@ -1775,7 +1784,10 @@ public final class NativeShellActivity extends Activity {
                                         + result.saved + " changed, "
                                         + result.cleared + " cleared, "
                                         + result.unchanged + " unchanged. "
-                                        + "Waiting to sync until you are online.");
+                                        + (isOnlineNow()
+                                                ? "Syncing automatically now."
+                                                : "Waiting to sync until you are online."));
+                                if (isOnlineNow()) com.mukuyujuniorschool.portal.sync.SyncScheduler.scheduleSyncSoon(NativeShellActivity.this);
                                 refreshSyncStatus();
                                 loadMarksSheet(loadToken, status, sheet);
                             }
@@ -2512,43 +2524,11 @@ public final class NativeShellActivity extends Activity {
         }
         headerPill(header, "palette", wide ? "Colour" : null,
                 "Colour settings", false, () -> showQuickDisplay());
-        if (wide) {
-            headerPill(header, "sliders", "Display",
-                    "Display settings", false, () -> showQuickDisplay());
-        }
+        headerPill(header, "sliders", wide ? "Display" : null,
+                "Display settings", false, () -> showQuickDisplay());
         wrap.addView(header, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
-        if (!wide) {
-            // Phone header completeness (2026-12-22 parity clone):
-            // Offline copy, the module label and Display used to
-            // vanish below sm, so the phone header was missing
-            // three of the portal controls. They get a second row
-            // in portal order (Offline copy, module, Display)
-            // rather than squeezing into row one, where the term
-            // label would clip at 360dp; nothing is hidden in a
-            // scroller and every pill keeps its label + 40dp height.
-            LinearLayout phoneRow = new LinearLayout(this);
-            phoneRow.setOrientation(LinearLayout.HORIZONTAL);
-            phoneRow.setGravity(Gravity.CENTER_VERTICAL);
-            phoneRow.setBackgroundColor(BrandTokens.CARD);
-            // headerPill adds an 8dp left margin; trim it from
-            // the row padding so the first pill aligns at padX.
-            phoneRow.setPadding(dp(padX - 8), 0, dp(padX), dp(12));
-            headerPill(phoneRow, "hard-drive", "Offline copy",
-                    "Offline copy on this device", false,
-                    () -> selectRoute(ShellRoutes.SYNC_CENTRE, true));
-            LinearLayout.LayoutParams phoneModuleParams =
-                    PortalUi.weighted();
-            phoneModuleParams.leftMargin = dp(8);
-            phoneModuleParams.rightMargin = dp(4);
-            phoneRow.addView(headerModule, phoneModuleParams);
-            headerPill(phoneRow, "sliders", "Display",
-                    "Display settings", false, () -> showQuickDisplay());
-            wrap.addView(phoneRow, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT));
-        }
         wrap.addView(PortalUi.divider(this, BrandTokens.LINE));
         return wrap;
     }
@@ -2857,26 +2837,11 @@ public final class NativeShellActivity extends Activity {
     }
 
     private void buildBottomBar() {
-        bottomBar.removeAllViews();
-        // Identical labels/order/style to the online app bottom bar.
-        bottomBar.addView(navButton("\u2039 Back", () -> onBackPressed()));
-        bottomBar.addView(navButton("Home", () -> selectRoute(
-                isStaff() ? "home" : "results", true)));
-        bottomBar.addView(navButton("Refresh", () -> {
-            online = isOnlineNow();
-            selectRoute(selectedRouteKey, false);
-            refreshSyncStatus();
-        }));
-        bottomBar.addView(navButton("Sync",
-                () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
-        bottomBar.addView(navButton("Offline",
-                () -> selectRoute(ShellRoutes.FIRST_SYNC, true)));
-        bottomBar.addView(navButton("Updates", () -> startActivity(
-                new Intent(this,
-                        com.mukuyujuniorschool.portal.UpdatesActivity.class))));
-        bottomBar.addView(navButton("Downloads", () -> startActivity(
-                new Intent(this,
-                        com.mukuyujuniorschool.portal.DownloadsActivity.class))));
+        // New offline system: no bottom bar (website has none).
+        if (bottomBar != null) {
+            bottomBar.removeAllViews();
+            bottomBar.setVisibility(View.GONE);
+        }
     }
 
     private Button navButton(String label, final Runnable action) {
@@ -3004,16 +2969,19 @@ public final class NativeShellActivity extends Activity {
                     : "newsletters".equals(tab.routeKey)
                             ? unreadNewsletters : -1;
             nav.addView(menuRow(tab.title,
-                    tab.routeKey.equals(selectedRouteKey), badge, firstRow,
+                    tab.routeKey.equals(drawerReturnRouteKey), badge, firstRow,
                     () -> selectRoute(tab.routeKey, true)));
             firstRow = false;
         }
         nav.addView(menuRow("Sync and conflicts",
                 isSyncRoute(selectedRouteKey), -1, false,
                 () -> selectRoute(ShellRoutes.SYNC_CENTRE, true)));
-        nav.addView(menuRow("Offline setup",
-                ShellRoutes.FIRST_SYNC.equals(selectedRouteKey), -1, false,
-                () -> selectRoute(ShellRoutes.FIRST_SYNC, true)));
+        nav.addView(menuRow("Updates", false, -1, false,
+                () -> startActivity(new Intent(this,
+                        com.mukuyujuniorschool.portal.UpdatesActivity.class))));
+        nav.addView(menuRow("Downloads", false, -1, false,
+                () -> startActivity(new Intent(this,
+                        com.mukuyujuniorschool.portal.DownloadsActivity.class))));
         if (online) {
             nav.addView(menuRow("Open school portal", false, -1, false,
                     () -> openPortal(selectedRouteKey)));
@@ -3073,7 +3041,7 @@ public final class NativeShellActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BrandTokens.NAVY);
         scroll.addView(column);
-        int drawerWidth = Math.min(dp(320),
+        int drawerWidth = Math.min(dp(360),
                 getResources().getDisplayMetrics().widthPixels - dp(16));
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
                 drawerWidth, FrameLayout.LayoutParams.MATCH_PARENT);
