@@ -265,7 +265,7 @@ public final class MarksEntryView extends ScrollView {
         applyingProgrammatic = true;
         for (int i = 0; i < learnerIds.size(); i++) {
             String score = byLearner.get(learnerIds.get(i));
-            if (score != null) fields.get(i).setText(score);
+            if (score != null) { fields.get(i).setText(score); dirtyFields.set(i, Boolean.TRUE); }
         }
         applyingProgrammatic = false;
         refreshProgressAndMissing();
@@ -537,6 +537,11 @@ public final class MarksEntryView extends ScrollView {
         List<MarksRepository.Entry> entries = new ArrayList<MarksRepository.Entry>();
         int maximum = subjectMaximum();
         for (int i = 0; i < learnerIds.size(); i++) {
+            // Only changed cells save: untouched fraction marks
+            // (42.857.. shown 42.9) must never be rewritten,
+            // un-approved or queued by an unrelated save.
+            if (i >= dirtyFields.size()
+                    || !dirtyFields.get(i).booleanValue()) continue;
             String text = fields.get(i).getText().toString().trim();
             // Portal out-of: a plain score typed while a maximum
             // other than 100 is set means obtained/maximum. Stored
@@ -707,6 +712,7 @@ public final class MarksEntryView extends ScrollView {
             Double score = previousScores.get(learnerIds.get(i));
             if (score == null) continue;
             fields.get(i).setText(formatScore(score));
+            dirtyFields.set(i, Boolean.TRUE);
             copied++;
         }
         applyingProgrammatic = false;
