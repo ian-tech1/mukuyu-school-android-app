@@ -445,6 +445,19 @@ public final class PortalDesktopPolicyTest {
                 0.0001f);
         assertEquals(1f, PortalDesktopPolicy.desktopViewScale(0),
                 0.0001f);
+        // Height ceils so scaled canvas always fills container.
+        assertTrue(PortalDesktopPolicy
+                .desktopLayoutHeightPx(1401, 0.66667f) * 0.66667f
+                >= 1401f);
+        // Offline setup deferral: full idle window required.
+        assertEquals(45_000L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(0L));
+        assertEquals(15_000L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(30_000L));
+        assertEquals(0L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(45_000L));
+        assertEquals(0L, PortalDesktopPolicy
+                .offlineSetupDeferDelayMs(600_000L));
         // Forced layout persists only after a meaningful paint.
         assertFalse(PortalDesktopPolicy
                 .shouldPersistForcedDesktopLayout(true, false));
@@ -534,6 +547,12 @@ public final class PortalDesktopPolicyTest {
         assertTrue(PortalDesktopPolicy.blankPageWatchdogExpired(40));
         assertTrue(PortalDesktopPolicy.meaningfulContentScript()
                 .contains("innerText"));
+        // Grey Overview frame: full DOM exists, only tabs/Music
+        // painted -- total element count must not pass watchdog.
+        assertTrue(PortalDesktopPolicy.meaningfulContentScript()
+                .contains("getBoundingClientRect"));
+        assertFalse(PortalDesktopPolicy.meaningfulContentScript()
+                .contains("elements:b?b.querySelectorAll"));
     }
 
     @Test
