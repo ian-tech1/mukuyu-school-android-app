@@ -281,6 +281,7 @@ public final class ShellSelectionView extends LinearLayout {
             @Override public void pick(ShellDataGateway.Option option) {
                 selection.yearId = option.id;
                 selection.yearLabel = option.label;
+                selection.periodExplicit = true;
             }
             @Override public String currentId() { return selection.yearId; }
         });
@@ -289,6 +290,7 @@ public final class ShellSelectionView extends LinearLayout {
             @Override public void pick(ShellDataGateway.Option option) {
                 selection.termId = option.id;
                 selection.termLabel = option.label;
+                selection.periodExplicit = true;
             }
             @Override public String currentId() { return selection.termId; }
         });
@@ -353,7 +355,7 @@ public final class ShellSelectionView extends LinearLayout {
                 exams = orEmpty(value.exams);
                 years = orEmpty(value.years);
                 terms = orEmpty(value.terms);
-                if (selection.yearId == null) {
+                if (selection.yearId == null || !selection.periodExplicit) {
                     applyDefault(years, value.defaultYearId, new Picker() {
                         @Override public List<ShellDataGateway.Option> options() { return years; }
                         @Override public void pick(ShellDataGateway.Option option) {
@@ -365,7 +367,7 @@ public final class ShellSelectionView extends LinearLayout {
                         }
                     });
                 }
-                if (selection.termId == null) {
+                if (selection.termId == null || !selection.periodExplicit) {
                     applyDefault(terms, value.defaultTermId, new Picker() {
                         @Override public List<ShellDataGateway.Option> options() { return terms; }
                         @Override public void pick(ShellDataGateway.Option option) {

@@ -2610,7 +2610,7 @@ public final class NativeShellActivity extends Activity {
         headerModule.setTextColor(BrandTokens.INK);
         headerModule.setSingleLine(true);
         headerModule.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        if (wide) {
+        {
             LinearLayout.LayoutParams moduleParams =
                     new LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -3384,6 +3384,7 @@ public final class NativeShellActivity extends Activity {
         out.date = prefs.getString(prefix + "date", null);
         out.learnerId = prefs.getString(prefix + "learnerId", null);
         out.learnerLabel = prefs.getString(prefix + "learnerLabel", null);
+        out.periodExplicit = prefs.getBoolean(prefix + "periodExplicit", false);
         return out;
     }
 
@@ -3405,6 +3406,7 @@ public final class NativeShellActivity extends Activity {
                 .putString(prefix + "date", selection.date)
                 .putString(prefix + "learnerId", selection.learnerId)
                 .putString(prefix + "learnerLabel", selection.learnerLabel)
+                .putBoolean(prefix + "periodExplicit", selection.periodExplicit)
                 .apply();
     }
 

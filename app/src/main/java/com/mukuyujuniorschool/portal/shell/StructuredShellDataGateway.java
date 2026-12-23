@@ -137,6 +137,11 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                         out.defaultYearId = row.id;
                     }
                 }
+                com.mukuyujuniorschool.portal.structured.SchoolProfileEntity profile =
+                        database.structureDao().schoolProfile(accountId);
+                if (profile != null && profile.activeYearId != null) {
+                    for (Option o : out.years) if (profile.activeYearId.equals(o.id)) out.defaultYearId = o.id;
+                }
                 if (out.defaultYearId == null && !out.years.isEmpty()) {
                     out.defaultYearId = out.years.get(0).id;
                 }
@@ -144,7 +149,13 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
                 for (TermEntity row : database.structureDao().terms(accountId)) {
                     out.terms.add(new Option(row.id, row.name));
                 }
-                if (!out.terms.isEmpty()) out.defaultTermId = out.terms.get(0).id;
+                if (profile != null && profile.activeTermId != null) {
+                    for (Option o : out.terms) if (profile.activeTermId.equals(o.id)) out.defaultTermId = o.id;
+                }
+                if (out.defaultTermId == null && !out.terms.isEmpty()) {
+                    // No active term synced: latest term, never Term 1 by default.
+                    out.defaultTermId = out.terms.get(out.terms.size() - 1).id;
+                }
                 return out;
             }
         }, callback);
