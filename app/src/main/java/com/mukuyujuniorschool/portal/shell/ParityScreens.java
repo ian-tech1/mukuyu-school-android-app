@@ -802,6 +802,7 @@ final class ParityScreens {
         boolean includePoints = true;
         boolean exportSaved;
         boolean binding;
+        int requestSeq;
 
         AnalysisState(NativeShellActivity host) {
             yearId = host.selection.yearId;
@@ -866,6 +867,7 @@ final class ParityScreens {
             return;
         }
         final int token = host.loadToken;
+        final int request = ++state.requestSeq;
         status.setText("Loading records from this device…");
         host.gateway.loadDatabase(
                 new ShellDataGateway.Callback<MukuyuNativeDatabase>() {
@@ -898,7 +900,10 @@ final class ParityScreens {
                             }
                         }, new ShellDataGateway.Callback<Boolean>() {
                             @Override public void onResult(Boolean done) {
-                                if (token != host.loadToken) return;
+                                if (token != host.loadToken
+                                        || request != state.requestSeq) {
+                                    return;
+                                }
                                 if (holder[0] instanceof Exception) {
                                     String message = ((Exception) holder[0])
                                             .getMessage();
@@ -1144,8 +1149,8 @@ final class ParityScreens {
         findCard.addView(searchField);
         List<String> levels = new ArrayList<String>();
         for (AnalysisAnalytics.LearnerRowOut row : result.rows) {
-            String level = row.board.level == null ? "Unassigned"
-                    : row.board.level;
+            String level = row.level == null ? "Unassigned"
+                    : row.level;
             if (!levels.contains(level)) levels.add(level);
         }
         Collections.sort(levels);
@@ -1358,7 +1363,14 @@ final class ParityScreens {
                             int position, long id) {
                         if (state.binding
                                 || position >= options.size()) return;
-                        pick.pick(options.get(position)[0]);
+                        String picked = options.get(position)[0];
+                        // Spinner posts its initial callback after
+                        // layout, when binding is already false:
+                        // picking the already-selected value must
+                        // not reload/rebuild (flashing/ANR loop).
+                        if (picked == null ? selectedId == null
+                                : picked.equals(selectedId)) return;
+                        pick.pick(picked);
                     }
 
                     @Override public void onNothingSelected(
@@ -1554,8 +1566,8 @@ final class ParityScreens {
                     && !containsText(learner.roll, query)) {
                 continue;
             }
-            String level = row.board.level == null ? "Unassigned"
-                    : row.board.level;
+            String level = row.level == null ? "Unassigned"
+                    : row.level;
             if (!"all".equals(state.levelFilter)
                     && !state.levelFilter.equals(level)) {
                 continue;
@@ -1651,7 +1663,7 @@ final class ParityScreens {
                     || result.rankingMean == null ? "—"
                     : String.format(Locale.US, "%.1f",
                             row.rankingScore - result.rankingMean));
-            cells.add(row.board.level == null ? "—" : row.board.level);
+            cells.add(row.level == null ? "—" : row.level);
             rows.add(cells.toArray(new String[cells.size()]));
         }
         LinearLayout card = new LinearLayout(host);
@@ -1762,7 +1774,10 @@ final class ParityScreens {
         List<AnalysisAnalytics.LearnerRowOut> rows =
                 new ArrayList<AnalysisAnalytics.LearnerRowOut>();
         for (AnalysisAnalytics.LearnerRowOut row : result.rows) {
-            if (state.includeUnmarked || row.board.avgMean != null) {
+            // Unmarked means no mark in the SELECTED assessment,
+            // not no average: a CAT2-only learner must not appear
+            // in a CAT1 download. Recorded zero (value 0) stays.
+            if (state.includeUnmarked || row.value != null) {
                 rows.add(row);
             }
         }
@@ -2389,13 +2404,13 @@ final class ParityScreens {
         cells.add(AnalysisAnalytics.fmtDigits(row.totalMarks, 0));
         if (!pointsOnly) {
             cells.add(points
-                    ? (row.board.level == null ? "—"
-                            : row.board.level) + " · "
-                            + (row.board.levelPoints == null ? "—"
-                                    : row.board.levelPoints)
+                    ? (row.level == null ? "—"
+                            : row.level) + " · "
+                            + (row.levelPoints == null ? "—"
+                                    : row.levelPoints)
                             + " pts"
-                    : row.board.level == null ? "—"
-                            : row.board.level);
+                    : row.level == null ? "—"
+                            : row.level);
         }
         matrix.rows.add(cells.toArray(new String[cells.size()]));
     }
@@ -2452,7 +2467,7 @@ final class ParityScreens {
                             row.rankingScore - result.rankingMean))
                     .append("</td>");
             html.append("<td>").append(escapeHtml(
-                    row.board.level == null ? "—" : row.board.level))
+                    row.level == null ? "—" : row.level))
                     .append("</td></tr>");
         }
         html.append("</table></body></html>");
