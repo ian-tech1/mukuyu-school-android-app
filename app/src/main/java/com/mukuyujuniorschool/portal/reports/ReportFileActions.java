@@ -105,7 +105,9 @@ public final class ReportFileActions {
         if (name.endsWith(".csv")) return "text/csv";
         if (name.endsWith(".xlsx")) return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         if (name.endsWith(".xls")) return "application/vnd.ms-excel";
-        return MIME_PDF;
+        if (name.endsWith(".pdf")) return MIME_PDF;
+        // Unknown type is not a PDF: receivers must not be told so.
+        return "application/octet-stream";
     }
 
     public static Uri uriFor(Context context, File file) {
@@ -126,7 +128,11 @@ public final class ReportFileActions {
         Intent intent = new Intent(Intent.ACTION_VIEW);
         intent.setDataAndType(uriFor(context, file), mimeForFile(file));
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        return Intent.createChooser(intent, "Open report card");
+        intent.setClipData(ClipData.newRawUri("", uriFor(context, file)));
+        Intent chooser = Intent.createChooser(intent, "Open report card");
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        chooser.setClipData(intent.getClipData());
+        return chooser;
     }
 
     public static Intent shareIntent(Context context, File file, String title) {
@@ -139,7 +145,11 @@ public final class ReportFileActions {
             intent.putExtra(Intent.EXTRA_SUBJECT, title.trim());
         }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        return Intent.createChooser(intent, "Share report card");
+        Intent chooser = Intent.createChooser(intent, "Share report card");
+        // Some receivers honour only the chooser's grant/ClipData.
+        chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        chooser.setClipData(intent.getClipData());
+        return chooser;
     }
 
     /** SAF destination picker; the host copies via copyToUri on result. */
