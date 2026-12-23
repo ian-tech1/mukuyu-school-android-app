@@ -323,10 +323,17 @@ public final class UpdateManager {
                         autoInstallInFlight = false;
                     }
                     if (r != null && r.error == null) {
-                        prefs.edit().putString("auto_attempted_tag",
-                                        metadata.tag)
-                                .putLong("auto_attempted_at",
-                                        System.currentTimeMillis())
+                        // Do NOT stamp the 24h attempt throttle on
+                        // commit: commit only means the session was
+                        // handed to Android. When user confirmation
+                        // is still required and that dialog/notification
+                        // is never seen (background-launch block,
+                        // screen off), stamping here blocked every
+                        // retry for a day and presented as "cannot
+                        // update the existing app". InstallResultReceiver
+                        // stamps the throttle only on a real installer
+                        // failure/decline; success replaces the app.
+                        prefs.edit().remove("last_install_error")
                                 .apply();
                     } else {
                         android.util.Log.w("MukuyuUpdate",
@@ -358,10 +365,24 @@ public final class UpdateManager {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                     && !context.getPackageManager()
                             .canRequestPackageInstalls()) {
+                // Take the user straight to the one-time toggle
+                // instead of only naming it: a manual tap means the
+                // app is foreground, so this launch is allowed.
+                Intent intent = new Intent(
+                        android.provider.Settings
+                                .ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:"
+                                + context.getPackageName()));
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try { context.startActivity(intent); }
+                catch (Exception ignored) { }
                 callbackOnMain(callback, new Result(null, false,
                         "Allow \"Install unknown apps\" for Mukuyu "
-                                + "Junior School in Settings, then "
-                                + "try the update again."));
+                                + "Junior School on the Settings screen "
+                                + "that just opened, then return and tap "
+                                + "Update again. This is asked once; "
+                                + "updates then install over the existing "
+                                + "app and keep your data."));
                 return;
             }
         } catch (Exception ignored) {
@@ -383,7 +404,24 @@ public final class UpdateManager {
                             metadata.checksumUrl, metadata.apkUrl);
                     downloadFile(metadata.apkUrl, apk, callback);
                     verifyApk(apk, publishedChecksum);
-                    launchInstaller(apk, metadata.tag);
+                    try {
+                        launchInstaller(apk, metadata.tag);
+                    } catch (Exception installerFailure) {
+                        // PackageInstaller session itself failed
+                        // (OEM installer quirk, stale session): fall
+                        // back to the system installer UI over the
+                        // same verified bytes via FileProvider
+                        // (cache/updates/ is declared in
+                        // file_paths.xml). Install-over still
+                        // preserves data; Android shows its normal
+                        // confirmation. Only if this also fails is
+                        // the update reported as failed.
+                        android.util.Log.w("MukuyuUpdate",
+                                "PackageInstaller failed, falling back "
+                                        + "to system installer: "
+                                        + installerFailure.getMessage());
+                        launchSystemInstaller(apk);
+                    }
                     callbackOnMain(callback, new Result(metadata, false, null));
                 } catch (Throwable exception) {
                     // Throwable, not Exception: an Error here (e.g.
@@ -581,10 +619,10 @@ public final class UpdateManager {
         }
         PackageManager pm = context.getPackageManager();
         PackageInfo candidate = pm.getPackageArchiveInfo(apk.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES);
-        if (candidate == null || !context.getPackageName().equals(candidate.packageName)) throw new SecurityException("Downloaded APK package name is not this app.");
+        if (candidate == null || !context.getPackageName().equals(candidate.packageName)) throw new SecurityException("Downloaded APK package name is not this app (expected " + context.getPackageName() + ", got " + (candidate == null ? "unreadable APK" : candidate.packageName) + ").");
         PackageInfo installed = installedPackageInfo();
-        if (versionCode(candidate) <= versionCode(installed)) throw new SecurityException("Downloaded APK is not a newer version.");
-        if (!sameSigningCertificate(installed, candidate)) throw new SecurityException("Downloaded APK signing certificate does not match this app.");
+        if (versionCode(candidate) <= versionCode(installed)) throw new SecurityException("Downloaded APK is not a newer version (installed code " + versionCode(installed) + ", downloaded code " + versionCode(candidate) + "). Android cannot install an older/equal build over the existing app.");
+        if (!sameSigningCertificate(installed, candidate)) throw new SecurityException("Downloaded APK signing certificate does not match this app. Android cannot install over a differently-signed build; that installed build would have to be uninstalled first (which erases its local data).");
     }
 
     private boolean sameSigningCertificate(PackageInfo first, PackageInfo second) throws CertificateEncodingException {
@@ -666,6 +704,22 @@ public final class UpdateManager {
                 catch (Exception ignored) { }
             }
         }
+    }
+
+    private void launchSystemInstaller(File apk) {
+        Uri uri = FileProvider.getUriForFile(context,
+                context.getPackageName() + ".fileprovider", apk);
+        Intent intent = new Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri,
+                        "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        context.startActivity(intent);
+    }
+
+    /** Last PackageInstaller failure, for the Updates screen. */
+    public String getLastInstallError() {
+        return prefs.getString("last_install_error", null);
     }
 
     private static final class HttpResponse {
