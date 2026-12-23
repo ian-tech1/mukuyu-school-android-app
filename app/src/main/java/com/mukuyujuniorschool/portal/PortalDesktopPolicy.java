@@ -597,6 +597,28 @@ public final class PortalDesktopPolicy {
         return (int) Math.ceil(
                 desktopLayoutHeightPx(containerHeightPx, scale) * scale);
     }
+    /**
+     * Scale that makes the ACTUAL measured view size fill the
+     * container exactly, in physical pixels (density never enters:
+     * both sizes are already px). The assumed-target scale
+     * (container/1080) only fills when the view really measures
+     * the target size; device screenshots still showed a ~21%
+     * cream blank below the page, i.e. measured height differed
+     * from target (parent measure cap / insets / stale geometry).
+     * Deriving scale from the measured size guarantees
+     * measured * scale == container by construction, whatever
+     * capped the measure. Falls back to the assumed scale before
+     * first layout (measured <= 0).
+     */
+    public static float fillScaleForMeasuredPx(int containerPx,
+            int measuredPx, float assumedScale) {
+        if (containerPx <= 0 || measuredPx <= 0) return assumedScale;
+        return containerPx / (float) measuredPx;
+    }
+    /** Visual size after transform, rounded to nearest px. */
+    public static int visualSizePx(int measuredPx, float scale) {
+        return Math.round(measuredPx * scale);
+    }
     /** Offline drawer mirrors website: at most 320dp, never more
      *  than 88% of the screen (360dp filled a 360dp phone). */
     public static int offlineDrawerWidthDp(int screenWidthDp) {

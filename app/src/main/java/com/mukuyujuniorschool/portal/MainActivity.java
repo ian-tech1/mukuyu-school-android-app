@@ -387,6 +387,11 @@ public class MainActivity extends Activity {
         loadingOverlay = findViewById(R.id.loading_overlay);
         appRoot.setBackgroundColor(STABLE_BACKGROUND);
         webContainer.setBackgroundColor(STABLE_BACKGROUND);
+        // Forced desktop canvas is larger than the container and
+        // scaled down by transform; never clip it to the
+        // container's untransformed bounds (cream blank below).
+        webContainer.setClipChildren(false);
+        webContainer.setClipToPadding(false);
         portalWebView.setBackgroundColor(STABLE_BACKGROUND);
         loadingOverlay.setBackgroundColor(STABLE_BACKGROUND);
         offlinePanel.setBackgroundColor(STABLE_BACKGROUND);
@@ -2690,10 +2695,17 @@ public class MainActivity extends Activity {
         int targetW = PortalDesktopPolicy.desktopLayoutWidthPx();
         int targetH = PortalDesktopPolicy
                 .desktopLayoutHeightPx(containerH, scale);
+        if (params instanceof FrameLayout.LayoutParams) {
+            ((FrameLayout.LayoutParams) params).gravity =
+                    android.view.Gravity.TOP
+                            | android.view.Gravity.LEFT;
+        }
         // Only touch layout when geometry actually changes: calling
         // setLayoutParams every layout pass re-requested layout,
         // repainting/flashing and blocking the UI thread (ANR).
-        if (params.width != targetW || params.height != targetH) {
+        boolean layoutChanged = params.width != targetW
+                || params.height != targetH;
+        if (layoutChanged) {
             params.width = targetW;
             params.height = targetH;
             view.setLayoutParams(params);
@@ -2701,18 +2713,43 @@ public class MainActivity extends Activity {
         // Always pin pivot+scale: a conditional update left a
         // stale scaleY from an earlier geometry, so the scaled
         // page filled only the top half with cream below (video).
+        // Scale from the ACTUAL measured size, not the assumed
+        // target: screenshots still showed ~21% cream blank,
+        // proving measured height != target on device (parent
+        // measure cap/insets/stale geometry). Measured-derived
+        // scale makes visual height == container by construction.
         view.setPivotX(0f);
         view.setPivotY(0f);
-        if (Math.abs(view.getScaleX() - scale) > 0.001f) {
-            view.setScaleX(scale);
+        float scaleX = PortalDesktopPolicy.fillScaleForMeasuredPx(
+                containerW, view.getWidth(), scale);
+        float scaleY = PortalDesktopPolicy.fillScaleForMeasuredPx(
+                containerH, view.getHeight(), scale);
+        if (Math.abs(view.getScaleX() - scaleX) > 0.001f) {
+            view.setScaleX(scaleX);
         }
-        if (Math.abs(view.getScaleY() - scale) > 0.001f) {
-            view.setScaleY(scale);
+        if (Math.abs(view.getScaleY() - scaleY) > 0.001f) {
+            view.setScaleY(scaleY);
         }
-        if (params instanceof FrameLayout.LayoutParams) {
-            ((FrameLayout.LayoutParams) params).gravity =
-                    android.view.Gravity.TOP
-                            | android.view.Gravity.LEFT;
+        android.util.Log.i("MukuyuDesktop", "geometry container="
+                + containerW + "x" + containerH + " target="
+                + targetW + "x" + targetH + " measured="
+                + view.getWidth() + "x" + view.getHeight()
+                + " scaleX=" + scaleX + " scaleY=" + scaleY
+                + " visual=" + PortalDesktopPolicy.visualSizePx(
+                        view.getWidth(), scaleX) + "x"
+                + PortalDesktopPolicy.visualSizePx(
+                        view.getHeight(), scaleY));
+        if (layoutChanged) {
+            // Measured size is stale until the pending layout
+            // pass; re-derive scale once it lands (only touches
+            // scale if it actually differs, so no flash loop).
+            view.post(() -> {
+                if (!isFinishing() && !isDestroyed()
+                        && desktopLayoutForced
+                        && view == portalWebView) {
+                    applyForcedDesktopGeometry(view);
+                }
+            });
         }
         view.setInitialScale(100);
     }
@@ -2752,7 +2789,7 @@ public class MainActivity extends Activity {
             // Fill the whole canvas height like the website: a
             // short body left the bottom half cream/blank.
             + "html,body{min-height:100%!important;}"
-            + "body{min-height:100dvh;overflow-x:auto!important;}"
+            + "body{min-height:100dvh!important;overflow-x:auto!important;}"
             + "[role=dialog],dialog,.modal,.modal-dialog,[class*=modal],[class*=popover]{"
             + "box-sizing:border-box!important;max-width:calc(100vw - 24px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;overflow:auto!important;}"
             // Drawer like website (360 CSS px max, never most of
