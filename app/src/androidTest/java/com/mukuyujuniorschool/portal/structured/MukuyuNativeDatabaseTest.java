@@ -177,4 +177,27 @@ public final class MukuyuNativeDatabaseTest {
             context.deleteDatabase(name);
         }
     }
+
+    @Test
+    public void dueOutboxSkipsDependentsOfBlockedHead() {
+        // 600 dependents of one blocked op must not fill the fetch
+        // window and starve a later independent operation.
+        for (int i = 0; i < 602; i++) {
+            OutboxOperationEntity op = new OutboxOperationEntity();
+            op.operationId = "op_" + i; op.accountId = ACCOUNT;
+            op.schoolId = "sch_1"; op.seq = i + 1;
+            op.entity = "marks"; op.kind = "upsert";
+            op.entityKey = "k" + i; op.payloadJson = "{}";
+            op.state = i == 0 ? "blocked" : "pending";
+            op.dependsOn = (i > 0 && i < 601) ? "op_0" : null;
+            op.origin = "native";
+            op.clientCreatedAt = "2026-12-18T00:00:00.000Z";
+            op.updatedAt = op.clientCreatedAt;
+            assertTrue(db.syncDao().insertOutbox(op) != -1);
+        }
+        java.util.List<OutboxOperationEntity> due = db.syncDao()
+            .dueOutbox(ACCOUNT, "2026-12-19T00:00:00.000Z", 500);
+        assertEquals(1, due.size());
+        assertEquals("op_601", due.get(0).operationId);
+    }
 }
