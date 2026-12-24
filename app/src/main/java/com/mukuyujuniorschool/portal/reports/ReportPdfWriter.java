@@ -213,7 +213,13 @@ public final class ReportPdfWriter {
                 footnote.append(attendance);
             }
         }
-        card.footnote = footnote.toString();
+        // Pending disclosure travels with the sheet itself (preview,
+        // PDF, print, share): a card built from records still
+        // waiting to sync must say so on the page, not only in the
+        // app message that produced it. Family downloads/prints
+        // rely on this too.
+        card.footnote = footnoteWithPending(footnote.toString(),
+                bundle.hasPendingChanges);
         card.generatedAtLabel = bundle.generatedAtLabel == null
                 ? "" : bundle.generatedAtLabel;
         card.showPositions = bundle.branding.showPositions
@@ -271,6 +277,19 @@ public final class ReportPdfWriter {
         card.classReport = bundle.report;
         card.report = learner;
         return card;
+    }
+
+    /** Disclosure appended to the sheet footnote when pending. */
+    static final String PENDING_DISCLOSURE =
+            "Some records on this card are still waiting to sync, "
+                    + "so figures may change after syncing.";
+
+    static String footnoteWithPending(String footnote,
+                                      boolean hasPendingChanges) {
+        String base = footnote == null ? "" : footnote;
+        if (!hasPendingChanges) return base;
+        return base.isEmpty() ? PENDING_DISCLOSURE
+                : base + " \u00b7 " + PENDING_DISCLOSURE;
     }
 
     /**

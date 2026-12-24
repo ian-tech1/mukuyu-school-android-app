@@ -48,6 +48,13 @@ public final class ReportCardView extends ScrollView {
                                  String streamId, ReportOrder order);
         /** Learner search against the local database (name/admission). */
         void onLearnerSearch(String query);
+        /**
+         * Any selection/input that a preview or generated PDF was
+         * built from changed: the host must drop its preview bundle
+         * and generated file (and ignore in-flight results) so a
+         * stale sheet can never be shared/printed/downloaded.
+         */
+        void onSelectionChanged();
         void onPreview();
         /** Share/print/download the sheet currently previewed
          *  (generates its PDF first, then the file action). */
@@ -435,6 +442,31 @@ public final class ReportCardView extends ScrollView {
                 "Class teacher comment", false);
         commentField.setFilters(new android.text.InputFilter[]{
                 new android.text.InputFilter.LengthFilter(180)});
+        // Editing attendance/conduct makes a shown sheet stale too.
+        android.text.TextWatcher attendanceWatcher =
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence t, int a, int b, int c) { }
+                    @Override public void onTextChanged(
+                            CharSequence t, int a, int b, int c) { }
+                    @Override public void afterTextChanged(
+                            android.text.Editable t) {
+                        if (!binding) invalidateStale();
+                    }
+                };
+        daysPresentField.addTextChangedListener(attendanceWatcher);
+        daysExpectedField.addTextChangedListener(attendanceWatcher);
+        commentField.addTextChangedListener(attendanceWatcher);
+        conductSpinner.setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            android.widget.AdapterView<?> parent, View view,
+                            int position, long id) {
+                        if (!binding) invalidateStale();
+                    }
+                    @Override public void onNothingSelected(
+                            android.widget.AdapterView<?> parent) { }
+                });
         Button saveAttendance = PortalUi.primaryButton(context,
                 "Save attendance");
         saveAttendance.setOnClickListener(new OnClickListener() {
@@ -542,6 +574,16 @@ public final class ReportCardView extends ScrollView {
     }
 
     private void invalidateStale() {
+        if (previewCard.getVisibility() == View.VISIBLE) {
+            previewCard.setVisibility(View.GONE);
+            sheetPreview.clear();
+        }
+        setReportReady(false);
+        if (listener != null) listener.onSelectionChanged();
+    }
+
+    /** Hide any sheet preview (host-side invalidation, e.g. save). */
+    public void clearPreview() {
         if (previewCard.getVisibility() == View.VISIBLE) {
             previewCard.setVisibility(View.GONE);
             sheetPreview.clear();
@@ -718,6 +760,12 @@ public final class ReportCardView extends ScrollView {
         selectById(years, yearSpinner, defaultId);
     }
 
+    /** Preselect the school current year (still changeable). */
+    public void setYears(List<Option> options, String preselectId) {
+        fill(years, yearSpinner, "Select academic year", options,
+                preselectId);
+    }
+
     public void setTerms(List<Option> options) {
         setTerms(options, null);
     }
@@ -739,6 +787,23 @@ public final class ReportCardView extends ScrollView {
                 return;
             }
         }
+    }
+
+    /** Preselect the school current term (still changeable). */
+    public void setTerms(List<Option> options, String preselectId) {
+        fill(terms, termSpinner, "Select term", options, preselectId);
+    }
+
+    /** Spinner index for preselectId (0 = placeholder when absent). */
+    static int preselectIndex(List<Option> options, String preselectId) {
+        if (options == null || preselectId == null) return 0;
+        for (int i = 0; i < options.size(); i++) {
+            Option option = options.get(i);
+            if (option != null && preselectId.equals(option.id)) {
+                return i + 1;
+            }
+        }
+        return 0;
     }
 
     public void setGrades(List<Option> options) {
@@ -884,6 +949,11 @@ public final class ReportCardView extends ScrollView {
 
     private void fill(List<Option> target, Spinner spinner, String placeholder,
                       List<Option> options) {
+        fill(target, spinner, placeholder, options, null);
+    }
+
+    private void fill(List<Option> target, Spinner spinner, String placeholder,
+                      List<Option> options, String preselectId) {
         target.clear();
         List<Option> display = new ArrayList<Option>();
         display.add(new Option(null, placeholder));
@@ -894,7 +964,7 @@ public final class ReportCardView extends ScrollView {
         boolean wasBinding = binding;
         binding = true;
         spinner.setAdapter(PortalUi.spinnerAdapter(getContext(), display));
-        spinner.setSelection(0);
+        spinner.setSelection(preselectIndex(options, preselectId));
         binding = wasBinding;
     }
 
