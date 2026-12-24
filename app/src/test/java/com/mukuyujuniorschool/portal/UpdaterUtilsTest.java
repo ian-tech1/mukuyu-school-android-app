@@ -186,4 +186,117 @@ public class UpdaterUtilsTest {
                 "android-v2.0.330.1", now + 7L*24*60*60*1000,
                 "android-v2.0.330.1", now + 7L*24*60*60*1000, now));
     }
+
+    @Test public void pendingConfirmationGate() {
+        long now = 1_700_000_000_000L;
+        String tag = "android-v2.0.330.1";
+        // Unseen confirmation: no re-download every foreground.
+        assertFalse(UpdaterUtils.shouldAutoInstall(tag, "", 0L,
+                "", 0L, tag, now - 60_000L, now));
+        assertFalse(UpdaterUtils.shouldAutoInstall(tag, "", 0L,
+                "", 0L, tag, now - 5L*60*60*1000, now));
+        // After 6h the staged session may have expired: retry.
+        assertTrue(UpdaterUtils.shouldAutoInstall(tag, "", 0L,
+                "", 0L, tag, now - 7L*60*60*1000, now));
+        // Another tag / future stamp never blocks.
+        assertTrue(UpdaterUtils.shouldAutoInstall(
+                "android-v2.0.331.1", "", 0L, "", 0L, tag, now, now));
+        assertTrue(UpdaterUtils.shouldAutoInstall(tag, "", 0L,
+                "", 0L, tag, now + 86_400_000L, now));
+        long cooldown = UpdaterUtils.autoRetryDelayMs(
+                UpdaterUtils.AutoRetry.PENDING);
+        assertEquals(45L * 60L * 1000L, cooldown);
+        // Unseen confirmation: no re-download on every foreground
+        // inside the cooldown; re-offered at/after expiry.
+        assertFalse(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1",
+                "", 0L, "", 0L, "android-v2.0.330.1",
+                now - cooldown + 1L, now));
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1",
+                "", 0L, "", 0L, "android-v2.0.330.1",
+                now - cooldown, now));
+        // Pending stamp for another tag, or from the future
+        // (clock moved backwards), never blocks.
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.331.1",
+                "", 0L, "", 0L, "android-v2.0.330.1", now, now));
+        assertTrue(UpdaterUtils.shouldAutoInstall("android-v2.0.330.1",
+                "", 0L, "", 0L, "android-v2.0.330.1",
+                now + cooldown, now));
+        assertEquals(UpdaterUtils.AutoUpdateAction.WAIT,
+                UpdaterUtils.autoUpdateAction(true, false, true, true,
+                        "android-v2.0.330.1", "", 0L, "", 0L,
+                        "android-v2.0.330.1", now - 1000L, "", now));
+        // Manual tap bypasses the pending cooldown entirely.
+        assertTrue(UpdaterUtils.manualUpdateOffered(true, true));
+    }
+    @Test public void fallbackCopyIsUniquePerAttempt() {
+        String first = UpdaterUtils.fallbackApkFileName(
+                "android-v2.0.330.1", "111-aaa");
+        String second = UpdaterUtils.fallbackApkFileName(
+                "android-v2.0.330.1", "222-bbb");
+        assertEquals("fallback-android-v2.0.330.1-111-aaa.apk", first);
+        assertFalse(first.equals(second));
+        assertFalse(first.equals("latest.apk"));
+        // Hostile/odd tag or token cannot escape the directory.
+        assertEquals("fallback-..-..-evil-x.apk",
+                UpdaterUtils.fallbackApkFileName("../../evil", "x"));
+        assertEquals("fallback-update-attempt.apk",
+                UpdaterUtils.fallbackApkFileName(null, null));
+        long now = 1_700_000_000_000L;
+        long day = 24L * 60L * 60L * 1000L;
+        assertTrue(UpdaterUtils.isStaleFallbackApk(first,
+                now - day - 1L, now));
+        assertFalse(UpdaterUtils.isStaleFallbackApk(first,
+                now - day, now));
+        assertFalse(UpdaterUtils.isStaleFallbackApk("latest.apk",
+                now - 30L * day, now));
+        assertFalse(UpdaterUtils.isStaleFallbackApk(first,
+                now + day, now));
+    }
+    @Test public void confirmChannelIsSeparateHighImportanceId() {
+        // Must not reuse UpdateManager's IMPORTANCE_DEFAULT
+        // "app_updates" channel: Android ignores importance
+        // changes on an existing channel.
+        assertEquals("app_update_confirm",
+                InstallResultReceiver.CHANNEL_ID);
+    }
+    @Test public void fallbackCopiesAreCappedNotJustAged() {
+        long now = 1_700_000_000_000L;
+        String copy = "fallback-android-v2.0.330.1-111-aaa.apk";
+        // Newest existing copy kept (installer may be reading
+        // it); every older copy pruned even when minutes old, so
+        // a fallback re-offered each pending cooldown cannot
+        // accumulate a copy per attempt for a day.
+        assertFalse(UpdaterUtils.shouldPruneFallbackApk(
+                copy, now - 60_000L, now, 0));
+        assertTrue(UpdaterUtils.shouldPruneFallbackApk(
+                copy, now - 60_000L, now, 1));
+        assertTrue(UpdaterUtils.shouldPruneFallbackApk(
+                copy, now - 60_000L, now, 5));
+        // Stale newest copy still pruned; non-fallback files
+        // (shared latest.apk) never touched at any rank/age.
+        assertTrue(UpdaterUtils.shouldPruneFallbackApk(
+                copy, now - 25L * 60 * 60 * 1000, now, 0));
+        assertFalse(UpdaterUtils.shouldPruneFallbackApk(
+                "latest.apk", now - 30L * 24 * 60 * 60 * 1000,
+                now, 3));
+        assertTrue(UpdaterUtils.isFallbackApk(copy));
+        assertFalse(UpdaterUtils.isFallbackApk("latest.apk"));
+        assertFalse(UpdaterUtils.isFallbackApk(null));
+    }
+    @Test public void updateNotificationIdsAreDistinct() {
+        // Permission ask / fallback tap targets must not replace
+        // the pending-confirmation notification (or each other).
+        assertEquals(4108, InstallResultReceiver.NOTIFICATION_ID);
+        assertEquals(4109,
+                InstallResultReceiver.PERMISSION_NOTIFICATION_ID);
+        assertEquals(4110,
+                InstallResultReceiver.FALLBACK_NOTIFICATION_ID);
+    }
+    @Test public void retryableInstallFailures() {
+        assertTrue(UpdaterUtils.installFailureIsRetryable(4));
+        assertTrue(UpdaterUtils.installFailureIsRetryable(6));
+        assertFalse(UpdaterUtils.installFailureIsRetryable(3));
+        assertFalse(UpdaterUtils.installFailureIsRetryable(5));
+        assertFalse(UpdaterUtils.installFailureIsRetryable(1));
+    }
 }

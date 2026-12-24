@@ -820,4 +820,48 @@ public final class PortalDesktopPolicyTest {
         assertTrue(script.contains("insertBefore"));
         assertTrue(script.contains("MutationObserver"));
     }
+
+    @Test
+    public void watchdogForceHidesOnlyMeaningfulAfterExpiry() {
+        // Meaningful DOM + lost visual callback: bounded, not forever.
+        assertFalse(PortalDesktopPolicy
+                .shouldForceHideLoadingOverlay(39, 500, 200));
+        assertTrue(PortalDesktopPolicy
+                .shouldForceHideLoadingOverlay(40, 500, 200));
+        // Still blank at expiry: honest panel path, never force-hide.
+        assertFalse(PortalDesktopPolicy
+                .shouldForceHideLoadingOverlay(40, 0, 3));
+        assertFalse(PortalDesktopPolicy
+                .shouldForceHideLoadingOverlay(100, 19, 20));
+    }
+
+    @Test
+    public void bottomInsetCoversKeyboardAndNavBar() {
+        assertEquals(48, PortalDesktopPolicy.bottomInsetPx(48, 0));
+        assertEquals(720, PortalDesktopPolicy.bottomInsetPx(48, 720));
+        assertEquals(48, PortalDesktopPolicy.bottomInsetPx(48, 20));
+        assertEquals(0, PortalDesktopPolicy.bottomInsetPx(-1, -5));
+    }
+
+    @Test
+    public void onlineScriptsGateObserversOnAddedNodes() {
+        // Video: added-node inspection, no whole-document rescan
+        // per mutation batch; guarded attribute writes.
+        String video = PortalDesktopPolicy.videoInlineScript();
+        assertTrue(video.contains("addedNodes"));
+        assertTrue(video.contains("hasAttribute('playsinline')"));
+        // Drawer tab: only Settings-bearing mutations schedule the
+        // scan (drawer closed must not scan every 800ms forever).
+        String drawer = PortalDesktopPolicy
+                .updatesDrawerTabScript("\"cap-123\"");
+        assertTrue(drawer.contains("addedNodes"));
+        assertTrue(drawer.contains("indexOf('Settings')"));
+        // Login: per-form centering, re-runnable after SPA logout,
+        // no permanent one-shot flag.
+        String login = PortalDesktopPolicy
+                .loginFormVisibilityScript();
+        assertTrue(login.contains("mukuyuCentered"));
+        assertTrue(login.contains("addedNodes"));
+        assertFalse(login.contains("__mukuyuLoginCentered"));
+    }
 }

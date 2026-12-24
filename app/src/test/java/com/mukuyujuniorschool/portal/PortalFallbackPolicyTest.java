@@ -58,6 +58,21 @@ public final class PortalFallbackPolicyTest {
                 PortalFallbackPolicy.kindForHttpStatus(403));
         assertEquals(PortalFallbackPolicy.FailureKind.HTTP_OTHER,
                 PortalFallbackPolicy.kindForHttpStatus(503));
+        // Client errors: no retry of the same address, no
+        // auto-open offline over a wrong/removed page.
+        assertEquals(PortalFallbackPolicy.FailureKind.HTTP_CLIENT,
+                PortalFallbackPolicy.kindForHttpStatus(404));
+        assertEquals(PortalFallbackPolicy.FailureKind.HTTP_CLIENT,
+                PortalFallbackPolicy.kindForHttpStatus(410));
+        assertEquals(PortalFallbackPolicy.Action.SHOW_PANEL,
+                PortalFallbackPolicy.decide(
+                        PortalFallbackPolicy.FailureKind.HTTP_CLIENT,
+                        false, true, true, true));
+        // Timeout / rate-limit stay retryable.
+        assertEquals(PortalFallbackPolicy.FailureKind.HTTP_OTHER,
+                PortalFallbackPolicy.kindForHttpStatus(408));
+        assertEquals(PortalFallbackPolicy.FailureKind.HTTP_OTHER,
+                PortalFallbackPolicy.kindForHttpStatus(429));
     }
 
     @Test
