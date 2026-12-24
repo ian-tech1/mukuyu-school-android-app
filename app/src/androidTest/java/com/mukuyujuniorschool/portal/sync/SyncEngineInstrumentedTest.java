@@ -1014,4 +1014,24 @@ public final class SyncEngineInstrumentedTest {
         assertEquals("EPOCH_CHANGED", outcome.errorCode);
         assertFalse(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
     }
+
+    private void insertOp(String id, long seq, String state, String dependsOn) {
+        execSql("INSERT INTO outbox_operations (operation_id, account_id,"
+                + " school_id, seq, entity, kind, entity_key, payload_json,"
+                + " depends_on, state, attempts, origin, client_created_at,"
+                + " updated_at) VALUES (?, ?, '', ?, 'marks', 'upsert',"
+                + " 'lrn_1|sub_1', '{\"score\":1}', ?, ?, 0, 'test',"
+                + " '2026-12-24T00:00:00.000Z', '2026-12-24T00:00:00.000Z')",
+                id, ACCOUNT, seq, dependsOn, state);
+    }
+
+    private int countSql(String sql, Object... args) {
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(sql, args);
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : -1;
+        } finally {
+            cursor.close();
+        }
+    }
 }
