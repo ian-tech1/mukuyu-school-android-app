@@ -171,7 +171,7 @@ public final class ReportRepository {
             throw new IllegalArgumentException("Choose a learner for the report.");
         }
         LearnerEntity learner = db.learnerDao().learner(accountId, learnerId.trim());
-        if (learner == null || !isActive(learner)) {
+        if (learner == null) {
             throw new ReportUnavailableException(
                     "That learner is not saved on this device, so a report "
                             + "card cannot be generated. Sync first, then try again.");
@@ -193,6 +193,14 @@ public final class ReportRepository {
                 placement == null ? null : placement[1],
                 learner.gradeId, learner.streamId,
                 isActiveYear(period.yearId));
+        if (!isActive(learner)
+                && (isActiveYear(period.yearId) || placement == null)) {
+            // Currently-inactive learners keep historical reports
+            // only via a synced placement for that past year.
+            throw new ReportUnavailableException(
+                    "That learner is not active in the selected year, "
+                            + "so a report card cannot be generated.");
+        }
         if (resolved == null) {
             throw new ReportUnavailableException(
                     "The class " + learner.fullName + " was in for the "
@@ -446,9 +454,13 @@ public final class ReportRepository {
         try {
             while (cursor.moveToNext()) {
                 String status = cursor.getString(6);
-                if (!isActiveStatus(status)) continue;
                 String learnerId = cursor.getString(0);
                 String[] placement = placements.get(learnerId);
+                // Historical cohort includes learners inactive today
+                // when a placement proves they were in this year;
+                // active-year cohort stays active-only.
+                if (!isActiveStatus(status)
+                        && (activeYear || placement == null)) continue;
                 // Same resolution as the individual target: a
                 // complete placement wins, the current class only
                 // in the proved active year, and a partial or
@@ -484,7 +496,7 @@ public final class ReportRepository {
         }
         if (cohort.isEmpty()) {
             throw new ReportUnavailableException(
-                    "No active learners for this grade are saved on this device yet.");
+                    "No learners for this grade and year are saved on this device yet.");
         }
         if (opts.expectedStreamRosterCount != null
                 && opts.expectedStreamRosterCount.intValue() != streamRoster) {

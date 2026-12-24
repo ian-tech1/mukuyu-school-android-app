@@ -150,6 +150,7 @@ public final class ReportsModule implements ShellTabModule {
         private int generationToken;
         private File generatedFile;
         private String generatedTitle;
+        private boolean generatedPending;
         /** Descriptive Downloads name; working file is opaque. */
         private String generatedDisplayName;
         private ReportRepository.Bundle previewBundle;
@@ -650,6 +651,7 @@ public final class ReportsModule implements ShellTabModule {
                     generatedDisplayName = ReportFileActions
                             .sanitiseFileName(fileStem + ".pdf");
                     generatedTitle = title + " - " + generated.periodLabel;
+                    generatedPending = generated.hasPendingChanges;
                     view.setReportReady(true);
                     StringBuilder message = new StringBuilder();
                     message.append("Report card ready: ")
@@ -732,6 +734,7 @@ public final class ReportsModule implements ShellTabModule {
                     generatedDisplayName = ReportFileActions
                             .sanitiseFileName(fileStem + ".pdf");
                     generatedTitle = title;
+                    generatedPending = bundle.hasPendingChanges;
                     view.setReportReady(true);
                     action.run();
                 }
@@ -780,8 +783,17 @@ public final class ReportsModule implements ShellTabModule {
                             + "or Save to Downloads instead.");
         }
 
+        private void notePending(String action) {
+            if (generatedPending) {
+                view.showMessage(action + " Note: some records on "
+                        + "this card are still waiting to sync, so "
+                        + "figures may change after syncing.");
+            }
+        }
+
         @Override public void onShare() {
             if (!requireGenerated()) return;
+            notePending("Sharing report card.");
             start(ReportFileActions.shareIntent(
                     shell.context, generatedFile, generatedTitle),
                     "Sharing is not available on this device.");
@@ -789,6 +801,7 @@ public final class ReportsModule implements ShellTabModule {
 
         @Override public void onPrint() {
             if (!requireGenerated()) return;
+            notePending("Printing report card.");
             try {
                 ReportFileActions.print(
                         shell.context, generatedFile, generatedTitle);
@@ -831,7 +844,11 @@ public final class ReportsModule implements ShellTabModule {
                 @Override public void onDone(Boolean value) {
                     view.showMessage("Saved to Downloads/"
                             + ReportFileActions.DOWNLOADS_SUBFOLDER + "/"
-                            + name + ".");
+                            + name + "."
+                            + (generatedPending
+                            ? " Note: some records on this card are "
+                            + "still waiting to sync, so figures may "
+                            + "change after syncing." : ""));
                 }
             });
         }

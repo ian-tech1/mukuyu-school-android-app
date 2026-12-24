@@ -960,9 +960,11 @@ public final class ReportCardLayout {
             pen.color = ReportCardSpec.INK;
             // Fitted on one line so attendance/conduct/generated
             // text is never truncated to a first wrapped line.
+            // Minimum 5pt: pending/attendance disclosure must stay
+            // legible even when spotlight+previous+attendance stack.
             drawFitted(pen, footnote, 8,
                     tableY + 6 + row.subjects.size() * rowHeight + 3.2,
-                    tableWidth, 6.5, 3.2, "italic");
+                    tableWidth, 6.5, 5.0, "italic");
         }
         double foot = tableY + 6 + row.subjects.size() * rowHeight
                 + 2 + extraHeight;
