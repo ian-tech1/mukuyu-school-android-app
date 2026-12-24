@@ -2861,12 +2861,14 @@ final class ParityScreens {
                 new android.widget.CheckBox[1];
         final EditText[] blankRowsField = new EditText[1];
         final Runnable[] refreshRoster = new Runnable[1];
+        final Button[] downloadButtons = new Button[2];
         refreshRoster[0] = new Runnable() {
             @Override public void run() {
                 ShellSelection selection = host.selection;
                 if (selection.gradeId == null
                         || selection.streamId == null) {
                     rosterLine.setText("Choose grade and stream.");
+                    setMarkListDownloadsEnabled(downloadButtons, false);
                     return;
                 }
                 final String gradeId = selection.gradeId;
@@ -2874,10 +2876,14 @@ final class ParityScreens {
                 loadDb(status, database -> database.learnerDao()
                                 .activeClassRosterCount(host.accountId, gradeId,
                                         streamId),
-                        count -> rosterLine.setText(count
+                        count -> {
+                            rosterLine.setText(count
                                 + " learner(s) in this stream will be "
                                 + "included. Long lists automatically "
-                                + "continue on additional PDF pages."));
+                                + "continue on additional PDF pages.");
+                            setMarkListDownloadsEnabled(
+                                    downloadButtons, count > 0);
+                        }));
             }
         };
         column.addView(picker("marklists", refreshRoster[0],
@@ -2921,6 +2927,7 @@ final class ParityScreens {
         column.addView(status);
         Button downloadPdf = PortalUi.downloadButton(host,
                 "Download PDF mark list", BrandTokens.DOWNLOAD_ROSE);
+        downloadButtons[0] = downloadPdf;
         downloadPdf.setOnClickListener(view -> downloadMarkList(status,
                 subjectOptions, subjectSpinner[0], orientationSpinner[0],
                 includeMarks[0], blankRowsField[0], true));
@@ -2928,6 +2935,8 @@ final class ParityScreens {
         Button downloadExcel = PortalUi.downloadButton(host,
                 "Download Excel workbook (.xlsx)",
                 BrandTokens.DOWNLOAD_BLUE);
+        downloadButtons[1] = downloadExcel;
+        setMarkListDownloadsEnabled(downloadButtons, false);
         downloadExcel.setOnClickListener(view -> downloadMarkList(status,
                 subjectOptions, subjectSpinner[0], orientationSpinner[0],
                 includeMarks[0], blankRowsField[0], false));
@@ -2959,6 +2968,15 @@ final class ParityScreens {
         }
         refreshRoster[0].run();
         return host.scroll(column);
+    }
+
+    private static void setMarkListDownloadsEnabled(
+            Button[] buttons, boolean enabled) {
+        for (Button button : buttons) {
+            if (button == null) continue;
+            button.setEnabled(enabled);
+            button.setAlpha(enabled ? 1f : 0.5f);
+        }
     }
 
     private void downloadMarkList(final TextView status,

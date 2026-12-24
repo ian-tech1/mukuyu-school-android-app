@@ -3514,6 +3514,16 @@ public final class NativeShellActivity extends Activity {
     /** Portal footer sign-out: clears the offline session only;
      *  enrolment, records and pending work are preserved. */
     private void signOutOffline() {
+        // Generated report PDFs hold learner data: purge working
+        // cache on sign-out (records/pending work preserved).
+        final android.content.Context appContext =
+                getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                com.mukuyujuniorschool.portal.reports
+                        .ReportFileActions.purgeReportCache(appContext);
+            }
+        }, "report-cache-purge").start();
         try {
             new com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager(
                     new com.mukuyujuniorschool.portal.offlineauth
