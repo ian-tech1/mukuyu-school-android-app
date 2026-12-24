@@ -58,6 +58,18 @@ public final class ReportCardViewPolicyTest {
     }
 
     @Test
+    public void currentPeriodPreselectIndex() {
+        List<ReportCardView.Option> years = Arrays.asList(
+                option("y2025", "2025"), option("y2026", "2026"));
+        // Placeholder is index 0; preselected option follows it.
+        assertEquals(2, ReportCardView.preselectIndex(years, "y2026"));
+        assertEquals(1, ReportCardView.preselectIndex(years, "y2025"));
+        assertEquals(0, ReportCardView.preselectIndex(years, "gone"));
+        assertEquals(0, ReportCardView.preselectIndex(years, null));
+        assertEquals(0, ReportCardView.preselectIndex(null, "y2026"));
+    }
+
+    @Test
     public void allPageOrdersExposed() {
         assertEquals(4, ReportOrder.values().length);
         assertEquals(ReportOrder.ADMISSION_NUMBER,

@@ -1,6 +1,7 @@
 package com.mukuyujuniorschool.portal.reports;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import org.junit.Test;
@@ -38,6 +39,46 @@ public final class ReportFileActionsTest {
         assertEquals("application/octet-stream",
                 ReportFileActions.mimeForFile(new File("notes.txt")));
     }
+    @Test public void workingNameIsOpaqueAndUniquePerToken() {
+        String a = ReportFileActions.opaqueWorkingName(".pdf", "abc-123");
+        String b = ReportFileActions.opaqueWorkingName(".pdf", "def-456");
+        assertEquals("report-abc-123.pdf", a);
+        assertFalse(a.equals(b));
+        // Extension follows the requested type; junk tokens sanitise.
+        assertEquals("report-abc.csv",
+                ReportFileActions.opaqueWorkingName("csv", "a/b c"));
+        assertTrue(ReportFileActions.opaqueWorkingName(null, null)
+                .endsWith(".pdf"));
+    }
+    @Test public void sweepDeletesOnlyExpiredFiles() throws Exception {
+        File dir = java.nio.file.Files.createTempDirectory(
+                "report-sweep").toFile();
+        try {
+            File old = new File(dir, "report-old.pdf");
+            File fresh = new File(dir, "report-fresh.pdf");
+            File sub = new File(dir, "keep");
+            assertTrue(old.createNewFile());
+            assertTrue(fresh.createNewFile());
+            assertTrue(sub.mkdir());
+            long now = System.currentTimeMillis();
+            assertTrue(old.setLastModified(now - 48L * 60 * 60 * 1000));
+            assertTrue(fresh.setLastModified(now));
+            int deleted = ReportFileActions.sweepDirectory(
+                    dir, now - ReportFileActions.REPORT_CACHE_TTL_MS);
+            assertEquals(1, deleted);
+            assertFalse(old.exists());
+            assertTrue(fresh.exists());
+            assertTrue(sub.exists());
+            // Purge cutoff removes the rest, still sparing dirs.
+            assertEquals(1, ReportFileActions.sweepDirectory(
+                    dir, Long.MAX_VALUE));
+            assertFalse(fresh.exists());
+            assertTrue(sub.exists());
+        } finally {
+            new File(dir, "keep").delete();
+            dir.delete();
+        }
+    }
     @Test public void printPageRangesExpandClampAndDedupe() {
         assertEquals(java.util.Arrays.asList(0, 2, 3),
                 ReportFileActions.selectedPages(
@@ -49,5 +90,19 @@ public final class ReportFileActionsTest {
         assertTrue(ReportFileActions.selectedPages(null, 10).isEmpty());
         assertTrue(ReportFileActions.selectedPages(
                 new int[][]{{0, 1}}, 0).isEmpty());
+    }
+
+    @Test public void pendingDisclosureTravelsWithSheetFootnote() {
+        assertEquals("Attendance 18/20",
+                ReportPdfWriter.footnoteWithPending("Attendance 18/20", false));
+        assertEquals(ReportPdfWriter.PENDING_DISCLOSURE,
+                ReportPdfWriter.footnoteWithPending("", true));
+        assertEquals(ReportPdfWriter.PENDING_DISCLOSURE,
+                ReportPdfWriter.footnoteWithPending(null, true));
+        String combined = ReportPdfWriter.footnoteWithPending(
+                "Attendance 18/20", true);
+        assertTrue(combined.startsWith("Attendance 18/20"));
+        assertTrue(combined.contains("waiting to sync"));
+        assertEquals("", ReportPdfWriter.footnoteWithPending(null, false));
     }
 }
