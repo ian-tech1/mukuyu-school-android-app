@@ -8,6 +8,8 @@ import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.view.GestureDetector;
 import android.view.MotionEvent;
@@ -20,17 +22,71 @@ import android.widget.TextView;
 import android.widget.Toast;
 import com.mukuyujuniorschool.portal.shell.BrandTokens;
 import com.mukuyujuniorschool.portal.shell.PortalUi;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 
+/**
+ * PDF viewer. Opening the document and rendering pages happen on a
+ * single background executor: {@link PdfRenderer} is not thread-safe,
+ * so the renderer and its file descriptor are only ever touched on
+ * that one thread (open, page renders, and the final close queued by
+ * {@link #onDestroy()}). The main thread only swaps finished bitmaps
+ * into the ImageView.
+ *
+ * <p>Every request takes a fresh generation token. A render that
+ * finishes after a newer request (rapid next/previous) or after
+ * destroy is stale: its bitmap is recycled and never displayed.
+ */
 public class PdfViewerActivity extends Activity {
     private static final long MAX_PAGE_BITMAP_PIXELS = 6_000_000L;
+
+    /**
+     * Monotonic request tokens. {@link #next()} supersedes every
+     * earlier token; {@link #invalidate()} (destroy) supersedes all.
+     * Pure logic, unit-tested without Android.
+     */
+    static final class GenerationGate {
+        private final AtomicInteger current = new AtomicInteger();
+
+        int next() {
+            return current.incrementAndGet();
+        }
+
+        void invalidate() {
+            current.incrementAndGet();
+        }
+
+        boolean isCurrent(int token) {
+            return token == current.get();
+        }
+    }
+
+    private final GenerationGate generations = new GenerationGate();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(runnable -> {
+        Thread thread = new Thread(runnable, "pdf-viewer");
+        thread.setDaemon(true);
+        return thread;
+    });
+
+    // Executor-thread only: never read or written on the main thread.
     private ParcelFileDescriptor fileDescriptor;
     private PdfRenderer renderer;
+
+    // Main-thread only.
     private Bitmap currentBitmap;
     private ImageView pageImage;
     private TextView pageLabel;
     private Button previousButton;
     private Button nextButton;
+    private View loadingView;
+    private int pageCount = -1;
     private int pageIndex;
+    private int displayedPageIndex = -1;
+    private boolean loading;
+    private boolean destroyed;
     private float zoom = 1f;
     private boolean panning;
     private float lastTouchX;
@@ -62,7 +118,9 @@ public class PdfViewerActivity extends Activity {
         pageLabel = findViewById(R.id.pdf_page_label);
         previousButton = findViewById(R.id.pdf_previous);
         nextButton = findViewById(R.id.pdf_next);
+        loadingView = findViewById(R.id.pdf_loading);
         PortalUi.restyleText(pageLabel, 14, 600, BrandTokens.NAVY, false);
+        PortalUi.restyleText(findViewById(R.id.pdf_loading_label), 14, 600, BrandTokens.NAVY, false);
         PortalUi.restyleButton(previousButton, false);
         PortalUi.restyleButton(nextButton, false);
         previousButton.setTextSize(12);
@@ -75,14 +133,160 @@ public class PdfViewerActivity extends Activity {
             showFailure();
             return;
         }
+        int token = generations.next();
+        setLoading(true);
+        int availableWidth = availableWidth();
+        try {
+            executor.execute(() -> openDocument(uri, token, availableWidth));
+        } catch (RejectedExecutionException rejected) {
+            setLoading(false);
+            showFailure();
+        }
+    }
+
+    private int availableWidth() {
+        return Math.max(320, getResources().getDisplayMetrics().widthPixels - 24);
+    }
+
+    /** Executor thread: open the document, then render page 0. */
+    private void openDocument(Uri uri, int token, int availableWidth) {
+        boolean opened = false;
+        int count = -1;
         try {
             fileDescriptor = getContentResolver().openFileDescriptor(uri, "r");
             if (fileDescriptor == null) throw new IllegalStateException("Document cannot be opened");
             renderer = new PdfRenderer(fileDescriptor);
-            showPage(0);
-        } catch (Exception exception) {
-            showFailure();
+            opened = true;
+            if (!generations.isCurrent(token)) return;
+            count = renderer.getPageCount();
+            Bitmap bitmap = renderPage(0, availableWidth);
+            deliverPage(token, 0, count, bitmap);
+        } catch (Exception | OutOfMemoryError failure) {
+            deliverFailure(token, !opened, count);
         }
+    }
+
+    /** Executor thread: render one page of the open document. */
+    private void renderRequestedPage(int index, int token, int availableWidth) {
+        if (!generations.isCurrent(token)) return;
+        int count = -1;
+        try {
+            if (renderer == null) throw new IllegalStateException("Document is not open");
+            count = renderer.getPageCount();
+            Bitmap bitmap = renderPage(index, availableWidth);
+            deliverPage(token, index, count, bitmap);
+        } catch (Exception | OutOfMemoryError failure) {
+            deliverFailure(token, false, count);
+        }
+    }
+
+    /**
+     * Executor thread only. Renders into a fresh bitmap; on failure
+     * the partial bitmap is recycled before rethrowing.
+     */
+    private Bitmap renderPage(int index, int availableWidth) {
+        PdfRenderer.Page page = null;
+        Bitmap bitmap = null;
+        try {
+            page = renderer.openPage(index);
+            // Render at up to twice display width so pinch zoom
+            // stays sharp (pixel cap below still applies).
+            float scale = Math.min(3.0f, (float) (availableWidth * 2) / page.getWidth());
+            double sourcePixels = (double) page.getWidth() * page.getHeight();
+            double renderedPixels = sourcePixels * scale * scale;
+            if (renderedPixels > MAX_PAGE_BITMAP_PIXELS) {
+                scale *= (float) Math.sqrt(MAX_PAGE_BITMAP_PIXELS / renderedPixels);
+            }
+            int width = Math.max(1, Math.round(page.getWidth() * scale));
+            int height = Math.max(1, Math.round(page.getHeight() * scale));
+            bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+            bitmap.eraseColor(Color.WHITE);
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
+            Bitmap finished = bitmap;
+            bitmap = null;
+            return finished;
+        } finally {
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
+            if (page != null) page.close();
+        }
+    }
+
+    /**
+     * Executor thread: hand a finished page to the main thread. If
+     * the request was superseded (or the activity destroyed) while
+     * rendering, recycle the bitmap here instead of showing it.
+     */
+    private void deliverPage(int token, int index, int count, Bitmap bitmap) {
+        if (!generations.isCurrent(token)) {
+            if (!bitmap.isRecycled()) bitmap.recycle();
+            return;
+        }
+        mainHandler.post(() -> {
+            if (destroyed || !generations.isCurrent(token)) {
+                if (!bitmap.isRecycled()) bitmap.recycle();
+                return;
+            }
+            pageCount = count;
+            pageIndex = index;
+            displayedPageIndex = index;
+            Bitmap replaced = currentBitmap;
+            currentBitmap = bitmap;
+            pageImage.setImageBitmap(currentBitmap);
+            // Recycle the replaced bitmap only after the swap, so the
+            // displayed bitmap is never the recycled one.
+            if (replaced != null && replaced != bitmap && !replaced.isRecycled()) {
+                replaced.recycle();
+            }
+            setZoom(1f);
+            pageLabel.setText("Page " + (index + 1) + " of " + count
+                    + " · pinch to zoom");
+            setLoading(false);
+        });
+    }
+
+    /** Executor thread: report a failure on the main thread. */
+    private void deliverFailure(int token, boolean openFailure, int count) {
+        mainHandler.post(() -> {
+            if (destroyed || !generations.isCurrent(token)) return;
+            if (count >= 0) pageCount = count;
+            setLoading(false);
+            if (openFailure) {
+                showFailure();
+                return;
+            }
+            pageIndex = displayedPageIndex;
+            if (displayedPageIndex < 0 && pageCount > 0) {
+                pageLabel.setText("Page – of " + pageCount + " · pinch to zoom");
+            }
+            updateControls();
+            Toast.makeText(this, "This PDF page could not be displayed.", Toast.LENGTH_LONG).show();
+        });
+    }
+
+    private void showPage(int requestedIndex) {
+        if (destroyed || pageCount < 0
+                || requestedIndex < 0 || requestedIndex >= pageCount) return;
+        int token = generations.next();
+        pageIndex = requestedIndex;
+        setLoading(true);
+        int availableWidth = availableWidth();
+        try {
+            executor.execute(() -> renderRequestedPage(requestedIndex, token, availableWidth));
+        } catch (RejectedExecutionException rejected) {
+            pageIndex = displayedPageIndex;
+            setLoading(false);
+        }
+    }
+
+    private void setLoading(boolean isLoading) {
+        loading = isLoading;
+        loadingView.setVisibility(isLoading ? View.VISIBLE : View.GONE);
+        updateControls();
+    }
+
+    private void updateControls() {
+        previousButton.setEnabled(!loading && pageCount > 0 && pageIndex > 0);
+        nextButton.setEnabled(!loading && pageCount > 0 && pageIndex + 1 < pageCount);
     }
 
     /**
@@ -178,41 +382,6 @@ public class PdfViewerActivity extends Activity {
                 Math.min(maxY, pageImage.getTranslationY())));
     }
 
-    private void showPage(int requestedIndex) {
-        if (renderer == null || requestedIndex < 0 || requestedIndex >= renderer.getPageCount()) return;
-        pageIndex = requestedIndex;
-        PdfRenderer.Page page = null;
-        try {
-            page = renderer.openPage(pageIndex);
-            int availableWidth = Math.max(320, getResources().getDisplayMetrics().widthPixels - 24);
-            // Render at up to twice display width so pinch zoom
-            // stays sharp (pixel cap below still applies).
-            float scale = Math.min(3.0f, (float) (availableWidth * 2) / page.getWidth());
-            double sourcePixels = (double) page.getWidth() * page.getHeight();
-            double renderedPixels = sourcePixels * scale * scale;
-            if (renderedPixels > MAX_PAGE_BITMAP_PIXELS) {
-                scale *= (float) Math.sqrt(MAX_PAGE_BITMAP_PIXELS / renderedPixels);
-            }
-            int width = Math.max(1, Math.round(page.getWidth() * scale));
-            int height = Math.max(1, Math.round(page.getHeight() * scale));
-            Bitmap nextBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-            nextBitmap.eraseColor(Color.WHITE);
-            page.render(nextBitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
-            if (currentBitmap != null && !currentBitmap.isRecycled()) currentBitmap.recycle();
-            currentBitmap = nextBitmap;
-            pageImage.setImageBitmap(currentBitmap);
-            setZoom(1f);
-            pageLabel.setText("Page " + (pageIndex + 1) + " of " + renderer.getPageCount()
-                    + " · pinch to zoom");
-            previousButton.setEnabled(pageIndex > 0);
-            nextButton.setEnabled(pageIndex + 1 < renderer.getPageCount());
-        } catch (Exception exception) {
-            Toast.makeText(this, "This PDF page could not be displayed.", Toast.LENGTH_LONG).show();
-        } finally {
-            if (page != null) page.close();
-        }
-    }
-
     private void showFailure() {
         Toast.makeText(this, "This PDF could not be opened. Try another PDF viewer.", Toast.LENGTH_LONG).show();
         finish();
@@ -220,11 +389,35 @@ public class PdfViewerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (currentBitmap != null && !currentBitmap.isRecycled()) currentBitmap.recycle();
-        if (renderer != null) renderer.close();
-        if (fileDescriptor != null) {
-            try { fileDescriptor.close(); } catch (Exception ignored) { }
+        destroyed = true;
+        // Any in-flight or queued render is now stale: queued tasks
+        // skip, a finishing render recycles its bitmap, and a page
+        // already posted to the main thread is recycled there.
+        generations.invalidate();
+        if (currentBitmap != null) {
+            pageImage.setImageBitmap(null);
+            if (!currentBitmap.isRecycled()) currentBitmap.recycle();
+            currentBitmap = null;
         }
+        // Close on the executor, after any pending render, since the
+        // renderer/descriptor may only be touched on that thread.
+        // shutdown() still runs already-queued tasks.
+        try {
+            executor.execute(() -> {
+                if (renderer != null) {
+                    renderer.close();
+                    renderer = null;
+                }
+                if (fileDescriptor != null) {
+                    try { fileDescriptor.close(); } catch (Exception ignored) { }
+                    fileDescriptor = null;
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            // Executor already shut down; nothing was opened through it
+            // that a queued close has not already handled.
+        }
+        executor.shutdown();
         super.onDestroy();
     }
 }
