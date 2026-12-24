@@ -73,6 +73,31 @@ public final class OfflineSetupActivity extends Activity {
      */
     public static final String EXTRA_AUTO_INIT = "auto_init";
     public static final String EXTRA_DETECTED_ACCOUNT_ID = "detected_account_id";
+    /**
+     * Shell route the user was heading to when the session gate
+     * sent them here (e.g. "reports" from a results deep link, or
+     * the route on screen when the session lapsed). After PIN
+     * unlock the shell reopens there instead of always landing on
+     * Overview and losing the requested results screen.
+     */
+    public static final String EXTRA_RETURN_ROUTE = "return_route";
+
+    /**
+     * Only a plain shell route key may round-trip through setup;
+     * anything else falls back to Overview. NativeShellActivity
+     * still checks the route is visible for the role.
+     */
+    static String sanitizedReturnRoute(String route) {
+        if (route == null) return "home";
+        String trimmed = route.trim();
+        return trimmed.matches("[a-z][a-z0-9_]*") ? trimmed : "home";
+    }
+
+    private String returnRoute() {
+        Intent intent = getIntent();
+        return sanitizedReturnRoute(intent == null ? null
+                : intent.getStringExtra(EXTRA_RETURN_ROUTE));
+    }
 
     private static final String INSTALLATION_PREFS = "mukuyu_android_installation";
     private static final String INSTALLATION_ID_KEY = "installation_id";
@@ -94,7 +119,7 @@ public final class OfflineSetupActivity extends Activity {
             // Enrolment already verified on this device: make sure the
             // post-enrolment flags/scheduler are in place and offer the
             // native shell. This never runs before a READY first sync.
-            enableFlagsAndSchedule();
+            enableFlagsAndSchedule(state.accountId);
             // Already authenticated (live cached session from online
             // sign-in or a recent PIN unlock): open the shell directly.
             // No repeated offline PIN/password just because connectivity
@@ -120,6 +145,13 @@ public final class OfflineSetupActivity extends Activity {
             // them (live session or PIN) instead of a resume screen
             // that can only demand the internet the user has not got.
             // Online, the resumable branch below repairs first.
+            // canOpenDownloadedRecordsOffline already proved this
+            // account earned READY earlier (shell enabled + PIN
+            // account match), so migrate its account-scoped report
+            // flag too; the session/PIN gate below still decides
+            // who may actually open the records.
+            com.mukuyujuniorschool.portal.reports.ReportFlags
+                    .enableAfterSuccessfulEnrolment(this, state.accountId);
             if (authManager().validateSession(state.accountId, null,
                     state.role) == OfflineAuthManager.SessionStatus.VALID) {
                 openShellHome(state.accountId, state.role);
@@ -441,7 +473,7 @@ public final class OfflineSetupActivity extends Activity {
                         // though readiness had just verified.
                         state.transition(ProvisioningState.Stage.READY,
                                 state.accountId, state.role);
-                        enableFlagsAndSchedule();
+                        enableFlagsAndSchedule(state.accountId);
                         showReady(state.accountId, state.role,
                                 "Offline mode is ready on this device.");
                     } else {
@@ -827,7 +859,7 @@ public final class OfflineSetupActivity extends Activity {
 
     private void onFirstSyncResult(FirstSyncCoordinator.Result result) {
         if (result != null && OfflineSetupPolicy.enableFlagsAfterEnrolment(result.ready)) {
-            enableFlagsAndSchedule();
+            enableFlagsAndSchedule(result.accountId);
             showReady(result.accountId, result.role,
                     "Offline mode is ready on this device. Your records are "
                             + "downloaded; open the offline app to use them "
@@ -842,12 +874,12 @@ public final class OfflineSetupActivity extends Activity {
         showCheckAgain("Offline setup is not complete yet", message);
     }
 
-    private void enableFlagsAndSchedule() {
+    private void enableFlagsAndSchedule(String accountId) {
         NativeSyncFlags.enableAfterSuccessfulEnrolment(this);
         ProvisioningFlags.enableAfterSuccessfulEnrolment(this);
         ShellFlags.saveShellEnabled(this, true);
         com.mukuyujuniorschool.portal.reports.ReportFlags
-                .enableAfterSuccessfulEnrolment(this);
+                .enableAfterSuccessfulEnrolment(this, accountId);
         com.mukuyujuniorschool.portal.learners.LearnerFlags
                 .enableAfterSuccessfulEnrolment(this);
         SyncScheduler.schedulePeriodic(this);
@@ -953,15 +985,18 @@ public final class OfflineSetupActivity extends Activity {
         secondaryButton.setOnClickListener(view -> finish());
     }
 
-    /** Open the native shell at Overview (portal home), core tabs native. */
+    /**
+     * Open the native shell, core tabs native. Lands on the route
+     * the user was heading to when gated here, otherwise Overview
+     * (portal home) -- never the first-sync surface: READY is the
+     * end of setup, and landing on first-sync left Done looping
+     * into setup (2026-12-20).
+     */
     private void openShellHome(String accountId, String role) {
         Intent shell = new Intent(this, NativeShellActivity.class);
         if (accountId != null) shell.putExtra(NativeShellActivity.EXTRA_ACCOUNT_ID, accountId);
         if (role != null) shell.putExtra(NativeShellActivity.EXTRA_ROLE, role);
-        // Overview, not the first-sync surface: READY is the end of
-        // setup, and landing on first-sync left Done looping into
-        // setup (2026-12-20).
-        shell.putExtra(NativeShellActivity.EXTRA_ROUTE, "home");
+        shell.putExtra(NativeShellActivity.EXTRA_ROUTE, returnRoute());
         startActivity(shell);
     }
 

@@ -211,6 +211,25 @@ public final class FirstSyncCoordinator {
                         OfflineSetupPolicy.failureMessageForCode(
                                 "ENROLMENT_CLOSED_FOR_ROLE", null, 0));
             }
+            // Single-active-account isolation: signing in as a
+            // different account must not revoke the enrolled
+            // account (stranding its queued work unsyncable) while
+            // that account still has outstanding offline work.
+            // AccountLifecycle's rule, enforced at the real switch
+            // point; the new token is not kept.
+            String blockedBy = switchBlockedByAccount(accountId);
+            if (blockedBy != null) {
+                try {
+                    client.logout(login.deviceToken);
+                } catch (Exception ignored) {
+                    // Best effort; token never stored.
+                }
+                return fail(result, "ACCOUNT_SWITCH_BLOCKED",
+                        "Another account on this phone still has offline"
+                                + " changes waiting to sync. Sign in as"
+                                + " that account and sync first; nothing"
+                                + " was erased.");
+            }
             result.accountId = accountId;
             result.role = role;
             storeEnrolment(login, accountId, role);
@@ -246,7 +265,14 @@ public final class FirstSyncCoordinator {
                     "Offline setup has not started on this device.");
         }
         DeviceEnrolmentEntity enrolment = db.syncDao().deviceEnrolment(state.accountId);
-        String grant = enrolment == null ? null : enrolment.grantValidUntil;
+        if (enrolment == null || enrolment.revokedAt != null) {
+            // Account was switched away/revoked: resuming it with a
+            // stale token would sync the wrong account's outbox.
+            return fail(result, "ACCOUNT_MISMATCH",
+                    "Offline setup belongs to a different account now."
+                            + " Offline records were kept as they were.");
+        }
+        String grant = enrolment.grantValidUntil;
         result.accountId = state.accountId;
         result.role = state.role;
         return continueAfterLogin(result, state.accountId, state.role, deviceToken, grant);
@@ -265,8 +291,34 @@ public final class FirstSyncCoordinator {
             }
             transition(ProvisioningState.Stage.BOOTSTRAP, accountId, role,
                     "Downloading your offline records…");
-            SyncEngine engine = new SyncEngine(db, accountId, "", syncFlags, client,
-                    manifestStore);
+            DeviceEnrolmentEntity storedEnrolment =
+                    db.syncDao().deviceEnrolment(accountId);
+            SyncEngine engine = new SyncEngine(db, accountId,
+                    storedEnrolment == null ? "" : storedEnrolment.schoolId,
+                    syncFlags, client, manifestStore);
+            // Honour rotate_token during first sync too, persisting
+            // the replacement wrapped into this account's enrolment;
+            // the holder carries it into a possible repair attempt.
+            final String[] activeToken = new String[]{deviceToken};
+            engine.setTokenRotator((newToken, expiresAt, deviceId) -> {
+                if (tokenWrapper == null) {
+                    throw new IllegalStateException(
+                            "No token wrapper available.");
+                }
+                DeviceEnrolmentEntity row =
+                        db.syncDao().deviceEnrolment(accountId);
+                if (row == null || row.revokedAt != null) {
+                    throw new IllegalStateException(
+                            "Enrolment no longer active.");
+                }
+                row.tokenCipher = tokenWrapper.wrap(newToken);
+                if (expiresAt != null) row.tokenExpiresAt = expiresAt;
+                if (deviceId != null && !deviceId.isEmpty()) {
+                    row.deviceId = deviceId;
+                }
+                db.syncDao().upsertDeviceEnrolment(row);
+                activeToken[0] = newToken;
+            });
             engine.setProgressListener((stage, applied, expected) -> {
                 if (progressListener != null) {
                     progressListener.onModuleProgress(stage, applied, expected);
@@ -282,13 +334,12 @@ public final class FirstSyncCoordinator {
             // the same incomplete state. A second PARTIAL_SCOPE is
             // reported honestly with the missing types named.
             for (int attempt = 0; attempt < 2; attempt++) {
-                SyncEngine.SyncOutcome outcome = engine.syncNow(deviceToken);
+                SyncEngine.SyncOutcome outcome = engine.syncNow(activeToken[0]);
                 boolean workOutstandingOnly = outcome.ran
                         && !outcome.authRequired
                         && "WORK_OUTSTANDING".equals(outcome.errorCode);
                 if (outcome.ran && !outcome.authRequired
-                        && (outcome.errorCode == null
-                                || workOutstandingOnly)) {
+                        && outcome.serverContactConfirmed) {
                     // Authenticated sync renews the PIN authorisation
                     // window (account-scoped, integrity-checked).
                     authManager.recordServerContact(accountId,
@@ -336,6 +387,56 @@ public final class FirstSyncCoordinator {
     }
 
     /**
+     * Account that blocks setting up {@code newAccountId}, or null
+     * when setup may proceed: a different recorded owner (provisioning
+     * state, PIN record, or an unrevoked enrolment) with outstanding
+     * unsynced work. Same-account re-setup never blocks.
+     */
+    private String switchBlockerAccount(String newAccountId) {
+        java.util.LinkedHashSet<String> owners =
+                new java.util.LinkedHashSet<String>();
+        if (state.accountId != null
+                && state.stage != ProvisioningState.Stage.NOT_STARTED) {
+            owners.add(state.accountId);
+        }
+        String pinAccount = authManager.enrolledAccountIdOrNull();
+        if (pinAccount != null) owners.add(pinAccount);
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(
+                        "SELECT account_id FROM device_enrolment"
+                                + " WHERE revoked_at IS NULL"
+                                + " AND account_id <> ?",
+                        new Object[]{newAccountId});
+        try {
+            while (cursor.moveToNext()) owners.add(cursor.getString(0));
+        } finally {
+            cursor.close();
+        }
+        for (String owner : owners) {
+            if (owner == null || owner.equals(newAccountId)) continue;
+            if (outstandingWorkFor(owner) > 0) return owner;
+        }
+        return null;
+    }
+
+    /** Outbox rows (any state) + unfinished document uploads. */
+    private int outstandingWorkFor(String ownerAccountId) {
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(
+                        "SELECT (SELECT COUNT(*) FROM outbox_operations"
+                                + " WHERE account_id = ?)"
+                                + " + (SELECT COUNT(*) FROM document_uploads"
+                                + " WHERE account_id = ?"
+                                + " AND state <> 'done')",
+                        new Object[]{ownerAccountId, ownerAccountId});
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
      * ReadinessVerifier checks the structured offline_auth row, but
      * the production PIN record lives in OfflineAuthManager storage;
      * nothing wrote the row, so READY was unreachable in production
@@ -356,15 +457,52 @@ public final class FirstSyncCoordinator {
         db.syncDao().upsertOfflineAuth(auth);
     }
 
-    private void storeEnrolment(NativeSyncClient.LoginResult login, String accountId,
-                                String role) throws Exception {
+    /**
+     * Account id of a different currently-enrolled account with
+     * outstanding offline work, or null when the switch is safe.
+     * Outstanding = any outbox row (pending/failed/in-flight/
+     * conflicted/blocked/unknown), unfinished document upload, or
+     * open conflict for that account.
+     */
+    private String switchBlockedByAccount(final String newAccountId) {
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(
+                        "SELECT e.account_id FROM device_enrolment e"
+                                + " WHERE e.account_id <> ?"
+                                + " AND e.revoked_at IS NULL AND ("
+                                + "EXISTS (SELECT 1 FROM outbox_operations o"
+                                + " WHERE o.account_id = e.account_id)"
+                                + " OR EXISTS (SELECT 1 FROM document_uploads u"
+                                + " WHERE u.account_id = e.account_id"
+                                + " AND u.state <> 'done')"
+                                + " OR EXISTS (SELECT 1 FROM conflicts c"
+                                + " WHERE c.account_id = e.account_id"
+                                + " AND c.state = 'open')) LIMIT 1",
+                        new Object[]{newAccountId});
+        try {
+            return cursor.moveToFirst() ? cursor.getString(0) : null;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    private void storeEnrolment(final NativeSyncClient.LoginResult login,
+                                final String accountId,
+                                final String role) throws Exception {
         if (tokenWrapper == null) {
             throw new IllegalStateException("No token wrapper available.");
         }
         if (login.deviceId == null || login.deviceId.trim().isEmpty()) {
             throw new IllegalStateException("Server returned no device identifier.");
         }
-        String tokenCipher = tokenWrapper.wrap(login.deviceToken);
+        final String tokenCipher = tokenWrapper.wrap(login.deviceToken);
+        // Atomic switch: enrolment, revoking the previous account,
+        // profile and permission snapshot commit together or not at
+        // all. A crash between them used to leave the new account
+        // enrolled but the old one unrevoked (worker picks newest)
+        // or revoked with no profile/snapshot for the new account.
+        db.runInTransaction(new Runnable() {
+            @Override public void run() {
         DeviceEnrolmentEntity enrolment = new DeviceEnrolmentEntity();
         enrolment.id = "enrolment:" + accountId;
         enrolment.accountId = accountId;
@@ -419,6 +557,8 @@ public final class FirstSyncCoordinator {
         snapshot.syncState = "clean";
         snapshot.lastSyncedAt = SyncTime.nowIso();
         db.accountDao().upsertPermissionSnapshot(snapshot);
+            }
+        });
     }
 
     private static String grantValidUntil(NativeSyncClient.LoginResult login) {
