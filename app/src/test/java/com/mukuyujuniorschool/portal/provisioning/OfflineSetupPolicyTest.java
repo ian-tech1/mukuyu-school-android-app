@@ -160,6 +160,24 @@ public final class OfflineSetupPolicyTest {
     }
 
     @Test
+    public void returnRouteRoundTripsOnlyPlainShellRouteKeys() {
+        // A results deep link gated by PIN unlock must reopen on
+        // Report cards, not Overview.
+        assertEquals("reports",
+                OfflineSetupActivity.sanitizedReturnRoute("reports"));
+        assertEquals("analysis",
+                OfflineSetupActivity.sanitizedReturnRoute(" analysis "));
+        assertEquals("home",
+                OfflineSetupActivity.sanitizedReturnRoute(null));
+        assertEquals("home",
+                OfflineSetupActivity.sanitizedReturnRoute(""));
+        assertEquals("home", OfflineSetupActivity
+                .sanitizedReturnRoute("https://example.invalid/x"));
+        assertEquals("home", OfflineSetupActivity
+                .sanitizedReturnRoute("../reports"));
+    }
+
+    @Test
     public void encryptionBlockedStatusSurfacesReasonHonestly() {
         String message = OfflineSetupPolicy.messageFor(
                 OfflineSetupPolicy.Decision.ENCRYPTION_GATE_BLOCKED,
