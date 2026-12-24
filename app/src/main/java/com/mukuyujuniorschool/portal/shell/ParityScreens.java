@@ -22,6 +22,7 @@ import com.mukuyujuniorschool.portal.structured.NotificationEntity;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -780,6 +781,16 @@ final class ParityScreens {
         String streamId;
         /** Null = Average; "__unset__" = first exam default. */
         String examId = "__unset__";
+        /**
+         * Custom weighted calculation selected (segment beside
+         * the CATs/Average). examId stays the fallback selection
+         * shown when leaving Custom; customWeights are the
+         * per-exam weights as entered (percents, zero excludes
+         * an exam), applied by AnalysisAnalytics.
+         */
+        boolean customMode;
+        Map<String, Double> customWeights =
+                new LinkedHashMap<String, Double>();
         String rankingMode = "marks";
         boolean viewSaved;
         String tab = "selections";
@@ -821,9 +832,13 @@ final class ParityScreens {
                     .getSharedPreferences("mukuyu.analysis.view.settings",
                             android.content.Context.MODE_PRIVATE);
             String mode = view.getString("mode", null);
-            if (mode != null) {
+            if ("custom".equals(mode)) {
+                customMode = true;
+            } else if (mode != null) {
                 examId = "avg".equals(mode) ? null : mode;
             }
+            customWeights = decodeCustomWeights(
+                    view.getString("customWeights", null));
             if ("points".equals(view.getString("rankingMode", null))) {
                 rankingMode = "points";
             }
@@ -899,6 +914,11 @@ final class ParityScreens {
                                     scope.gradeId = state.gradeId;
                                     scope.streamId = state.streamId;
                                     scope.examId = state.examId;
+                                    scope.customWeights = state.customMode
+                                            ? new LinkedHashMap<String,
+                                                    Double>(
+                                                    state.customWeights)
+                                            : null;
                                     scope.rankingMode = state.rankingMode;
                                     holder[0] = new OverviewRepository(
                                             database, host.accountId,
@@ -974,8 +994,8 @@ final class ParityScreens {
         body.addView(host.heading("Analysis"));
         TextView subtitle = PortalUi.muted(host,
                 "Merit order for one year and term. Compare CAT 1, "
-                        + "CAT 2, or the average, and see the other terms "
-                        + "beside it.");
+                        + "CAT 2, the average, or a custom weighting, "
+                        + "and see the other terms beside it.");
         PortalUi.topMargin(subtitle, 4);
         body.addView(subtitle);
         if (analysisCanDownload()) {
@@ -1034,8 +1054,9 @@ final class ParityScreens {
         body.addView(periodBar);
         TextView unmarkedHelp = PortalUi.muted(host,
                 "No marks means no score recorded for the selected "
-                        + "assessment (or Average). This option changes "
-                        + "downloads only; the screen roster and counts "
+                        + "assessment (or Average/Custom). This option "
+                        + "changes downloads only; the screen roster "
+                        + "and counts "
                         + "remain unchanged.");
         unmarkedHelp.setTextSize(12);
         PortalUi.topMargin(unmarkedHelp, 12);
@@ -1107,19 +1128,33 @@ final class ParityScreens {
         PortalUi.topMargin(examRow, 12);
         for (OverviewAnalytics.NamedRow exam : result.exams) {
             examRow.addView(examSegment(state, exam.name,
-                    exam.id != null && exam.id.equals(state.examId),
+                    !state.customMode && exam.id != null
+                            && exam.id.equals(state.examId),
                     () -> {
+                        state.customMode = false;
                         state.examId = exam.id;
+                        state.viewSaved = false;
                         reload.run();
                     }), PortalUi.weighted());
         }
         examRow.addView(examSegment(state, "Average",
-                state.examId == null,
+                !state.customMode && state.examId == null,
                 () -> {
+                    state.customMode = false;
                     state.examId = null;
+                    state.viewSaved = false;
+                    reload.run();
+                }), PortalUi.weighted());
+        examRow.addView(examSegment(state, "Custom", state.customMode,
+                () -> {
+                    activateCustomWeights(state, result);
                     reload.run();
                 }), PortalUi.weighted());
         filters.addView(examRow);
+        if (state.customMode) {
+            filters.addView(customWeightsPanel(state, result,
+                    reload));
+        }
         List<String[]> rankingOptions = new ArrayList<String[]>();
         rankingOptions.add(new String[]{"marks", "Total marks"});
         rankingOptions.add(new String[]{"points",
@@ -1136,12 +1171,7 @@ final class ParityScreens {
                         : "Save analysis settings");
         saveView.setTextSize(14);
         saveView.setOnClickListener(view -> {
-            host.getSharedPreferences("mukuyu.analysis.view.settings",
-                    android.content.Context.MODE_PRIVATE).edit()
-                    .putString("mode",
-                            state.examId == null ? "avg" : state.examId)
-                    .putString("rankingMode", state.rankingMode)
-                    .apply();
+            saveAnalysisViewSettings(state);
             state.viewSaved = true;
             rerender.run();
         });
@@ -1421,6 +1451,216 @@ final class ParityScreens {
         return button;
     }
 
+    /**
+     * Enter Custom mode, keeping weights already entered/saved;
+     * with no positive weight for this term's assessments, start
+     * from an equal split so the segment applies immediately and
+     * the inputs below show what is being calculated.
+     */
+    private void activateCustomWeights(AnalysisState state,
+            AnalysisAnalytics.Result result) {
+        state.customMode = true;
+        state.viewSaved = false;
+        boolean anyPositive = false;
+        for (OverviewAnalytics.NamedRow exam : result.exams) {
+            Double weight = state.customWeights.get(exam.id);
+            if (weight != null && weight > 0) anyPositive = true;
+        }
+        if (!anyPositive && !result.exams.isEmpty()) {
+            Map<String, Double> equal =
+                    new LinkedHashMap<String, Double>();
+            double share = 100.0 / result.exams.size();
+            for (OverviewAnalytics.NamedRow exam : result.exams) {
+                equal.put(exam.id, share);
+            }
+            state.customWeights = equal;
+        }
+    }
+
+    /**
+     * Custom weights editor: one numeric weight % input per
+     * active assessment plus Apply weights. Weights need not
+     * add to 100 (they are normalised); 0 or blank excludes an
+     * assessment. Invalid input keeps the current calculation
+     * and says why, inline and as a message.
+     */
+    private LinearLayout customWeightsPanel(
+            final AnalysisState state,
+            final AnalysisAnalytics.Result result,
+            final Runnable reload) {
+        LinearLayout panel = analysisCard("Custom weights",
+                "Each subject score is the weighted mean of the "
+                        + "learner's recorded assessments. A missing "
+                        + "assessment is excluded and the remaining "
+                        + "weights are renormalised; a recorded zero "
+                        + "counts. Weights are normalised, so they "
+                        + "need not add up to 100.");
+        PortalUi.topMargin(panel, 12);
+        TextView showing = PortalUi.muted(host, result.customMode
+                ? "Showing " + result.examLabel + "."
+                : "The saved weights do not match this term's "
+                        + "assessments, so " + result.examLabel
+                        + " is shown. Enter weights and apply.");
+        showing.setTextSize(12);
+        PortalUi.topMargin(showing, 8);
+        panel.addView(showing);
+        final List<OverviewAnalytics.NamedRow> exams = result.exams;
+        final List<EditText> fields = new ArrayList<EditText>();
+        for (OverviewAnalytics.NamedRow exam : exams) {
+            TextView label = PortalUi.filterLabel(host,
+                    exam.name + " weight %");
+            PortalUi.topMargin(label, 12);
+            panel.addView(label);
+            EditText field = new EditText(host);
+            field.setHint("0");
+            field.setSingleLine(true);
+            field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER
+                    | android.text.InputType
+                            .TYPE_NUMBER_FLAG_DECIMAL);
+            field.setContentDescription(exam.name + " weight percent");
+            Double weight = state.customWeights.get(exam.id);
+            field.setText(weight == null ? ""
+                    : formatCustomWeight(weight));
+            PortalUi.styleInput(field);
+            panel.addView(field);
+            fields.add(field);
+        }
+        final TextView error = PortalUi.muted(host, "");
+        error.setTextSize(12);
+        error.setTextColor(0xFFB91C1C);
+        error.setVisibility(View.GONE);
+        PortalUi.topMargin(error, 8);
+        panel.addView(error);
+        Button apply = PortalUi.smallPrimaryButton(host,
+                "Apply weights");
+        apply.setTextSize(14);
+        apply.setOnClickListener(view -> {
+            Map<String, Double> parsed =
+                    new LinkedHashMap<String, Double>();
+            boolean anyPositive = false;
+            for (int i = 0; i < exams.size(); i++) {
+                String text = fields.get(i).getText().toString()
+                        .trim();
+                if (text.isEmpty()) {
+                    parsed.put(exams.get(i).id, 0.0);
+                    continue;
+                }
+                double weight;
+                try {
+                    weight = Double.parseDouble(text);
+                } catch (NumberFormatException invalid) {
+                    weight = Double.NaN;
+                }
+                if (Double.isNaN(weight) || Double.isInfinite(weight)
+                        || weight < 0) {
+                    String message = "Enter a weight of 0 or more "
+                            + "for " + exams.get(i).name
+                            + " (for example 40). Nothing was "
+                            + "changed.";
+                    error.setText(message);
+                    error.setVisibility(View.VISIBLE);
+                    host.showMessage(message);
+                    return;
+                }
+                parsed.put(exams.get(i).id, weight);
+                if (weight > 0) anyPositive = true;
+            }
+            if (!anyPositive) {
+                String message = "Give at least one assessment a "
+                        + "weight above 0. Nothing was changed.";
+                error.setText(message);
+                error.setVisibility(View.VISIBLE);
+                host.showMessage(message);
+                return;
+            }
+            state.customWeights = parsed;
+            state.customMode = true;
+            // Apply commits: persist mode + weights so reopening
+            // Analysis restores this calculation.
+            saveAnalysisViewSettings(state);
+            state.viewSaved = true;
+            host.showMessage("Custom weights applied.");
+            reload.run();
+        });
+        PortalUi.topMargin(apply, 12);
+        panel.addView(apply);
+        return panel;
+    }
+
+    private static String formatCustomWeight(double weight) {
+        String text = String.format(Locale.US, "%.4f", weight);
+        if (text.contains(".")) {
+            text = text.replaceAll("0+$", "").replaceAll("\\.$", "");
+        }
+        return text;
+    }
+
+    /** Persist mode (CAT/Average/Custom), weights and ranking. */
+    private void saveAnalysisViewSettings(AnalysisState state) {
+        host.getSharedPreferences("mukuyu.analysis.view.settings",
+                android.content.Context.MODE_PRIVATE).edit()
+                .putString("mode", state.customMode ? "custom"
+                        : state.examId == null ? "avg"
+                        : state.examId)
+                .putString("customWeights",
+                        encodeCustomWeights(state.customWeights))
+                .putString("rankingMode", state.rankingMode)
+                .apply();
+    }
+
+    private static String encodeCustomWeights(
+            Map<String, Double> weights) {
+        org.json.JSONObject json = new org.json.JSONObject();
+        if (weights != null) {
+            for (Map.Entry<String, Double> entry
+                    : weights.entrySet()) {
+                if (entry.getKey() != null
+                        && entry.getValue() != null) {
+                    try {
+                        json.put(entry.getKey(),
+                                entry.getValue().doubleValue());
+                    } catch (org.json.JSONException ignored) {
+                        // Non-finite weights are never stored.
+                    }
+                }
+            }
+        }
+        return json.toString();
+    }
+
+    private static Map<String, Double> decodeCustomWeights(
+            String encoded) {
+        Map<String, Double> weights =
+                new LinkedHashMap<String, Double>();
+        if (encoded == null || encoded.trim().isEmpty()) {
+            return weights;
+        }
+        try {
+            org.json.JSONObject json =
+                    new org.json.JSONObject(encoded);
+            java.util.Iterator<String> keys = json.keys();
+            while (keys.hasNext()) {
+                String examId = keys.next();
+                double weight = json.optDouble(examId, Double.NaN);
+                if (!Double.isNaN(weight)
+                        && !Double.isInfinite(weight)
+                        && weight >= 0) {
+                    weights.put(examId, weight);
+                }
+            }
+        } catch (org.json.JSONException corrupt) {
+            // Corrupt saved weights fall back to no weights; the
+            // Custom panel then starts from an equal split.
+            weights.clear();
+        }
+        return weights;
+    }
+
+    /** Weighted/Average subject scores display rounded, CAT exact. */
+    private static boolean analysisAverageLike(AnalysisState state) {
+        return state.customMode || state.examId == null;
+    }
+
     private interface AnalysisCheck {
         void changed(boolean checked);
     }
@@ -1676,7 +1916,7 @@ final class ParityScreens {
                     : row.board.streamName);
             for (Double score : row.subjectScores) {
                 cells.add(score == null ? "—"
-                        : state.examId == null
+                        : analysisAverageLike(state)
                                 ? String.format(Locale.US, "%.0f", score)
                                 : trimScore(score));
             }
@@ -1836,9 +2076,11 @@ final class ParityScreens {
         periodBox.addView(periodTitle);
         TextView periodSub = PortalUi.muted(host,
                 "Choose the academic year, term, and assessment to use "
-                        + "in the downloaded Analysis. CAT 1, CAT 2, and "
-                        + "Average recalculate marks, levels, points, "
-                        + "and positions for the selected period.");
+                        + "in the downloaded Analysis. CAT 1, CAT 2, "
+                        + "Average, and Custom (weighted, set in the "
+                        + "filters below) recalculate marks, levels, "
+                        + "points, and positions for the selected "
+                        + "period.");
         periodSub.setTextSize(12);
         PortalUi.topMargin(periodSub, 4);
         periodBox.addView(periodSub);
@@ -1859,10 +2101,19 @@ final class ParityScreens {
             assessment.add(new String[]{exam.id, exam.name});
         }
         assessment.add(new String[]{null, "Average of CATs"});
+        assessment.add(new String[]{"__custom__",
+                result.customMode ? result.examLabel : "Custom"});
         periodBox.addView(analysisSpinner(state, "Assessment",
-                assessment, state.examId,
+                assessment,
+                state.customMode ? "__custom__" : state.examId,
                 id -> {
-                    state.examId = id;
+                    if ("__custom__".equals(id)) {
+                        activateCustomWeights(state, result);
+                    } else {
+                        state.customMode = false;
+                        state.examId = id;
+                    }
+                    state.viewSaved = false;
                     reload.run();
                 }));
         panel.addView(periodBox);
@@ -1971,8 +2222,8 @@ final class ParityScreens {
     private String meritPeriod(AnalysisState state,
             AnalysisAnalytics.Result result) {
         return result.termLabel + " · " + result.yearLabel + " · "
-                + (state.examId == null ? "Average of CATs"
-                        : result.examLabel)
+                + (!state.customMode && state.examId == null
+                        ? "Average of CATs" : result.examLabel)
                 + " · Ranked by "
                 + ("points".equals(state.rankingMode)
                         ? "total subject points" : "total marks");
@@ -2127,7 +2378,8 @@ final class ParityScreens {
                                 !"portrait".equals(state.orientation),
                                 matrix.headers, matrix.rows, footer);
         final String fileName = slug(result.gradeName) + "-"
-                + slug(state.examId == null ? "average"
+                + slug(!state.customMode && state.examId == null
+                        ? "average"
                         : result.examLabel)
                 + "-merit-list." + extension;
         final String mime = com.mukuyujuniorschool.portal.parity
@@ -2175,7 +2427,8 @@ final class ParityScreens {
         export.rows = previewRows;
         final String csv = AnalysisAnalytics.meritCsv(export);
         final String fileName = slug(result.gradeName) + "-"
-                + slug(state.examId == null ? "average"
+                + slug(!state.customMode && state.examId == null
+                        ? "average"
                         : result.examLabel)
                 + "-merit-list.csv";
         new Thread(() -> {
@@ -2417,11 +2670,11 @@ final class ParityScreens {
                 label += "·" + (row.subjectPoints.get(i) == null
                         ? "—" : row.subjectPoints.get(i) + "p");
             } else if ("subject-levels-pdf".equals(state.format)) {
-                label = (state.examId == null ? label
+                label = (analysisAverageLike(state) ? label
                         : trimScore(score)) + " · "
                         + (row.subjectLevels.get(i) == null ? "—"
                                 : row.subjectLevels.get(i));
-            } else if (state.examId != null) {
+            } else if (!analysisAverageLike(state)) {
                 label = trimScore(score);
             }
             cells.add(label);
@@ -2488,7 +2741,7 @@ final class ParityScreens {
                     .append("</td>");
             for (Double score : row.subjectScores) {
                 html.append("<td>").append(score == null ? "—"
-                        : state.examId == null
+                        : analysisAverageLike(state)
                                 ? String.format(Locale.US, "%.0f", score)
                                 : trimScore(score)).append("</td>");
             }
