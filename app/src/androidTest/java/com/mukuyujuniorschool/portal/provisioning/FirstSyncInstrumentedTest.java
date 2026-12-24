@@ -56,6 +56,8 @@ public final class FirstSyncInstrumentedTest {
     static final class FakeServer implements SyncTransport {
         /** Drop bootstrap this many times before serving it. */
         int dropBootstrapTimes;
+        String loginAccount = ACCOUNT;
+        int logoutCalls;
 
         @Override
         public Response execute(String method, String path, String token, String body)
@@ -72,7 +74,7 @@ public final class FirstSyncInstrumentedTest {
                 if (path.endsWith("/auth/login")) {
                     return json("{\"deviceId\":\"dev_1\",\"deviceToken\":\"faketoken123\","
                             + "\"tokenExpiresAt\":\"2027-01-18T00:00:00.000Z\","
-                            + "\"actor\":{\"id\":\"" + ACCOUNT + "\","
+                            + "\"actor\":{\"id\":\"" + loginAccount + "\","
                             + "\"email\":\"teacher@example.invalid\","
                             + "\"fullName\":\"Test Teacher\",\"role\":\"teacher\","
                             + "\"learnerId\":null,\"mustChangePassword\":false,"
@@ -88,6 +90,11 @@ public final class FirstSyncInstrumentedTest {
                             + "\"sync\":{\"epoch\":1,\"highWaterSeq\":10,"
                             + "\"protocolVersion\":1,\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + "},"
                             + "\"requestId\":\"req_l\","
+                            + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
+                }
+                if (path.endsWith("/auth/logout")) {
+                    logoutCalls++;
+                    return json("{\"requestId\":\"req_o\","
                             + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
                 }
                 if (path.endsWith("/sync/bootstrap")) {
@@ -291,5 +298,89 @@ public final class FirstSyncInstrumentedTest {
                 "teacher@example.invalid", "fake-password", "install-12345678", "Test");
         assertFalse(result.ready);
         assertEquals("DISABLED", result.failureCode);
+    }
+
+    @Test
+    public void secondAccountPasswordSetupBlockedByPendingWork() {
+        FirstSyncCoordinator.Result first = coordinator().provision(
+                "teacher@example.invalid", "fake-password",
+                "install-12345678", "Test");
+        assertTrue(first.ready);
+        // Unsynced offline work belonging to the enrolled account.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "INSERT INTO outbox_operations (operation_id, account_id,"
+                        + " school_id, seq, entity, kind, entity_key,"
+                        + " payload_json, state, attempts, origin,"
+                        + " client_created_at, updated_at) VALUES"
+                        + " ('op-pending-1', ?, '', 1, 'marks', 'upsert',"
+                        + " 'k1', '{\"score\":1}', 'pending', 0, 'test',"
+                        + " '2026-12-22T00:00:00.000Z',"
+                        + " '2026-12-22T00:00:00.000Z')",
+                new Object[]{ACCOUNT});
+        // Password setup for a second account must not revoke the
+        // first enrolment, replace its PIN, or strand its work.
+        server.loginAccount = "usr_other";
+        FirstSyncCoordinator.Result blocked = coordinator().provision(
+                "other@example.invalid", "fake-password",
+                "install-12345678", "Test");
+        assertFalse(blocked.ready);
+        assertEquals("ACCOUNT_SWITCH_BLOCKED",
+                blocked.failureCode);
+        assertEquals(1, server.logoutCalls);
+        assertEquals(ProvisioningState.Stage.READY,
+                coordinator().state().stage);
+        assertEquals(ACCOUNT, coordinator().state().accountId);
+        assertEquals(ACCOUNT, authManager.enrolledAccountIdOrNull());
+        assertEquals(null,
+                db.syncDao().deviceEnrolment(ACCOUNT).revokedAt);
+        assertEquals(null, db.syncDao().deviceEnrolment("usr_other"));
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+
+        // Once nothing is outstanding the switch is allowed and the
+        // previous enrolment is revoked (single active account).
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "DELETE FROM outbox_operations WHERE account_id = ?",
+                new Object[]{ACCOUNT});
+        FirstSyncCoordinator.Result switched = coordinator().provision(
+                "other@example.invalid", "fake-password",
+                "install-12345678", "Test");
+        assertTrue(switched.ready);
+        assertEquals("usr_other", coordinator().state().accountId);
+        assertEquals("usr_other", authManager.enrolledAccountIdOrNull());
+        assertTrue(db.syncDao().deviceEnrolment(ACCOUNT).revokedAt != null);
+        assertEquals(null,
+                db.syncDao().deviceEnrolment("usr_other").revokedAt);
+        new SyncManifestStore(context).clear("usr_other");
+    }
+
+    @Test
+    public void accountSwitchBlockedWhileEnrolledAccountHasWork() {
+        // Another account is enrolled with a queued offline change:
+        // signing in as ACCOUNT must not revoke it and strand the
+        // change unsyncable.
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "INSERT INTO device_enrolment (id, account_id, school_id,"
+                        + " enrolled_at) VALUES ('enrolment:usr_other',"
+                        + " 'usr_other', '', '2026-12-18T00:00:00.000Z')");
+        db.getOpenHelper().getWritableDatabase().execSQL(
+                "INSERT INTO outbox_operations (operation_id, account_id,"
+                        + " school_id, seq, entity, kind, entity_key,"
+                        + " payload_json, state, attempts, origin,"
+                        + " client_created_at, updated_at) VALUES"
+                        + " ('op-other', 'usr_other', '', 1, 'marks',"
+                        + " 'upsert', 'lrn_1|sub_1', '{\"score\":1}',"
+                        + " 'pending', 0, 'test',"
+                        + " '2026-12-18T00:00:00.000Z',"
+                        + " '2026-12-18T00:00:00.000Z')");
+        FirstSyncCoordinator.Result result = coordinator().provision(
+                "teacher@example.invalid", "fake-password",
+                "install-12345678", "Test");
+        assertFalse(result.ready);
+        assertEquals("ACCOUNT_SWITCH_BLOCKED", result.failureCode);
+        assertEquals(null, db.syncDao().deviceEnrolment(ACCOUNT));
+        assertEquals(null,
+                db.syncDao().deviceEnrolment("usr_other").revokedAt);
+        assertEquals(1, db.syncDao().outboxCountByState(
+                "usr_other", "pending"));
     }
 }
