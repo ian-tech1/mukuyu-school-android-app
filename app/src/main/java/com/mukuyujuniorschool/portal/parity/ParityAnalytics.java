@@ -306,7 +306,7 @@ public final class ParityAnalytics {
 
     /** Portal role label for a stored role key. */
     public static String roleLabel(String role) {
-        if (role == null || role.trim().isEmpty()) return "Staff";
+        if (role == null || role.trim().isEmpty()) return "Signed in";
         if ("super_admin".equals(role)) return "Super admin";
         String value = role.replace('_', ' ').trim();
         return value.substring(0, 1).toUpperCase(Locale.US) + value.substring(1);
