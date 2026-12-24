@@ -2883,7 +2883,7 @@ final class ParityScreens {
                                 + "continue on additional PDF pages.");
                             setMarkListDownloadsEnabled(
                                     downloadButtons, count > 0);
-                        }));
+                        });
             }
         };
         column.addView(picker("marklists", refreshRoster[0],
