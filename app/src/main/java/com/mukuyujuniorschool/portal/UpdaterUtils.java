@@ -59,8 +59,210 @@ public final class UpdaterUtils {
                 null, 0L, now);
     }
 
+    /** What an automatic check may do next. Pure so the fallback
+     *  matrix (permission denied, stale check, cooldown, manual
+     *  recovery) is unit-testable without Android. */
+    public enum AutoUpdateAction {
+        INSTALL, ASK_INSTALL_PERMISSION, WAIT, NO_UPDATE
+    }
+
+    public static AutoUpdateAction autoUpdateAction(
+            boolean hasMetadata, boolean checkFailed,
+            boolean updateAvailable, boolean canInstall,
+            String tag, String attemptedTag, long attemptedAt,
+            String failedTag, long failedAt,
+            String permissionAskedTag, long now) {
+        return autoUpdateAction(hasMetadata, checkFailed,
+                updateAvailable, canInstall, tag, attemptedTag,
+                attemptedAt, failedTag, failedAt, null, 0L,
+                permissionAskedTag, now);
+    }
+
+    public static AutoUpdateAction autoUpdateAction(
+            boolean hasMetadata, boolean checkFailed,
+            boolean updateAvailable, boolean canInstall,
+            String tag, String attemptedTag, long attemptedAt,
+            String failedTag, long failedAt,
+            String pendingTag, long pendingAt,
+            String permissionAskedTag, long now) {
+        // Never auto-install from a stale-cache fallback after a
+        // failed fresh check; the manual screen may still offer it.
+        if (!hasMetadata || checkFailed || !updateAvailable) {
+            return AutoUpdateAction.NO_UPDATE;
+        }
+        if (!shouldAutoInstall(tag, attemptedTag, attemptedAt,
+                failedTag, failedAt, pendingTag, pendingAt, now)) {
+            return AutoUpdateAction.WAIT;
+        }
+        if (!canInstall) {
+            // Ask once per release tag. Permission denied is not an
+            // install attempt and starts no cooldown: granting it
+            // and returning must install on the next check, while
+            // declining leaves the manual Updates screen as the
+            // recovery path instead of a Settings prompt loop.
+            return tag != null && !tag.equals(permissionAskedTag)
+                    ? AutoUpdateAction.ASK_INSTALL_PERMISSION
+                    : AutoUpdateAction.WAIT;
+        }
+        return AutoUpdateAction.INSTALL;
+    }
+
+    /** Manual recovery is deliberately not throttled by the
+     *  automatic attempt/failure/pending-confirmation stamps: a
+     *  user tap after granting permission, fixing storage, a
+     *  transient download failure, or dismissing an unseen
+     *  confirmation must retry immediately. Cached metadata may
+     *  be offered manually even when the fresh check failed. */
+    public static boolean manualUpdateOffered(boolean hasMetadata,
+            boolean updateAvailable) {
+        return hasMetadata && updateAvailable;
+    }
+
+    public static String installPermissionMessage() {
+        return "Allow \"Install unknown apps\" for Mukuyu "
+                + "Junior School on the Settings screen "
+                + "that just opened, then return and tap "
+                + "Download & install update again. This is "
+                + "asked once; "
+                + "updates then install over the existing "
+                + "app and keep your data.";
+    }
+
+    /** Settings screen would not open: give the manual path. */
+    public static String installPermissionSettingsFailedMessage() {
+        return "Android would not open the install-permission "
+                + "screen. Open Settings > Apps > Mukuyu Junior "
+                + "School > Install unknown apps, allow it, then "
+                + "return and tap Download & install update again.";
+    }
+
+    /** PackageInstaller result handling. Status -1 is
+     *  STATUS_PENDING_USER_ACTION: with a confirmation intent it
+     *  is neither success nor failure and gets only the short
+     *  pending-confirmation cooldown (an unseen confirmation is
+     *  re-offered after it, not re-downloaded every foreground).
+     *  A pending result with no intent can never be confirmed, so
+     *  it is a failure: previously it was silently dropped,
+     *  leaving no error, no throttle, and a full re-download
+     *  every launch. The failure branch surfaces the error and
+     *  throttles the tag. */
+    public enum InstallResultAction { CONFIRM, SUCCESS, FAILURE }
+
+    public static InstallResultAction installResultAction(int status,
+            boolean hasConfirmIntent) {
+        if (status == -1) {
+            return hasConfirmIntent
+                    ? InstallResultAction.CONFIRM
+                    : InstallResultAction.FAILURE;
+        }
+        return status == 0
+                ? InstallResultAction.SUCCESS
+                : InstallResultAction.FAILURE;
+    }
+
+    /** Retry delay after each auto-update failure class.
+     *  Permission denied retries with no delay; an unseen
+     *  confirmation cools down briefly (the verified APK is
+     *  already staged with Android / the system installer, so
+     *  re-downloading on every foreground only burns data, but
+     *  a dismissed confirmation must be re-offered the same
+     *  day); download/checksum/verify failures cool down
+     *  briefly (transient network); a real installer
+     *  failure/decline is throttled for a day so prompts never
+     *  loop. Manual taps bypass every one of these stamps. */
+    public enum AutoRetry { NONE, PENDING, DOWNLOAD, INSTALLER }
+
+    public static long autoRetryDelayMs(AutoRetry retry) {
+        switch (retry) {
+            case PENDING: return 45L * 60L * 1000L;
+            case DOWNLOAD: return 60L * 60L * 1000L;
+            case INSTALLER: return 24L * 60L * 60L * 1000L;
+            default: return 0L;
+        }
+    }
+
+    /** Unique per-attempt file name for the system-installer
+     *  fallback copy. The fallback installer reads the file
+     *  asynchronously through FileProvider, so handing it the
+     *  shared latest.apk meant the next download overwrote the
+     *  bytes under a still-open installer. Each attempt gets
+     *  its own copy; {@code uniqueToken} makes it unique even
+     *  for two attempts of the same tag. */
+    public static String fallbackApkFileName(String tag,
+            String uniqueToken) {
+        return "fallback-" + sanitizeFilePart(tag, "update")
+                + "-" + sanitizeFilePart(uniqueToken, "attempt")
+                + ".apk";
+    }
+
+    private static String sanitizeFilePart(String value,
+            String fallback) {
+        if (value == null) return fallback;
+        String clean = value.replaceAll("[^A-Za-z0-9._-]", "-");
+        return clean.isEmpty() || clean.equals(".")
+                || clean.equals("..") ? fallback : clean;
+    }
+
+    /** Fallback copies are tens of MB: prune ones old enough
+     *  that no installer can still be reading them (a day),
+     *  never the shared latest.apk or anything else. A future
+     *  timestamp (clock moved backwards) is kept. */
+    public static boolean isFallbackApk(String fileName) {
+        return fileName != null
+                && fileName.startsWith("fallback-")
+                && fileName.endsWith(".apk");
+    }
+
+    public static boolean isStaleFallbackApk(String fileName,
+            long lastModified, long now) {
+        if (!isFallbackApk(fileName)) {
+            return false;
+        }
+        long age = now - lastModified;
+        return age > 24L * 60L * 60L * 1000L;
+    }
+
+    /** Prune decision for existing fallback copies before a new
+     *  one is created, {@code rankNewestFirst} 0 = newest. The
+     *  newest existing copy is kept (a still-open installer may
+     *  be reading it) unless it is stale; every older copy is
+     *  superseded by the new attempt. Without the rank cap, a
+     *  fallback re-offered on each 45-minute pending cooldown
+     *  accumulated a tens-of-MB copy per attempt for a day. */
+    public static boolean shouldPruneFallbackApk(String fileName,
+            long lastModified, long now, int rankNewestFirst) {
+        if (!isFallbackApk(fileName)) return false;
+        return rankNewestFirst >= 1
+                || isStaleFallbackApk(fileName, lastModified, now);
+    }
+
+    /** System-installer fallback is only for verified bytes whose
+     *  PackageInstaller session failed. A download/checksum/
+     *  signature failure must never reach any installer. */
+    public static boolean shouldFallbackToSystemInstaller(
+            boolean verified, boolean packageInstallerFailed) {
+        return verified && packageInstallerFailed;
+    }
+
     public static boolean shouldAutoInstall(String tag, String attemptedTag,
             long attemptedAt, String failedTag, long failedAt, long now) {
+        return shouldAutoInstall(tag, attemptedTag, attemptedAt,
+                failedTag, failedAt, null, 0L, now);
+    }
+
+    /**
+     * Pending-confirmation gate: a verified APK already handed to
+     * PackageInstaller whose confirmation was never seen (direct
+     * launch BAL-blocked, notification permission denied) must not
+     * be re-downloaded on every foreground launch. It is retried
+     * automatically after 6 hours (the staged session may have
+     * expired by then); the manual Download/update tab is never
+     * gated by this. A future stamp (clock moved backwards) is
+     * treated as expired, like the other stamps.
+     */
+    public static boolean shouldAutoInstall(String tag, String attemptedTag,
+            long attemptedAt, String failedTag, long failedAt,
+            String pendingTag, long pendingAt, long now) {
         if (tag == null || tag.isEmpty()) return false;
         // A stamp in the future means the device clock moved
         // backwards after it was written. It must not throttle
@@ -75,6 +277,11 @@ public final class UpdaterUtils {
         long failedAge = now - failedAt;
         if (tag.equals(failedTag) && failedAge >= 0L
                 && failedAge < 60L * 60L * 1000L) {
+            return false;
+        }
+        long pendingAge = now - pendingAt;
+        if (tag.equals(pendingTag) && pendingAge >= 0L
+                && pendingAge < 6L * 60L * 60L * 1000L) {
             return false;
         }
         return true;

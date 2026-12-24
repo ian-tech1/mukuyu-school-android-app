@@ -63,6 +63,7 @@ public class UpdatesActivity extends Activity {
         if (!isNetworkAvailable()) { status.setText("Offline. Cached release information is shown when available and may not be the latest."); return; }
         check.setEnabled(false); status.setText("Checking GitHub Releases securely…");
         manager.checkForUpdates(true, forceRefresh, result -> {
+            if (isFinishing() || isDestroyed()) return;
             check.setEnabled(true);
             if (result.isSuccess()) {
                 metadata = result.metadata;
@@ -120,10 +121,11 @@ public class UpdatesActivity extends Activity {
     }
     private void download() {
         if (metadata == null) return; updateNow.setEnabled(false); check.setEnabled(false); progress.setVisibility(View.VISIBLE); progress.setProgress(0); status.setText("Downloading and verifying update…");
-        manager.downloadAndInstall(metadata, new UpdateManager.Callback() { @Override public void onProgress(long done, long total) { runOnUiThread(() -> { if (total > 0) progress.setProgress((int) Math.min(100, done * 100 / total)); }); } @Override public void onResult(UpdateManager.Result result) { check.setEnabled(true); progress.setVisibility(View.GONE); if (result.error != null) { status.setText(result.error); updateNow.setEnabled(true); } else status.setText("Verified. Android installer opened for your confirmation."); } });
+        manager.downloadAndInstall(metadata, new UpdateManager.Callback() { @Override public void onProgress(long done, long total) { runOnUiThread(() -> { if (!isFinishing() && !isDestroyed() && total > 0) progress.setProgress((int) Math.min(100, done * 100 / total)); }); } @Override public void onResult(UpdateManager.Result result) { if (isFinishing() || isDestroyed()) return; check.setEnabled(true); progress.setVisibility(View.GONE); if (result.error != null) { status.setText(result.error); updateNow.setEnabled(true); } else status.setText("Verified. Android installer opened for your confirmation."); } });
     }
     private void requestNotificationPermissionSafely() { if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS); }
     private boolean isNetworkAvailable() { ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE); if (cm == null) return false; Network n = cm.getActiveNetwork(); android.net.NetworkCapabilities c = n == null ? null : cm.getNetworkCapabilities(n); return c != null && c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET); }
-    @Override protected void onStart() { super.onStart(); ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE); if (cm != null && Build.VERSION.SDK_INT >= 24) { networkCallback = new ConnectivityManager.NetworkCallback() { @Override public void onAvailable(Network network) { runOnUiThread(() -> checkForUpdates(false)); } }; try { cm.registerDefaultNetworkCallback(networkCallback); } catch (Exception ignored) { } } }
+    @Override protected void onStart() { super.onStart(); ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE); if (cm != null && Build.VERSION.SDK_INT >= 24) { networkCallback = new ConnectivityManager.NetworkCallback() { @Override public void onAvailable(Network network) { runOnUiThread(() -> { // registerDefaultNetworkCallback fires immediately on every onStart; only re-check when the last check is stale, else returning to this screen flickers status/button for a cached result.
+ if (System.currentTimeMillis() - manager.getLastCheck() > 60_000L) checkForUpdates(false); }); } }; try { cm.registerDefaultNetworkCallback(networkCallback); } catch (Exception ignored) { } } }
     @Override protected void onStop() { ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE); if (cm != null && networkCallback != null) try { cm.unregisterNetworkCallback(networkCallback); } catch (Exception ignored) { } networkCallback = null; super.onStop(); }
 }

@@ -277,6 +277,7 @@ public class MainActivity extends Activity {
     private Uri pendingCameraUri;
     private File pendingCameraFile;
     private View customView;
+    private Bitmap videoPoster;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private BroadcastReceiver downloadReceiver;
     private String pendingDownloadUrl;
@@ -770,19 +771,28 @@ public class MainActivity extends Activity {
             int top;
             int right;
             int bottom;
+            int imeBottom = 0;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
                 left = safe.left;
                 top = safe.top;
                 right = safe.right;
                 bottom = safe.bottom;
+                // decorFitsSystemWindows=false: the window is not
+                // resized for the keyboard, so pad for the IME
+                // inset ourselves or it covers the login form /
+                // marks inputs at the bottom (PortalDesktopPolicy).
+                imeBottom = insets.getInsets(
+                        WindowInsets.Type.ime()).bottom;
             } else {
                 left = insets.getSystemWindowInsetLeft();
                 top = insets.getSystemWindowInsetTop();
                 right = insets.getSystemWindowInsetRight();
                 bottom = insets.getSystemWindowInsetBottom();
             }
-            view.setPadding(left, fullscreen ? 0 : top, right, fullscreen ? 0 : bottom);
+            view.setPadding(left, fullscreen ? 0 : top, right,
+                    PortalDesktopPolicy.bottomInsetPx(
+                            fullscreen ? 0 : bottom, imeBottom));
             return insets;
         });
         appRoot.requestApplyInsets();
@@ -978,10 +988,13 @@ public class MainActivity extends Activity {
             @Override
             public Bitmap getDefaultVideoPoster() {
                 // Default grey poster = reported grey blank video.
-                Bitmap poster = Bitmap.createBitmap(1, 1,
-                        Bitmap.Config.ARGB_8888);
-                poster.eraseColor(Color.BLACK);
-                return poster;
+                // Cached: Chromium asks per video element.
+                if (videoPoster == null) {
+                    videoPoster = Bitmap.createBitmap(1, 1,
+                            Bitmap.Config.ARGB_8888);
+                    videoPoster.eraseColor(Color.BLACK);
+                }
+                return videoPoster;
             }
 
             @Override
@@ -1004,6 +1017,12 @@ public class MainActivity extends Activity {
                 }
                 customView = view;
                 customViewCallback = callback;
+                // Stop painting the portal (and its video element)
+                // underneath the fullscreen surface: double raster
+                // on a low-end GPU greyed/stuttered fullscreen video.
+                if (portalWebView != null) {
+                    portalWebView.setVisibility(View.INVISIBLE);
+                }
                 view.setBackgroundColor(Color.BLACK);
                 view.setLayerType(View.LAYER_TYPE_HARDWARE, null);
                 webContainer.addView(view, new FrameLayout.LayoutParams(
@@ -1417,6 +1436,25 @@ public class MainActivity extends Activity {
                 text = json.optInt("text", 0);
                 elements = json.optInt("elements", 0);
             } catch (Exception ignored) { }
+            if (PortalDesktopPolicy.shouldForceHideLoadingOverlay(
+                    attempt, text, elements)) {
+                // Meaningful DOM for the whole bounded watchdog but
+                // the visual-state callback never landed: drop the
+                // splash instead of polling JS forever over a
+                // painted page.
+                blankVisualCallbackGeneration = -1L;
+                portalPageCommittedVisible = true;
+                loadingOverlay.setVisibility(View.GONE);
+                clearBlankPageWatchdog(generation);
+                if (PortalDesktopPolicy
+                        .shouldPersistForcedDesktopLayout(
+                                desktopLayoutForced, true)) {
+                    getSharedPreferences(DISPLAY_PREFS,
+                            MODE_PRIVATE).edit().putBoolean(
+                            "desktop_layout_forced", true).apply();
+                }
+                return;
+            }
             if (PortalDesktopPolicy.shouldHideLoadingOverlay(
                     true, text, elements)) {
                 // DOM is meaningful; still wait for Chromium to
@@ -1766,6 +1804,10 @@ public class MainActivity extends Activity {
     private void hideCustomView() {
         if (customView == null) return;
         webContainer.removeView(customView);
+        if (portalWebView != null && (offlinePanel == null
+                || offlinePanel.getVisibility() != View.VISIBLE)) {
+            portalWebView.setVisibility(View.VISIBLE);
+        }
         customView = null;
         if (customViewCallback != null) customViewCallback.onCustomViewHidden();
         customViewCallback = null;
@@ -2167,7 +2209,12 @@ public class MainActivity extends Activity {
 
     private void openDownloadedDocument(long id, boolean openAsPdf) {
         DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-        Uri uri = manager.getUriForDownloadedFile(id);
+        // DownloadManager may return file:// (legacy Downloads
+        // path); re-issue as content:// or opening/sharing throws
+        // FileUriExposedException on API 24+.
+        Uri uri = com.mukuyujuniorschool.portal.reports.ReportFileActions
+                .contentUriForDownload(
+                        this, manager.getUriForDownloadedFile(id));
         if (uri == null) {
             Toast.makeText(this, "The document was downloaded but could not be opened.", Toast.LENGTH_LONG).show();
             return;
@@ -2470,6 +2517,12 @@ public class MainActivity extends Activity {
             connection.setRequestProperty("User-Agent", DESKTOP_USER_AGENT);
             connection.setRequestProperty("Accept-Encoding", "gzip");
             if (accept != null) connection.setRequestProperty("Accept", accept);
+            String acceptLanguage =
+                    headerValue(reqHeaders, "Accept-Language");
+            if (acceptLanguage != null) {
+                connection.setRequestProperty(
+                        "Accept-Language", acceptLanguage);
+            }
             String cookie = CookieManager.getInstance().getCookie(url);
             if (cookie != null && !cookie.isEmpty()) {
                 connection.setRequestProperty("Cookie", cookie);
@@ -2477,14 +2530,23 @@ public class MainActivity extends Activity {
             int status = connection.getResponseCode();
             // Preserve session cookies on every response, redirects
             // included (sign-in bounce sets them there).
+            boolean cookiesSet = false;
             for (Map.Entry<String, List<String>> e
                     : connection.getHeaderFields().entrySet()) {
                 if (e.getKey() != null
                         && "set-cookie".equalsIgnoreCase(e.getKey())) {
                     for (String value : e.getValue()) {
                         CookieManager.getInstance().setCookie(url, value);
+                        cookiesSet = true;
                     }
                 }
+            }
+            if (cookiesSet) {
+                // Intercept thread, not main: make the sign-in
+                // session cookie durable/visible before Chromium
+                // follows the redirect we hand back, or the next
+                // hop can race it and bounce back to login.
+                CookieManager.getInstance().flush();
             }
             if (status == 301 || status == 302 || status == 303
                     || status == 307 || status == 308) {
@@ -2546,6 +2608,10 @@ public class MainActivity extends Activity {
                 if (key.equals("content-length")
                         || key.equals("content-encoding")
                         || key.equals("transfer-encoding")
+                        // Body is rewritten: the origin ETag no
+                        // longer describes these bytes and must not
+                        // be cached/revalidated against them.
+                        || key.equals("etag")
                         || key.equals("set-cookie")) continue;
                 headers.put(e.getKey(), e.getValue().get(0));
             }
@@ -2732,6 +2798,22 @@ public class MainActivity extends Activity {
         if (webContainer == null || view == null
                 || view != portalWebView
                 || view.getParent() != webContainer) return;
+        int widthDpNow = currentWidthDp(view);
+        ViewGroup.LayoutParams existing = view.getLayoutParams();
+        if (widthDpNow > 0 && widthDpNow == lastForcedCanvasWidthPx
+                && existing != null
+                && existing.width
+                        == ViewGroup.LayoutParams.MATCH_PARENT
+                && existing.height
+                        == ViewGroup.LayoutParams.MATCH_PARENT
+                && view.getScaleX() == 1f && view.getScaleY() == 1f) {
+            // Height-only resize (keyboard/insets animation fires
+            // this per frame) or repeat commit-visible: geometry
+            // already exact, MATCH_PARENT follows the container.
+            // Re-logging/re-pinning per frame was main-thread churn
+            // behind the flashing/ANR reports.
+            return;
+        }
         view.setPivotX(0f);
         view.setPivotY(0f);
         if (view.getScaleX() != 1f) view.setScaleX(1f);
@@ -2792,6 +2874,14 @@ public class MainActivity extends Activity {
         if (view == null) return;
         String script = "(function(){"
             + "window.__MUKUYU_NATIVE_ANDROID=true;"
+            // Injected on started/commit/finished: after the first
+            // injection the style + observer already exist, and
+            // re-running the full install-prompt scan 3x per
+            // navigation over the long Overview DOM was pure
+            // renderer cost. The observer below catches later
+            // prompts; a replaced head loses the style element,
+            // which re-enables this path.
+            + "if(window.__mukuyuInstallGuard&&document.getElementById('mukuyu-native-android-layout'))return;"
             + "window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();e.stopImmediatePropagation();},true);"
             + "var styleId='mukuyu-native-android-layout';var style=document.getElementById(styleId);"
             + "if(!style){style=document.createElement('style');style.id=styleId;style.textContent='"
@@ -2819,9 +2909,13 @@ public class MainActivity extends Activity {
             + "(root||document).querySelectorAll('[id*=install i],[class*=install i],[id*=pwa i],[class*=pwa i],[aria-label*=install i]'):[];"
             + "for(var i=0;i<nodes.length;i++){var n=nodes[i],t=(n.textContent||'').toLowerCase();"
             + "if(/add chrome shortcut|add to home screen|install (this )?(app|pwa)|progressive web app|install mukuyu/.test(t)&&!/install(ed)? (school|report|data)/.test(t))n.style.setProperty('display','none','important');}}"
-            + "hideInstallPrompt();setTimeout(hideInstallPrompt,2000);if(window.__mukuyuInstallGuard)return;window.__mukuyuInstallGuard=1;var pending=false;if(window.MutationObserver)new MutationObserver(function(){"
-            + "if(pending)return;pending=true;setTimeout(function(){pending=false;hideInstallPrompt();},1000);"
-            + "}).observe(document.body||document.documentElement,{childList:true});})();";
+            + "hideInstallPrompt();setTimeout(hideInstallPrompt,2000);if(window.__mukuyuInstallGuard)return;window.__mukuyuInstallGuard=1;var pending=false;if(window.MutationObserver)new MutationObserver(function(records){"
+            // Only scan when an added node could be an install
+            // prompt: the old observer ran the attribute-substring
+            // query over the whole document 1s after any mutation.
+            + "if(pending)return;var relevant=false;for(var i=0;i<records.length&&!relevant;i++){var added=records[i].addedNodes;for(var j=0;j<added.length;j++){var n=added[j];if(n.nodeType!==1)continue;var t=((n.id||'')+' '+(typeof n.className==='string'?n.className:'')+' '+(n.textContent||'').slice(0,120)).toLowerCase();if(/install|pwa|home screen|shortcut/.test(t)){relevant=true;break;}}}"
+            + "if(!relevant)return;pending=true;setTimeout(function(){pending=false;hideInstallPrompt();},1000);"
+            + "}).observe(document.body||document.documentElement,{childList:true,subtree:true});})();";
         view.evaluateJavascript(script, null);
     }
 

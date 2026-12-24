@@ -15,8 +15,13 @@ public final class InstallResultReceiver extends BroadcastReceiver {
     public static final String ACTION =
             "com.mukuyujuniorschool.portal.INSTALL_RESULT";
     public static final String EXTRA_TAG = "update_tag";
-    static final String CHANNEL_ID = "app_updates";
+    static final String CHANNEL_ID = UpdateManager.CHANNEL_ID;
     static final int NOTIFICATION_ID = 4108;
+    // Distinct ids: a permission-ask or system-installer-fallback
+    // tap target must not replace (or be replaced by) the pending
+    // PackageInstaller confirmation notification.
+    static final int PERMISSION_NOTIFICATION_ID = 4109;
+    static final int FALLBACK_NOTIFICATION_ID = 4110;
 
     @Override public void onReceive(Context context, Intent intent) {
         if (intent == null) return;
@@ -47,12 +52,23 @@ public final class InstallResultReceiver extends BroadcastReceiver {
         } else if (status == PackageInstaller.STATUS_SUCCESS) {
             android.util.Log.i("MukuyuUpdate", "Self-update installed");
             cancelConfirm(context);
+            cancelNotification(context,
+                    PERMISSION_NOTIFICATION_ID);
+            cancelNotification(context,
+                    FALLBACK_NOTIFICATION_ID);
             context.getSharedPreferences("android_updater",
                             Context.MODE_PRIVATE).edit()
                     .remove("last_install_error")
                     .remove("auto_attempted_tag")
                     .remove("auto_attempted_at")
+                    .remove("pending_install_tag")
+                    .remove("pending_install_at")
                     .apply();
+                    .remove("auto_failed_tag")
+                    .remove("auto_failed_at")
+                    .remove("auto_pending_tag")
+                    .remove("auto_pending_at")
+                    .commit();
         } else {
             String systemMessage = intent.getStringExtra(
                     PackageInstaller.EXTRA_STATUS_MESSAGE);
@@ -62,6 +78,8 @@ public final class InstallResultReceiver extends BroadcastReceiver {
                     "Self-update failed status=" + status
                             + " message=" + message);
             cancelConfirm(context);
+            cancelNotification(context,
+                    FALLBACK_NOTIFICATION_ID);
             // Surface the real reason on the Updates screen instead
             // of failing silently, and throttle this tag for a day
             // so automatic update does not re-download and re-prompt
@@ -73,11 +91,33 @@ public final class InstallResultReceiver extends BroadcastReceiver {
             android.content.SharedPreferences.Editor editor =
                     context.getSharedPreferences("android_updater",
                                     Context.MODE_PRIVATE).edit()
-                            .putString("last_install_error", message);
+                            .putString("last_install_error", message)
+                            .remove("pending_install_tag")
+                            .remove("pending_install_at");
             if (tag != null && !tag.isEmpty()) {
                 editor.putString("auto_attempted_tag", tag)
                         .putLong("auto_attempted_at",
                                 System.currentTimeMillis());
+                // Exactly one authoritative stamp: a retryable
+                // failure (storage freed, invalid package
+                // re-downloaded) must get its short cooldown even
+                // when an earlier decline of the same tag left a
+                // 24h attempted stamp -- shouldAutoInstall checks
+                // that stamp first, so leaving it silently
+                // overrode the retryable classification.
+                if (UpdaterUtils.installFailureIsRetryable(status)) {
+                    editor.putString("auto_failed_tag", tag)
+                            .putLong("auto_failed_at",
+                                    System.currentTimeMillis())
+                            .remove("auto_attempted_tag")
+                            .remove("auto_attempted_at");
+                } else {
+                    editor.putString("auto_attempted_tag", tag)
+                            .putLong("auto_attempted_at",
+                                    System.currentTimeMillis())
+                            .remove("auto_failed_tag")
+                            .remove("auto_failed_at");
+                }
             }
             editor.apply();
         }
@@ -120,6 +160,27 @@ public final class InstallResultReceiver extends BroadcastReceiver {
                     .setAutoCancel(true)
                     .setPriority(Notification.PRIORITY_HIGH)
                     .build();
+            if (Build.VERSION.SDK_INT >= 33
+                    && context.checkSelfPermission(
+                            android.Manifest.permission.POST_NOTIFICATIONS)
+                            != android.content.pm.PackageManager
+                                    .PERMISSION_GRANTED) {
+                context.getSharedPreferences("android_updater",
+                                Context.MODE_PRIVATE).edit()
+                        .putString("last_install_error",
+                                "Update is downloaded and verified, "
+                                        + "waiting for your confirmation. "
+                                        + "Allow notifications for Mukuyu "
+                                        + "or tap Update now to finish "
+                                        + "installing.")
+                        // Timestamp too: UpdatesActivity surfaces
+                        // a new error by comparing
+                        // last_install_error_at, so an untimestamped
+                        // waiting message never appeared on resume.
+                        .putLong("last_install_error_at",
+                                System.currentTimeMillis())
+                        .commit();
+            }
             manager.notify(NOTIFICATION_ID, notification);
         } catch (Exception ignored) {
             // Direct startActivity attempt still runs after this.
@@ -127,11 +188,15 @@ public final class InstallResultReceiver extends BroadcastReceiver {
     }
 
     private void cancelConfirm(Context context) {
+        cancelNotification(context, NOTIFICATION_ID);
+    }
+
+    private void cancelNotification(Context context, int id) {
         try {
             NotificationManager manager = (NotificationManager)
                     context.getSystemService(
                             Context.NOTIFICATION_SERVICE);
-            if (manager != null) manager.cancel(NOTIFICATION_ID);
+            if (manager != null) manager.cancel(id);
         } catch (Exception ignored) { }
     }
 }
