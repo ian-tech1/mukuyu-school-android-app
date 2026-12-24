@@ -197,6 +197,7 @@ public final class ReportsModule implements ShellTabModule {
                                     shell.accountId, shell.schoolId,
                                     LearnerFlags.disabled());
                             loadLearners();
+                            view.reloadAttendance();
                         }
                         @Override public void onError(String message) {
                             view.showMessage(message);
@@ -211,6 +212,8 @@ public final class ReportsModule implements ShellTabModule {
                     new ArrayList<ReportCardView.Option>();
             if (rows != null) {
                 for (ShellDataGateway.Option row : rows) {
+                    if (row == null || row.id == null
+                            || row.id.trim().isEmpty()) continue;
                     out.add(new ReportCardView.Option(row.id, row.label));
                     if (labels != null) labels.put(row.id, row.label);
                 }
@@ -228,6 +231,11 @@ public final class ReportsModule implements ShellTabModule {
             }
             final int[] remaining = new int[]{grades.size()};
             for (final ShellDataGateway.Option grade : grades) {
+                if (grade == null || grade.id == null
+                        || grade.id.trim().isEmpty()) {
+                    if (--remaining[0] == 0) view.setStreams(streams);
+                    continue;
+                }
                 shell.gateway.loadStreams(grade.id,
                         new ShellDataGateway.Callback<
                                 List<ShellDataGateway.Option>>() {
@@ -737,6 +745,55 @@ public final class ReportsModule implements ShellTabModule {
                     generatedPending = bundle.hasPendingChanges;
                     view.setReportReady(true);
                     action.run();
+                }
+            });
+        }
+
+        private int attendanceSequence;
+
+        @Override public void onLoadAttendance(
+                final String learnerId, final String yearId,
+                final String termId) {
+            final int sequence = ++attendanceSequence;
+            if (repository == null) {
+                // Database still loading: retry once it arrives via
+                // loadLearners -> view refresh is not guaranteed, so
+                // fail closed (save stays disabled).
+                view.attendanceLoadFailed(learnerId, yearId, termId);
+                return;
+            }
+            final ReportRepository.AttendanceNote[] holder =
+                    new ReportRepository.AttendanceNote[1];
+            final boolean[] failed = new boolean[1];
+            shell.gateway.runBackground(new Runnable() {
+                @Override public void run() {
+                    try {
+                        holder[0] = repository.attendanceNote(learnerId,
+                                yearId, termId);
+                    } catch (Exception e) {
+                        failed[0] = true;
+                    }
+                }
+            }, new ShellDataGateway.Callback<Boolean>() {
+                @Override public void onResult(Boolean ignored) {
+                    if (sequence != attendanceSequence) return;
+                    if (failed[0]) {
+                        view.attendanceLoadFailed(learnerId, yearId,
+                                termId);
+                        return;
+                    }
+                    ReportRepository.AttendanceNote note = holder[0];
+                    view.showAttendance(learnerId, yearId, termId,
+                            note == null ? null : note.daysPresent,
+                            note == null ? null : note.daysExpected,
+                            note == null ? null : note.conduct,
+                            note == null ? null : note.comment);
+                }
+                @Override public void onError(String message) {
+                    if (sequence == attendanceSequence) {
+                        view.attendanceLoadFailed(learnerId, yearId,
+                                termId);
+                    }
                 }
             });
         }

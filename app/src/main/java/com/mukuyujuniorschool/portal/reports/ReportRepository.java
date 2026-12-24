@@ -663,7 +663,7 @@ public final class ReportRepository {
                               ReportPeriod period) {
         for (StreamEntity stream
                 : db.structureDao().streamsForGrade(accountId, gradeId)) {
-            if (stream.id.equals(streamId)) {
+            if (streamId != null && streamId.equals(stream.id)) {
                 bundle.branding.classTeacherLabel = stream.classTeacherLabel;
             }
         }
@@ -1078,6 +1078,35 @@ public final class ReportRepository {
      * (portal: leave blank and save to remove). Staff only; the
      * server re-checks on sync. Head-teacher note is preserved.
      */
+    public static final class AttendanceNote {
+        public final Integer daysPresent;
+        public final Integer daysExpected;
+        public final String conduct;
+        public final String comment;
+        AttendanceNote(Integer p, Integer e, String c, String m) {
+            daysPresent = p; daysExpected = e; conduct = c; comment = m;
+        }
+    }
+
+    /** Saved attendance note, or null when none (blank editor). */
+    public AttendanceNote attendanceNote(String learnerId, String yearId,
+                                         String termId)
+            throws ReportUnavailableException {
+        requireEnabled();
+        requireStaff("Attendance and conduct are for staff accounts.");
+        if (attendanceKeyBlank(learnerId) || attendanceKeyBlank(yearId)
+                || attendanceKeyBlank(termId)) return null;
+        LearnerTermNoteEntity row = db.marksDao().note(accountId,
+                learnerId.trim(), yearId.trim(), termId.trim());
+        if (row == null || row.isTombstone) return null;
+        return new AttendanceNote(row.daysPresent, row.daysExpected,
+                row.conduct, row.classTeacherNote);
+    }
+
+    private static boolean attendanceKeyBlank(String v) {
+        return v == null || v.trim().isEmpty();
+    }
+
     public void saveAttendance(final String learnerId, final String yearId,
                                final String termId, final Integer daysPresent,
                                final Integer daysExpected, final String conduct,
