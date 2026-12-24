@@ -107,7 +107,7 @@ public final class RowApplier {
         }
         return applyUpsert(change.entity, change.key,
                 change.version == null ? 0 : change.version,
-                change.hash, change.data, change.changedAt, false, true);
+                change.hash, change.data, change.changedAt, false, true, true);
     }
 
     /**
@@ -125,19 +125,20 @@ public final class RowApplier {
             throws IntegrityException {
         return applyUpsert(change.entity, change.key,
                 change.version == null ? 0 : change.version,
-                trustedServerHash, change.data, change.changedAt, true, false);
+                trustedServerHash, change.data, change.changedAt, true, false, false);
     }
 
     private ApplyResult applyUpsert(String entity, String key, long version, String hash,
                                     JSONObject data, String serverUpdatedAt)
             throws IntegrityException {
         return applyUpsert(entity, key, version, hash, data, serverUpdatedAt,
-                false, true);
+                false, true, false);
     }
 
     private ApplyResult applyUpsert(String entity, String key, long version, String hash,
                                     JSONObject data, String serverUpdatedAt,
-                                    boolean forceOverwriteDirty, boolean verifyHash)
+                                    boolean forceOverwriteDirty, boolean verifyHash,
+                                    boolean guardVersionRegression)
             throws IntegrityException {
         ApplyResult result = new ApplyResult();
         SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(entity);
@@ -158,6 +159,13 @@ public final class RowApplier {
         String[] keyParts = SyncEntityRegistry.parseEntityKey(key);
         try {
             ExistingRow existing = existingRow(def, keyParts);
+            if (guardVersionRegression && existing != null
+                    && version < existing.serverVersion) {
+                // Stale/replayed delta (or a delete-then-recreate the
+                // cursor should have ordered): never downgrade a
+                // newer stored row or its base identity.
+                return result;
+            }
             if (!forceOverwriteDirty && existing != null
                     && isLocallyDirty(existing.syncState)) {
                 // A pull never overwrites a locally dirty row. A
@@ -166,8 +174,14 @@ public final class RowApplier {
                 // the pending local edit and its outbox op survive
                 // (previously it fell through to upsertMapped, which
                 // overwrote the edit and marked the row clean).
-                if (hash != null && !hash.equals(existing.baseHash)
-                        && !hash.equals(existing.serverHash)) {
+                if ((hash != null && !hash.equals(existing.baseHash)
+                        && !hash.equals(existing.serverHash))
+                        || (hash == null
+                                && version > existing.serverVersion)) {
+                    // Hash-null (pre-capture) server rows used to be
+                    // skipped silently here: the cursor advanced, no
+                    // conflict was recorded, and the server change
+                    // was lost until a push happened to collide.
                     recordConflict(def, key, data, version, hash, null);
                     result.conflictsRecorded++;
                 }
@@ -207,6 +221,11 @@ public final class RowApplier {
         }
         if (existing == null) {
             // Already absent locally; nothing to tombstone.
+            result.tombstoned++;
+            return result;
+        }
+        if (version > 0 && version < existing.serverVersion) {
+            // Stale delete for a row recreated at a newer version.
             result.tombstoned++;
             return result;
         }
@@ -321,7 +340,7 @@ public final class RowApplier {
     private void recordConflict(SyncEntityRegistry.EntityDef def, String key, JSONObject serverData,
                                 long serverVersion, String serverHash, String changedBy) {
         ConflictEntity conflict = new ConflictEntity();
-        conflict.id = "pull:" + def.entity + ":" + key;
+        conflict.id = "pull:" + accountId + ":" + def.entity + ":" + key;
         conflict.accountId = accountId;
         conflict.operationId = "";
         conflict.entity = def.entity;
@@ -333,6 +352,9 @@ public final class RowApplier {
         conflict.serverChangedBy = changedBy;
         conflict.state = "open";
         conflict.createdAt = SyncTime.nowIso();
+        ConflictEntity existing = db.syncDao().conflictById(conflict.id);
+        if (existing != null && "open".equals(existing.state)
+                && existing.serverVersion >= serverVersion) return;
         db.syncDao().upsertConflict(conflict);
     }
 
@@ -340,12 +362,14 @@ public final class RowApplier {
         String syncState;
         String serverHash;
         String baseHash;
+        long serverVersion;
     }
 
     private ExistingRow existingRow(SyncEntityRegistry.EntityDef def, String[] keyParts) {
         if (def.pkColumns.length == 0 || keyParts.length < def.pkColumns.length) return null;
         StringBuilder sql = new StringBuilder(
-                "SELECT sync_state, server_hash, base_hash FROM ").append(def.table)
+                "SELECT sync_state, server_hash, base_hash, server_version FROM ")
+                .append(def.table)
                 .append(" WHERE account_id = ?");
         List<Object> args = new ArrayList<Object>();
         args.add(accountId);
@@ -367,6 +391,7 @@ public final class RowApplier {
             row.syncState = cursor.getString(0);
             row.serverHash = cursor.getString(1);
             row.baseHash = cursor.getString(2);
+            row.serverVersion = cursor.isNull(3) ? 0 : cursor.getLong(3);
             return row;
         } finally {
             cursor.close();
@@ -433,6 +458,143 @@ public final class RowApplier {
 
     private SupportSQLiteDatabase writable() {
         return db.getOpenHelper().getWritableDatabase();
+    }
+
+
+    // ---- re-bootstrap sweep ---------------------------------------
+    // A re-bootstrap (epoch/rescope/registry/heal) upserts every row
+    // the server still has, but delta pull from the snapshot seq can
+    // never deliver deletes that happened before the snapshot, so
+    // rows deleted server-side (or scoped away from this account)
+    // lingered locally forever and readiness counted them as proof.
+    // Seen keys are recorded per page in a small account-scoped table
+    // (not a Room entity: no schema migration, created if absent,
+    // cleared on completion/reset of the download) and, once the
+    // manifest counts are satisfied, clean local rows the snapshot
+    // did not contain are tombstoned. Dirty rows are never swept:
+    // their pending work must conflict/resolve explicitly.
+
+    private void ensureSeenTable() {
+        writable().execSQL("CREATE TABLE IF NOT EXISTS bootstrap_seen ("
+                + "account_id TEXT NOT NULL, entity TEXT NOT NULL,"
+                + " entity_key TEXT NOT NULL,"
+                + " PRIMARY KEY (account_id, entity, entity_key))");
+    }
+
+    /** Start a fresh download: forget keys from any previous attempt. */
+    public void clearBootstrapSeen() {
+        ensureSeenTable();
+        writable().execSQL("DELETE FROM bootstrap_seen WHERE account_id = ?",
+                new Object[]{accountId});
+    }
+
+    public void recordBootstrapSeen(String entity, String key) {
+        if (entity == null || key == null) return;
+        ensureSeenTable();
+        writable().execSQL("INSERT OR IGNORE INTO bootstrap_seen"
+                        + " (account_id, entity, entity_key) VALUES (?, ?, ?)",
+                new Object[]{accountId, entity, key});
+    }
+
+    public int bootstrapSeenCount() {
+        ensureSeenTable();
+        Cursor cursor = writable().query(
+                "SELECT COUNT(*) FROM bootstrap_seen WHERE account_id = ?",
+                new Object[]{accountId});
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : 0;
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
+     * Tombstone clean, non-tombstone local rows for manifest entities
+     * that this bootstrap snapshot did not deliver. Returns rows
+     * swept. No-op (0) when no seen keys were recorded (legacy
+     * pages-complete state from before the sweep existed), so an
+     * upgrade never sweeps on absent evidence.
+     */
+    public int sweepStaleCleanRows(java.util.Set<String> manifestEntities) {
+        if (manifestEntities == null || bootstrapSeenCount() == 0) return 0;
+        int swept = 0;
+        for (String entity : manifestEntities) {
+            SyncEntityRegistry.EntityDef def = SyncEntityRegistry.get(entity);
+            if (def == null || !def.isMapped() || def.pkColumns.length == 0) {
+                continue;
+            }
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            Cursor seenCursor = writable().query(
+                    "SELECT entity_key FROM bootstrap_seen"
+                            + " WHERE account_id = ? AND entity = ?",
+                    new Object[]{accountId, entity});
+            try {
+                while (seenCursor.moveToNext()) seen.add(seenCursor.getString(0));
+            } finally {
+                seenCursor.close();
+            }
+            StringBuilder columns = new StringBuilder();
+            for (String column : def.pkColumns) {
+                if (columns.length() > 0) columns.append(", ");
+                columns.append(column);
+            }
+            String sql = "SELECT " + columns + " FROM " + def.table
+                    + " WHERE account_id = ? AND sync_state = 'clean'"
+                    + " AND is_tombstone = 0";
+            if ("role_access_policy".equals(entity)) {
+                sql += " AND id LIKE 'role_access_policy:%'";
+            }
+            List<String[]> stale = new ArrayList<String[]>();
+            Cursor cursor = writable().query(sql, new Object[]{accountId});
+            try {
+                while (cursor.moveToNext()) {
+                    String[] parts = new String[def.pkColumns.length];
+                    for (int i = 0; i < parts.length; i++) {
+                        parts[i] = cursor.isNull(i) ? "" : cursor.getString(i);
+                    }
+                    if (!seen.contains(localKeyForEntity(entity, parts))) {
+                        stale.add(parts);
+                    }
+                }
+            } finally {
+                cursor.close();
+            }
+            for (String[] parts : stale) {
+                StringBuilder update = new StringBuilder("UPDATE ")
+                        .append(def.table)
+                        .append(" SET is_tombstone = 1, last_synced_at = ?"
+                                + " WHERE account_id = ?"
+                                + " AND sync_state = 'clean'"
+                                + " AND is_tombstone = 0");
+                List<Object> args = new ArrayList<Object>();
+                args.add(SyncTime.nowIso());
+                args.add(accountId);
+                for (int i = 0; i < def.pkColumns.length; i++) {
+                    update.append(" AND ").append(def.pkColumns[i]).append(" = ?");
+                    args.add(parts[i]);
+                }
+                writable().execSQL(update.toString(), args.toArray());
+                swept++;
+            }
+        }
+        return swept;
+    }
+
+    /** Local PK values -> the entity key the server delivered. */
+    static String localKeyForEntity(String entity, String[] pkParts) {
+        String[] parts = pkParts.clone();
+        if ("grading_bands".equals(entity) && parts.length > 0
+                && parts[0].startsWith("band-")) {
+            parts[0] = parts[0].substring("band-".length());
+        } else if ("guardian_contacts".equals(entity) && parts.length > 0
+                && parts[0].endsWith("-email")) {
+            parts[0] = parts[0].substring(0,
+                    parts[0].length() - "-email".length());
+        } else if ("role_access_policy".equals(entity) && parts.length > 0
+                && parts[0].startsWith("role_access_policy:")) {
+            parts[0] = parts[0].substring("role_access_policy:".length());
+        }
+        return SyncEntityRegistry.entityKey(parts);
     }
 
     /**

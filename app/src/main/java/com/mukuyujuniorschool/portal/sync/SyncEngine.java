@@ -45,6 +45,21 @@ public final class SyncEngine {
         void onProgress(String stage, int appliedRows, int expectedRows);
     }
 
+    /**
+     * Persists a server-rotated device token (pull directive
+     * {@code rotate_token}). The engine calls {@code /auth/refresh}
+     * itself and hands the replacement here to be wrapped and stored
+     * against this account's enrolment before the new token is used
+     * for push/checkpoint. Throwing means the replacement could not
+     * be stored: the run then reports auth-required instead of
+     * silently continuing on a token the server may have retired.
+     */
+    public interface TokenRotator {
+        void onTokenRotated(String newDeviceToken,
+                            String tokenExpiresAt,
+                            String deviceId) throws Exception;
+    }
+
     public static final class SyncOutcome {
         public boolean ran;
         public boolean bootstrapCompletedNow;
@@ -60,8 +75,21 @@ public final class SyncEngine {
         public boolean needsRebootstrap;
         public boolean upgradeRequired;
         public boolean transientFailure;
+        /**
+         * An authenticated bootstrap/pull/checkpoint request succeeded
+         * this run, even if queued work remains outstanding. Session
+         * renewal keys off this, not errorCode == null: push being
+         * unavailable must not lapse offline authorisation while
+         * pull/checkpoint authenticate every run.
+         */
+        public boolean serverContactConfirmed;
+        /** Clean stale rows tombstoned by the re-bootstrap sweep. */
+        public int sweptStaleRows;
         public boolean directivesRotateToken;
         public boolean directivesCapabilitiesChanged;
+        /** True once a rotate_token directive was honoured and the
+         *  replacement token persisted via the TokenRotator. */
+        public boolean tokenRotated;
     }
 
     private static final int BOOTSTRAP_PAGE_SIZE = 500;
@@ -85,6 +113,7 @@ public final class SyncEngine {
     private final NativeSyncClient client;
     private final SyncManifestStore manifestStore;
     private ProgressListener progressListener;
+    private TokenRotator tokenRotator;
     private Sleeper sleeper = new Sleeper() {
         @Override public void sleep(long millis) throws InterruptedException {
             Thread.sleep(millis);
@@ -106,6 +135,10 @@ public final class SyncEngine {
         this.progressListener = listener;
     }
 
+    public void setTokenRotator(TokenRotator rotator) {
+        this.tokenRotator = rotator;
+    }
+
     void setSleeper(Sleeper sleeper) {
         if (sleeper != null) this.sleeper = sleeper;
     }
@@ -118,7 +151,15 @@ public final class SyncEngine {
      * One full sync pass. Blocking; call from WorkManager or a background
      * executor, never the main thread.
      */
+    private static final Object SYNC_LOCK = new Object();
+
     public SyncOutcome syncNow(String deviceToken) {
+        synchronized (SYNC_LOCK) {
+            return syncNowLocked(deviceToken);
+        }
+    }
+
+    private SyncOutcome syncNowLocked(String deviceToken) {
         SyncOutcome outcome = new SyncOutcome();
         if (!flags.engineEnabled()) return outcome;
         if (deviceToken == null || deviceToken.isEmpty()) {
@@ -155,9 +196,30 @@ public final class SyncEngine {
                 if (!loadOrCreateState().bootstrapComplete) throw failure;
                 pullFailure = failure;
             }
+            // Pull directives are instructions, not decoration: honour
+            // them before push/checkpoint. rotate_token refreshes and
+            // persists the replacement token; capabilities_changed
+            // re-reads capabilities so push gating/protocol checks use
+            // current server state, not the stale start-of-run copy.
+            // A directive failure never stamps success (see below).
+            String activeToken = deviceToken;
+            Exception directiveFailure = null;
+            try {
+                DirectiveResult directed = honourDirectives(
+                        activeToken, capabilities, outcome);
+                activeToken = directed.token;
+                capabilities = directed.capabilities;
+            } catch (NativeSyncClient.ApiException | IOException failure) {
+                directiveFailure = failure;
+            }
+            // A directive failure must not starve the outbox either:
+            // push still attempts with the current token (the server
+            // refuses safely if it is dead/withdrawn), and the
+            // directive failure is thrown below before any checkpoint
+            // or success stamp.
             if (flags.pushEnabled() && capabilities.featurePush) {
                 OutboxProcessor processor = new OutboxProcessor(db, accountId, client);
-                outcome.push = processor.pushDue(deviceToken, parseEpoch(state),
+                outcome.push = processor.pushDue(activeToken, parseEpoch(state),
                         state.dataScopeVersion, System.currentTimeMillis());
                 if (outcome.push.authRequired) {
                     outcome.authRequired = true;
@@ -208,18 +270,27 @@ public final class SyncEngine {
                         && !outcome.push.upgradeRequired
                         && outcome.push.applied + outcome.push.duplicates > 0) {
                     // Reconcile server versions/hashes after push.
-                    pullAll(deviceToken, state, outcome);
+                    pullAll(activeToken, state, outcome);
+                    // Directives on the reconciling pull count too:
+                    // rotate before checkpoint so the checkpoint (and
+                    // every later run) uses the persisted replacement.
+                    try {
+                        DirectiveResult directed = honourDirectives(
+                                activeToken, capabilities, outcome);
+                        activeToken = directed.token;
+                        capabilities = directed.capabilities;
+                    } catch (NativeSyncClient.ApiException
+                            | IOException failure) {
+                        directiveFailure = failure;
+                    }
                 }
             }
-            if (pullFailure instanceof NativeSyncClient.ApiException) {
-                throw (NativeSyncClient.ApiException) pullFailure;
-            }
-            if (pullFailure instanceof IOException) {
-                throw (IOException) pullFailure;
-            }
-            if (pullFailure instanceof RowApplier.IntegrityException) {
-                throw (RowApplier.IntegrityException) pullFailure;
-            }
+            // Push-proved auth/rebootstrap/upgrade states outrank a
+            // pull failure: rethrowing the pull error first overwrote
+            // authRequired/needsRebootstrap in recordApiFailure (or
+            // recorded NETWORK over a dead token), so the worker
+            // timer-retried instead of surfacing re-login and the
+            // bootstrap reset for a 409 never happened.
             if (outcome.needsRebootstrap || outcome.upgradeRequired) {
                 // 409/426 push refusal: queued work is preserved;
                 // reset bootstrap for 409 so the next run re-downloads,
@@ -238,7 +309,22 @@ public final class SyncEngine {
                 persistError(state, outcome.errorCode, outcome.errorMessage);
                 return outcome;
             }
-            checkpoint(deviceToken, state, outcome);
+            if (pullFailure instanceof NativeSyncClient.ApiException) {
+                throw (NativeSyncClient.ApiException) pullFailure;
+            }
+            if (pullFailure instanceof IOException) {
+                throw (IOException) pullFailure;
+            }
+            if (pullFailure instanceof RowApplier.IntegrityException) {
+                throw (RowApplier.IntegrityException) pullFailure;
+            }
+            if (directiveFailure instanceof NativeSyncClient.ApiException) {
+                throw (NativeSyncClient.ApiException) directiveFailure;
+            }
+            if (directiveFailure instanceof IOException) {
+                throw (IOException) directiveFailure;
+            }
+            checkpoint(activeToken, state, outcome);
             int outstanding = outstandingWorkCount();
             if (outcome.transientFailure
                     || outstanding > 0
@@ -299,6 +385,85 @@ public final class SyncEngine {
         return outcome;
     }
 
+    private static final class DirectiveResult {
+        final String token;
+        final NativeSyncClient.Capabilities capabilities;
+        DirectiveResult(String token,
+                        NativeSyncClient.Capabilities capabilities) {
+            this.token = token;
+            this.capabilities = capabilities;
+        }
+    }
+
+    /**
+     * Act on pull directives recorded in the outcome. Flags are
+     * consumed (cleared) once honoured so a second pull in the same
+     * run only re-triggers on a fresh directive. Failures propagate:
+     * the caller records them and never stamps success, because a
+     * server that asked for rotation/capability refresh has not been
+     * obeyed yet. Queued work is untouched either way.
+     */
+    private DirectiveResult honourDirectives(
+            String activeToken,
+            NativeSyncClient.Capabilities capabilities,
+            SyncOutcome outcome)
+            throws IOException, NativeSyncClient.ApiException {
+        if (outcome.directivesRotateToken
+                || manifestStore.pendingTokenRotation(accountId)) {
+            if (tokenRotator == null) {
+                // No persistence seam wired: continuing would strand
+                // the replacement token. Fail transiently so the
+                // directive is retried by a correctly wired caller
+                // instead of being silently dropped.
+                throw new IOException("Device token rotation is"
+                        + " pending; sync will retry.");
+            }
+            NativeSyncClient.LoginResult refreshed =
+                    client.refresh(activeToken);
+            String actorId = refreshed.actor == null ? null
+                    : refreshed.actor.optString("id", null);
+            if (refreshed.deviceToken == null
+                    || refreshed.deviceToken.isEmpty()
+                    || (actorId != null && !actorId.isEmpty()
+                            && !actorId.equals(accountId))) {
+                // A replacement for another account must never be
+                // stored under this enrolment.
+                throw new NativeSyncClient.ApiException(
+                        "DEVICE_TOKEN_INVALID",
+                        "Sign in online again; offline work is kept.",
+                        401, false, 0, refreshed.requestId,
+                        refreshed.serverTime, null);
+            }
+            try {
+                tokenRotator.onTokenRotated(refreshed.deviceToken,
+                        refreshed.tokenExpiresAt, refreshed.deviceId);
+            } catch (Exception persistFailure) {
+                // The server may already have retired the old token
+                // and the replacement is lost: honest auth-required,
+                // never a success stamp on a dead enrolment.
+                throw new NativeSyncClient.ApiException(
+                        "DEVICE_TOKEN_INVALID",
+                        "Sign in online again; offline work is kept.",
+                        401, false, 0, refreshed.requestId,
+                        refreshed.serverTime, null);
+            }
+            activeToken = refreshed.deviceToken;
+            outcome.directivesRotateToken = false;
+            outcome.tokenRotated = true;
+            manifestStore.setPendingTokenRotation(accountId, false);
+        }
+        if (outcome.directivesCapabilitiesChanged) {
+            NativeSyncClient.Capabilities fresh = client.capabilities();
+            if (fresh.protocolMinSupported
+                    > SyncEntityRegistry.PROTOCOL_VERSION) {
+                throw upgradeRequired();
+            }
+            capabilities = fresh;
+            outcome.directivesCapabilitiesChanged = false;
+        }
+        return new DirectiveResult(activeToken, capabilities);
+    }
+
     private void bootstrap(String deviceToken, SyncStateEntity state, SyncOutcome outcome)
             throws IOException, NativeSyncClient.ApiException, RowApplier.IntegrityException {
         RowApplier applier = new RowApplier(db, accountId, schoolId);
@@ -314,6 +479,8 @@ public final class SyncEngine {
                 state.bootstrapCursor = null;
                 saveState(state);
             }
+            outcome.sweptStaleRows += applier.sweepStaleCleanRows(
+                    manifest.counts.keySet());
             outcome.bootstrapCompletedNow = true;
             return;
         }
@@ -330,10 +497,18 @@ public final class SyncEngine {
             return;
         }
         boolean resumed = cursor != null;
+        boolean seenCleared = false;
         for (int page = 0; page < MAX_PAGES_PER_RUN; page++) {
             NativeSyncClient.BootstrapPage bootstrapPage =
                     bootstrapPageWithRetry(deviceToken, cursor, state.dataScopeVersion);
             verifyBootstrapPage(bootstrapPage);
+            outcome.serverContactConfirmed = true;
+            if (!seenCleared && !resumed) {
+                // Fresh download: seen keys from an older attempt must
+                // not protect rows this snapshot no longer contains.
+                applier.clearBootstrapSeen();
+                seenCleared = true;
+            }
             if (manifest == null || cursor == null) {
                 // Fresh download (or the manifest write was lost by an
                 // older build while a cursor survived). When resuming
@@ -386,6 +561,7 @@ public final class SyncEngine {
                 @Override public void run() {
                     RowApplier.ApplyResult total = new RowApplier.ApplyResult();
                     for (NativeSyncClient.BootstrapRow row : sortedRows) {
+                        applier.recordBootstrapSeen(row.entity, row.key);
                         RowApplier.ApplyResult applied;
                         try {
                             applied = applier.applyBootstrapRow(row);
@@ -416,6 +592,16 @@ public final class SyncEngine {
             // Manifest first, synchronously, then state: a crash
             // between the two replays this page (idempotent upserts,
             // capped counts) instead of losing the manifest update.
+            if (countsDone && bootstrapPage.complete) {
+                // Sweep before stamping pagesComplete: rows the
+                // snapshot no longer contains (deleted/scoped away
+                // before the snapshot) are tombstoned now, because
+                // delta pull can never deliver those deletes. Seen
+                // keys survive until checkpoint so a crash here
+                // replays the page and sweeps idempotently.
+                outcome.sweptStaleRows += applier.sweepStaleCleanRows(
+                        manifest.counts.keySet());
+            }
             manifest.pagesComplete = countsDone && bootstrapPage.complete;
             saveManifestOrThrow(manifest);
             state.epoch = Long.toString(bootstrapPage.epoch);
@@ -480,8 +666,14 @@ public final class SyncEngine {
         // the snapshot (bootstrap just finished and a previous run
         // already pulled past it), there is nothing to reconcile.
         SyncManifestStore.Manifest manifest = manifestStore.load(accountId);
+        // Strictly past the snapshot only: bootstrap leaves
+        // cursorSeq == snapshotSeq, and a re-bootstrap still carries
+        // lastSuccessfulSyncAt from before the reset, so >= skipped
+        // the mandatory delta reconciliation entirely and the run
+        // then checkpointed and stamped success over changes made
+        // after the snapshot. == must pull (idempotent when empty).
         if (!state.bootstrapComplete && manifest != null && manifest.pagesComplete
-                && state.cursorSeq >= manifest.snapshotSeq
+                && state.cursorSeq > manifest.snapshotSeq
                 && state.lastSuccessfulSyncAt != null) {
             return;
         }
@@ -491,6 +683,19 @@ public final class SyncEngine {
             NativeSyncClient.PullPage pullPage = pullPageWithRetry(
                     deviceToken, sinceSeq, epoch, state.dataScopeVersion);
             verifyPullPage(pullPage);
+            if (epoch != null && pullPage.epoch != epoch.longValue()) {
+                // Delta from a different epoch (server restore/reset)
+                // must never apply onto this epoch's rows/cursor,
+                // even if the server omitted the 409/directive.
+                resetBootstrap(state);
+                outcome.needsRebootstrap = true;
+                throw new NativeSyncClient.ApiException("EPOCH_CHANGED",
+                        "Your offline data needs a fresh download."
+                                + " Offline work is kept.",
+                        409, false, 0, pullPage.requestId,
+                        pullPage.serverTime, null);
+            }
+            outcome.serverContactConfirmed = true;
             final NativeSyncClient.PullPage pageToApply = pullPage;
             final RowApplier.ApplyResult[] holder = new RowApplier.ApplyResult[1];
             final List<NativeSyncClient.PullChange> sortedChanges =
@@ -522,6 +727,13 @@ public final class SyncEngine {
             state.epoch = Long.toString(pullPage.epoch);
             if (pullPage.dataScopeVersion != null) {
                 state.dataScopeVersion = pullPage.dataScopeVersion;
+            }
+            // Persist a rotation directive before advancing the
+            // cursor past its page: if honouring it fails (or the
+            // process dies), the next run must retry even when the
+            // server does not re-send the directive.
+            if (pullPage.directives.contains("rotate_token")) {
+                manifestStore.setPendingTokenRotation(accountId, true);
             }
             saveState(state);
             for (String directive : pullPage.directives) {
@@ -563,6 +775,7 @@ public final class SyncEngine {
                 && manifest.countsSatisfied();
         client.checkpoint(deviceToken, parseEpoch(state), state.cursorSeq,
                 completingBootstrap || state.bootstrapComplete);
+        outcome.serverContactConfirmed = true;
         if (completingBootstrap) {
             // Manifest completion stamp first (synchronous commit),
             // then the state flag: a crash between them is healed on
@@ -575,6 +788,7 @@ public final class SyncEngine {
             state.bootstrapComplete = true;
             state.bootstrapCursor = null;
             saveState(state);
+            new RowApplier(db, accountId, schoolId).clearBootstrapSeen();
             outcome.bootstrapCompletedNow = true;
         }
     }
@@ -728,6 +942,7 @@ public final class SyncEngine {
         state.cursorSeq = 0;
         saveState(state);
         manifestStore.clear(accountId);
+        new RowApplier(db, accountId, schoolId).clearBootstrapSeen();
     }
 
     private void saveManifestOrThrow(SyncManifestStore.Manifest manifest)
@@ -952,19 +1167,23 @@ public final class SyncEngine {
 
     private void recordApiFailure(SyncStateEntity state, NativeSyncClient.ApiException e,
                                   SyncOutcome outcome) {
-        outcome.errorCode = e.code;
+        outcome.errorCode = e.effectiveCode();
         outcome.errorMessage = e.getMessage();
         outcome.requestId = e.requestId;
-        outcome.authRequired = e.isAuthFailure();
-        outcome.needsRebootstrap = e.needsRebootstrap();
-        outcome.upgradeRequired = e.isUpgradeRequired();
+        // OR, never overwrite: a later failure (e.g. the reconciling
+        // pull) must not clear a push-proved auth/rebootstrap state.
+        outcome.authRequired = outcome.authRequired || e.isAuthFailure();
+        outcome.needsRebootstrap =
+                outcome.needsRebootstrap || e.needsRebootstrap();
+        outcome.upgradeRequired =
+                outcome.upgradeRequired || e.isUpgradeRequired();
         // 429/5xx are transient even when the error body omits the
         // retryable flag (the client only forces it for 5xx).
         outcome.transientFailure = isTransient(e);
         if (outcome.needsRebootstrap) {
             resetBootstrap(state);
         }
-        persistError(state, e.code, e.getMessage());
+        persistError(state, e.effectiveCode(), e.getMessage());
     }
 
     private void persistError(SyncStateEntity state, String code, String message) {
@@ -1005,7 +1224,19 @@ public final class SyncEngine {
                         "SELECT (SELECT COUNT(*) FROM outbox_operations"
                                 + " WHERE account_id = ?"
                                 + " AND state NOT IN ('conflicted',"
-                                + " 'blocked'))"
+                                + " 'blocked')"
+                                // Dependents of a terminal (blocked/
+                                // conflicted) operation can never progress
+                                // by retrying; counting them retryable
+                                // rescheduled sync forever.
+                                + " AND NOT EXISTS (SELECT 1"
+                                + " FROM outbox_operations dep"
+                                + " WHERE dep.account_id ="
+                                + " outbox_operations.account_id"
+                                + " AND dep.operation_id ="
+                                + " outbox_operations.depends_on"
+                                + " AND dep.state IN ('conflicted',"
+                                + " 'blocked')))"
                                 + " + (SELECT COUNT(*) FROM document_uploads"
                                 + " WHERE account_id = ?"
                                 + " AND state <> 'done')",

@@ -62,10 +62,45 @@ public final class NativeSyncWorker extends Worker {
                 // do not retry on a timer.
                 return Result.success();
             }
+            // Account isolation: the newest unrevoked enrolment is
+            // not enough on its own. While a second account's setup
+            // is mid-flight (enrolment stored, PIN/state still the
+            // previous account), background sync must not push/pull
+            // under the new account behind the old account's PIN.
+            String stateAccount = new com.mukuyujuniorschool.portal
+                    .provisioning.ProvisioningState(context).accountId;
+            String pinAccount = new com.mukuyujuniorschool.portal
+                    .offlineauth.OfflineAuthManager(
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .SharedPreferencesOfflineAuthStorage(context),
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .KeystoreOuterWrap(),
+                    new com.mukuyujuniorschool.portal.offlineauth
+                            .AndroidAuthClock())
+                    .enrolledAccountIdOrNull();
+            if (!accountMatchesOwner(accountId, stateAccount, pinAccount)) {
+                return Result.success();
+            }
             NativeSyncClient client = new NativeSyncClient(
                     new HttpSyncTransport(flags.baseUrl(), BuildConfig.VERSION_CODE));
             SyncEngine engine = new SyncEngine(db, accountId, provider.schoolId(),
                     flags, client, new SyncManifestStore(context));
+            engine.setTokenRotator((newToken, expiresAt, deviceId) -> {
+                // Persist the rotated token wrapped, only into this
+                // account's still-unrevoked enrolment row.
+                DeviceEnrolmentEntity row =
+                        db.syncDao().deviceEnrolment(accountId);
+                if (row == null || row.revokedAt != null) {
+                    throw new IllegalStateException(
+                            "Enrolment no longer active.");
+                }
+                row.tokenCipher = new DeviceTokenWrap().wrapToken(newToken);
+                if (expiresAt != null) row.tokenExpiresAt = expiresAt;
+                if (deviceId != null && !deviceId.isEmpty()) {
+                    row.deviceId = deviceId;
+                }
+                db.syncDao().upsertDeviceEnrolment(row);
+            });
             // Queued offline document uploads post before sync so
             // their metadata returns in this run's pull.
             boolean uploadFailed = false;
@@ -91,7 +126,7 @@ public final class NativeSyncWorker extends Worker {
             }
             if (outcome.authRequired) provider.onTokenInvalid();
             if (outcome.ran && !outcome.authRequired
-                    && outcome.errorCode == null) {
+                    && outcome.serverContactConfirmed) {
                 // Authenticated sync renews the PIN authorisation
                 // window so regular syncing never lapses offline
                 // access. Account-scoped + integrity-checked inside.
@@ -144,6 +179,24 @@ public final class NativeSyncWorker extends Worker {
         } finally {
             opened.close();
         }
+    }
+
+    /**
+     * True when the enrolment the worker picked belongs to the
+     * account that owns provisioning state / the offline PIN.
+     * Unknown owners (legacy rows, neither recorded) do not block;
+     * a recorded different owner always does.
+     */
+    static boolean accountMatchesOwner(String enrolmentAccountId,
+                                       String stateAccountId,
+                                       String pinAccountId) {
+        if (enrolmentAccountId == null) return false;
+        if (stateAccountId != null
+                && !stateAccountId.equals(enrolmentAccountId)) {
+            return false;
+        }
+        return pinAccountId == null
+                || pinAccountId.equals(enrolmentAccountId);
     }
 
     /** Retry cap: never timer-retry forever. */
