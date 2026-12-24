@@ -28,6 +28,11 @@ import java.util.Set;
  * from the same Room rows as the Overview. Missing marks excluded.
  */
 public final class AnalysisAnalytics {
+    static final double TIE_EPSILON = 1e-9;
+    static boolean tied(double a, double b) {
+        return Math.abs(a - b) <= TIE_EPSILON;
+    }
+
     private AnalysisAnalytics() { }
 
     public static final class Scope {
@@ -396,16 +401,15 @@ public final class AnalysisAnalytics {
                 return Double.compare(bv, av);
             }
         });
-        Map<Double, Integer> rankByScore = new HashMap<Double, Integer>();
+        int rankPosition = 0; Double previousScore = null;
         for (int i = 0; i < out.rows.size(); i++) {
-            Double score = out.rows.get(i).rankingScore;
-            if (score != null && !rankByScore.containsKey(score)) {
-                rankByScore.put(score, i + 1);
+            LearnerRowOut row = out.rows.get(i);
+            if (row.rankingScore == null) { row.position = 0; continue; }
+            if (previousScore == null
+                    || !tied(row.rankingScore, previousScore)) {
+                rankPosition = i + 1; previousScore = row.rankingScore;
             }
-        }
-        for (LearnerRowOut row : out.rows) {
-            row.position = row.rankingScore == null ? 0
-                    : rankByScore.get(row.rankingScore);
+            row.position = rankPosition;
         }
         List<Double> rankingScores = new ArrayList<Double>();
         for (LearnerRowOut row : out.rows) {
@@ -568,8 +572,7 @@ public final class AnalysisAnalytics {
                 subject.position = 0;
                 continue;
             }
-            if (previousMean == null
-                    || Double.compare(mean, previousMean) != 0) {
+            if (previousMean == null || !tied(mean, previousMean)) {
                 previousMean = mean;
                 previousPosition = i + 1;
             }
@@ -1030,8 +1033,7 @@ public final class AnalysisAnalytics {
             Board board = rankedByValue.get(i);
             Double value = valueOf(board, scope.examId, weights,
                     ctx.subjects);
-            if (previousValue == null
-                    || Double.compare(value, previousValue) != 0) {
+            if (previousValue == null || !tied(value, previousValue)) {
                 topPosition = i + 1;
                 previousValue = value;
             }
@@ -1113,8 +1115,7 @@ public final class AnalysisAnalytics {
                             ? board.subjectAvgs.get(subject.id)
                             : subjectScore(board, subject,
                                     scope.examId, weights);
-                    if (score != null
-                            && Double.compare(score, best) == 0) {
+                    if (score != null && tied(score, best)) {
                         names.add(board.learner.name);
                     }
                 }
