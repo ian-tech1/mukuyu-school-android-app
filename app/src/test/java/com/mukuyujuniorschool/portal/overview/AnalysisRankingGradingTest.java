@@ -3,9 +3,12 @@ package com.mukuyujuniorschool.portal.overview;
 import com.mukuyujuniorschool.portal.marks.MarksCalculator;
 import com.mukuyujuniorschool.portal.reports.ReportCalculator;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -399,7 +402,12 @@ public final class AnalysisRankingGradingTest {
     @Test
     public void stalePeriodHealsToCurrentYearAndLatestTerm() {
         // Persisted 1990/deleted period + stale profile ids must
-        // heal to the current year and latest term, not blank.
+        // heal to the current year and the latest term WITH
+        // recorded marks (fixture marks are y2026/t2), not to the
+        // empty latest term t3 -- healing into an empty period
+        // is the "0 marks" failure Ian reported. This matches
+        // PeriodFallback's data-led contract
+        // (staleProfileFallsBackToLatestYearWithMarks).
         OverviewAnalytics.Input input = input();
         input.years.add(named("y1990", "1990", 9));
         input.terms.add(named("t1", "Term 1", 0));
@@ -417,7 +425,7 @@ public final class AnalysisRankingGradingTest {
         AnalysisAnalytics.Result healed =
                 AnalysisAnalytics.compute(input, scope);
         assertEquals("y2026", healed.yearId);
-        assertEquals("t3", healed.termId);
+        assertEquals("t2", healed.termId);
         assertEquals("g7", healed.gradeId);
         assertNull(healed.streamId);
         // Valid explicit period is preserved, never healed away.
@@ -428,6 +436,16 @@ public final class AnalysisRankingGradingTest {
                 AnalysisAnalytics.compute(input, explicit);
         assertEquals("y1990", kept.yearId);
         assertEquals("t1", kept.termId);
+        // With no recorded marks anywhere, healing falls back to
+        // the latest term overall (t3), never Term 1.
+        input.marks.clear();
+        AnalysisAnalytics.Scope staleAgain = scope(null, "marks");
+        staleAgain.yearId = "y1990-stale";
+        staleAgain.termId = "t-deleted";
+        AnalysisAnalytics.Result noMarks =
+                AnalysisAnalytics.compute(input, staleAgain);
+        assertEquals("y2026", noMarks.yearId);
+        assertEquals("t3", noMarks.termId);
     }
 
     @Test
@@ -449,5 +467,249 @@ public final class AnalysisRankingGradingTest {
         assertEquals(5, result.streamSummary.get(0).learnerCount);
         assertTrue(!AnalysisAnalytics.meritCsv(result)
                 .contains("Learner B"));
+    }
+
+    // ---- custom weighted calculation ------------------------------
+
+    private static Map<String, Double> weights(Object... pairs) {
+        Map<String, Double> weights = new HashMap<String, Double>();
+        for (int i = 0; i < pairs.length; i += 2) {
+            weights.put((String) pairs[i], (Double) pairs[i + 1]);
+        }
+        return weights;
+    }
+
+    private static AnalysisAnalytics.Scope customScope(
+            Map<String, Double> weights, String rankingMode) {
+        AnalysisAnalytics.Scope scope = scope("e1", rankingMode);
+        scope.customWeights = weights;
+        return scope;
+    }
+
+    /**
+     * Mathematics/English, CAT 1 + CAT 2, weights 40/60:
+     *   P maths 80/50 -> 62, eng 60/missing -> 60 renormalised
+     *   Q maths missing/90 -> 90 renormalised,
+     *     eng recorded 0/100 -> 60 (the zero counts at 40%)
+     *   R 100/100 both subjects -> 100, 100
+     *   T CAT 1 only 50/50 -> 50, 50 renormalised
+     *   S no marks
+     * Values/totals: R 100/200, Q 75/150, P 61/122, T 50/100.
+     * Points: R 16, Q 8+6=14, P 6+6=12, T 5+5=10.
+     */
+    private static OverviewAnalytics.Input customInput() {
+        OverviewAnalytics.Input input = new OverviewAnalytics.Input();
+        input.currentYearId = "y2026";
+        input.currentTermId = "t2";
+        input.grades.add(named("g7", "Grade 7", 0));
+        OverviewAnalytics.NamedRow north = named("s7n", "NORTH", 0);
+        north.gradeId = "g7";
+        input.streams.add(north);
+        input.subjects.add(named("maths", "Mathematics", 0));
+        input.subjects.add(named("eng", "English", 1));
+        input.exams.add(named("e1", "CAT 1", 0));
+        input.exams.add(named("e2", "CAT 2", 1));
+        input.years.add(named("y2026", "2026", 0));
+        input.terms.add(named("t2", "Term 2", 0));
+        input.bands = MarksCalculator.SEEDED_BANDS;
+        learner(input, "p", "Learner P", "1");
+        learner(input, "q", "Learner Q", "2");
+        learner(input, "r", "Learner R", "3");
+        learner(input, "s", "Learner S", "4");
+        learner(input, "t", "Learner T", "5");
+        mark(input, "p", "maths", "e1", 80.0);
+        mark(input, "p", "maths", "e2", 50.0);
+        mark(input, "p", "eng", "e1", 60.0);
+        mark(input, "q", "maths", "e2", 90.0);
+        mark(input, "q", "eng", "e1", 0.0);
+        mark(input, "q", "eng", "e2", 100.0);
+        both(input, "r", "maths", 100);
+        both(input, "r", "eng", 100);
+        mark(input, "t", "maths", "e1", 50.0);
+        mark(input, "t", "eng", "e1", 50.0);
+        return input;
+    }
+
+    @Test
+    public void customWeightsRenormaliseMissingAndCountZero() {
+        // examId stays CAT 1 in the scope: valid weights win.
+        AnalysisAnalytics.Result result = AnalysisAnalytics.compute(
+                customInput(),
+                customScope(weights("e1", 40.0, "e2", 60.0), "marks"));
+        assertTrue(result.customMode);
+        assertEquals(40.0, result.customWeights.get("e1"), 0.001);
+        assertEquals(60.0, result.customWeights.get("e2"), 0.001);
+        assertEquals("Custom (CAT 1 40% \u00b7 CAT 2 60%)",
+                result.examLabel);
+
+        // Per-subject weighted scores (missing renormalised,
+        // recorded zero counted, never treated as missing).
+        assertEquals(62.0, row(result, "p").subjectScores.get(0),
+                0.001);
+        assertEquals(60.0, row(result, "p").subjectScores.get(1),
+                0.001);
+        assertEquals(90.0, row(result, "q").subjectScores.get(0),
+                0.001);
+        assertEquals(60.0, row(result, "q").subjectScores.get(1),
+                0.001);
+        assertEquals(50.0, row(result, "t").subjectScores.get(0),
+                0.001);
+        assertNull(row(result, "s").subjectScores.get(0));
+
+        // Learner value = mean of subject weighted scores;
+        // total marks = their sum; points/level from weighted.
+        assertEquals(61.0, row(result, "p").value, 0.001);
+        assertEquals(122.0, row(result, "p").totalMarks, 0.001);
+        assertEquals(Integer.valueOf(12), row(result, "p").totalPoints);
+        assertEquals("ME1", row(result, "p").level);
+        assertEquals(75.0, row(result, "q").value, 0.001);
+        assertEquals(150.0, row(result, "q").totalMarks, 0.001);
+        assertEquals(Integer.valueOf(14), row(result, "q").totalPoints);
+        assertEquals(100.0, row(result, "r").value, 0.001);
+        assertEquals(200.0, row(result, "r").totalMarks, 0.001);
+        assertNull(row(result, "s").value);
+        assertNull(row(result, "s").totalMarks);
+        assertNull(row(result, "s").totalPoints);
+        assertEquals(0, row(result, "s").position);
+
+        // Positions by total marks, then by total points.
+        assertEquals(1, row(result, "r").position);
+        assertEquals(2, row(result, "q").position);
+        assertEquals(3, row(result, "p").position);
+        assertEquals(4, row(result, "t").position);
+        AnalysisAnalytics.Result points = AnalysisAnalytics.compute(
+                customInput(),
+                customScope(weights("e1", 40.0, "e2", 60.0),
+                        "points"));
+        assertEquals(16.0, row(points, "r").rankingScore, 0.001);
+        assertEquals(1, row(points, "r").position);
+        assertEquals(2, row(points, "q").position);
+        assertEquals(3, row(points, "p").position);
+        assertEquals(4, row(points, "t").position);
+        assertEquals(0, row(points, "s").position);
+
+        // Subject/stream/gender values follow the custom mode.
+        assertEquals(75.5, result.subjectMeans.get(0).mean, 0.001);
+        assertEquals(67.5, result.subjectMeans.get(1).mean, 0.001);
+        assertEquals(71.5, result.streamSummary.get(0).mean, 0.001);
+        assertEquals("Learner R",
+                result.streamSummary.get(0).topLearner);
+        assertEquals("71.50 / \u2014", result.kpiTiles.get(3).value);
+        assertEquals("Mathematics",
+                result.subjectPositions.get(0).name);
+        assertEquals(1, result.subjectPositions.get(0).position);
+        assertEquals(2, result.subjectPositions.get(1).position);
+        // Ranking mean over ranked totals only.
+        assertEquals((200 + 150 + 122 + 100) / 4.0,
+                result.rankingMean, 0.001);
+        // Merit CSV carries the weighted mean/total.
+        assertTrue(AnalysisAnalytics.meritCsv(result)
+                .contains("Learner P"));
+        assertTrue(AnalysisAnalytics.meritCsv(result)
+                .contains("61.00"));
+    }
+
+    @Test
+    public void customWeightsScaleInvariantAndSingleExam() {
+        // 2:3 is the same calculation as 40:60, same label.
+        AnalysisAnalytics.Result scaled = AnalysisAnalytics.compute(
+                customInput(),
+                customScope(weights("e1", 2.0, "e2", 3.0), "marks"));
+        assertEquals("Custom (CAT 1 40% \u00b7 CAT 2 60%)",
+                scaled.examLabel);
+        assertEquals(122.0, row(scaled, "p").totalMarks, 0.001);
+
+        // Zero weight is ignored: CAT 2 only. P English has no
+        // CAT 2 mark, so that subject is missing (not zero) and
+        // P's value/total come from Mathematics alone.
+        AnalysisAnalytics.Result single = AnalysisAnalytics.compute(
+                customInput(),
+                customScope(weights("e1", 0.0, "e2", 100.0), "marks"));
+        assertTrue(single.customMode);
+        assertEquals(1, single.customWeights.size());
+        assertEquals("Custom (CAT 2 100%)", single.examLabel);
+        assertEquals(50.0, row(single, "p").subjectScores.get(0),
+                0.001);
+        assertNull(row(single, "p").subjectScores.get(1));
+        assertEquals(50.0, row(single, "p").value, 0.001);
+        assertEquals(50.0, row(single, "p").totalMarks, 0.001);
+        assertEquals(95.0, row(single, "q").value, 0.001);
+        // T sat CAT 1 only: unmarked in this custom mode.
+        assertNull(row(single, "t").value);
+        assertEquals(0, row(single, "t").position);
+    }
+
+    @Test
+    public void customWeightsOnSharedFixtureKeepTiesAndZero() {
+        AnalysisAnalytics.Result result = AnalysisAnalytics.compute(
+                input(),
+                customScope(weights("e1", 40.0, "e2", 60.0), "marks"));
+        assertTrue(result.customMode);
+        assertEquals(1, row(result, "b").position);
+        assertEquals(371.0, row(result, "b").totalMarks, 0.001);
+        assertEquals(2, row(result, "a").position);
+        assertEquals(2, row(result, "c").position);
+        // E's CAT 2-only Mathematics renormalises to 50, not 30.
+        assertEquals(50.0, row(result, "e").totalMarks, 0.001);
+        assertEquals(4, row(result, "e").position);
+        // Recorded zeros rank at total 0; no marks stays unranked.
+        assertEquals(0.0, row(result, "f").totalMarks, 0.001);
+        assertEquals(5, row(result, "f").position);
+        assertNull(row(result, "d").totalMarks);
+        assertEquals(0, row(result, "d").position);
+
+        AnalysisAnalytics.Result points = AnalysisAnalytics.compute(
+                input(),
+                customScope(weights("e1", 40.0, "e2", 60.0),
+                        "points"));
+        assertEquals(1, row(points, "a").position);
+        assertEquals(1, row(points, "c").position);
+        assertEquals(3, row(points, "b").position);
+        assertEquals(Integer.valueOf(5), row(points, "e").totalPoints);
+        assertEquals(4, row(points, "e").position);
+        assertEquals(Integer.valueOf(4), row(points, "f").totalPoints);
+        assertEquals(5, row(points, "f").position);
+    }
+
+    @Test
+    public void invalidCustomWeightsFallBackToExamSelection() {
+        Map<String, Double>[] invalid = new Map[]{
+                weights("e1", 0.0, "e2", -60.0),
+                weights("e1", Double.NaN, "e2", Double.POSITIVE_INFINITY),
+                weights("deleted-exam", 50.0),
+                weights(),
+        };
+        for (Map<String, Double> bad : invalid) {
+            AnalysisAnalytics.Result cat = AnalysisAnalytics.compute(
+                    input(), customScope(bad, "marks"));
+            assertFalse(cat.customMode);
+            assertNull(cat.customWeights);
+            assertEquals("CAT 1", cat.examLabel);
+            // Plain CAT 1 behaviour: E (CAT 2 only) unranked.
+            assertNull(row(cat, "e").totalMarks);
+            assertEquals(0, row(cat, "e").position);
+            assertEquals(1, row(cat, "b").position);
+        }
+        // Invalid weights with Average selected stay Average.
+        AnalysisAnalytics.Scope average = scope(null, "marks");
+        average.customWeights = weights("e1", -1.0);
+        AnalysisAnalytics.Result avg = AnalysisAnalytics.compute(
+                input(), average);
+        assertFalse(avg.customMode);
+        assertEquals("Average", avg.examLabel);
+        assertEquals(50.0, row(avg, "e").totalMarks, 0.001);
+
+        // One valid weight among invalid ones still applies,
+        // with the invalid entries dropped from the label.
+        AnalysisAnalytics.Result mixed = AnalysisAnalytics.compute(
+                customInput(), customScope(
+                        weights("e1", 40.0, "e2", Double.NaN),
+                        "marks"));
+        assertTrue(mixed.customMode);
+        assertEquals("Custom (CAT 1 100%)", mixed.examLabel);
+        assertEquals(70.0, row(mixed, "p").value, 0.001);
+        assertNull(row(mixed, "q").subjectScores.get(0));
+        assertEquals(0.0, row(mixed, "q").subjectScores.get(1),
+                0.001);
     }
 }
