@@ -127,6 +127,12 @@ public final class AnalysisAnalytics {
         public String periodLine;
     }
 
+    private static boolean containsId(List<NamedRow> rows, String id) {
+        if (id == null || rows == null) return false;
+        for (NamedRow row : rows) if (id.equals(row.id)) return true;
+        return false;
+    }
+
     public static Result compute(Input input, Scope scope) {
         if (input == null) input = new Input();
         if (scope == null) scope = new Scope();
@@ -150,7 +156,8 @@ public final class AnalysisAnalytics {
         // shared fallback (latest non-future year/term with
         // recorded marks), not years.get(0) (future year, name
         // DESC) or terms.get(0) (Term 1).
-        if (scope.yearId == null || scope.termId == null) {
+        if (!containsId(input.years, scope.yearId)
+                || !containsId(input.terms, scope.termId)) {
             List<PeriodFallback.Row> yearRows =
                     new ArrayList<PeriodFallback.Row>();
             for (NamedRow row : input.years) {
@@ -173,12 +180,37 @@ public final class AnalysisAnalytics {
             String[] period = PeriodFallback.resolve(yearRows,
                     termRows, input.currentYearId,
                     input.currentTermId, markPeriods, input.today);
-            if (scope.yearId == null) scope.yearId = period[0];
-            if (scope.termId == null) scope.termId = period[1];
+            if (!containsId(input.years, scope.yearId)) {
+                scope.yearId = period[0];
+            }
+            if (!containsId(input.terms, scope.termId)) {
+                scope.termId = period[1];
+            }
         }
-        if (scope.gradeId == null && !input.grades.isEmpty()) {
+        String defaultTermId = null;
+        if (containsId(input.terms, input.currentTermId)) {
+            defaultTermId = input.currentTermId;
+        } else if (!input.terms.isEmpty()) {
+            // Latest term by sort order, never Term 1 by default
+            // (matches StructuredShellDataGateway).
+            NamedRow latest = input.terms.get(0);
+            for (NamedRow term : input.terms) {
+                if (term.sortOrder >= latest.sortOrder) latest = term;
+            }
+            defaultTermId = latest.id;
+        }
+        if (!containsId(input.terms, scope.termId)) {
+            scope.termId = defaultTermId;
+        }
+        if ((scope.gradeId == null
+                || !containsId(input.grades, scope.gradeId))
+                && !input.grades.isEmpty()) {
             scope.gradeId = input.grades.size() > 1
                     ? input.grades.get(1).id : input.grades.get(0).id;
+        }
+        if (scope.streamId != null
+                && !containsId(input.streams, scope.streamId)) {
+            scope.streamId = null;
         }
         // Exams for the resolved period (after year/term defaults,
         // so a null current period still honours the default

@@ -130,13 +130,32 @@ public final class OverviewRepository {
         SchoolProfileEntity profile =
                 db.structureDao().schoolProfile(accountId);
         if (profile != null) {
+            // Only trust profile period ids that exist on device;
+            // a stale profile year/term emptied Analysis (1990).
             if (profile.activeYearId != null) {
-                input.currentYearId = profile.activeYearId;
+                for (OverviewAnalytics.NamedRow year : input.years) {
+                    if (profile.activeYearId.equals(year.id)) {
+                        input.currentYearId = profile.activeYearId;
+                    }
+                }
             }
-            input.currentTermId = profile.activeTermId;
+            if (profile.activeTermId != null) {
+                for (TermEntity term : db.structureDao().terms(accountId)) {
+                    if (profile.activeTermId.equals(term.id)) {
+                        input.currentTermId = profile.activeTermId;
+                    }
+                }
+            }
         }
         String dateYearId = scope.yearId != null ? scope.yearId
                 : input.currentYearId;
+        boolean dateYearKnown = false;
+        for (OverviewAnalytics.NamedRow year : input.years) {
+            if (year.id != null && year.id.equals(dateYearId)) {
+                dateYearKnown = true;
+            }
+        }
+        if (!dateYearKnown) dateYearId = input.currentYearId;
         String dateTermId = scope.termId != null ? scope.termId
                 : input.currentTermId;
         if (dateYearId != null) {
