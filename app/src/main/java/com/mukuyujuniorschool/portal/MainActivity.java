@@ -296,11 +296,13 @@ public class MainActivity extends Activity {
     private final android.os.Handler updateHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable periodicUpdateCheck = new Runnable() {
         @Override public void run() {
-            if (isNetworkAvailable()) {
+            boolean online = isNetworkAvailable();
+            if (online) {
                 if (updateManager == null) updateManager = new UpdateManager(MainActivity.this);
                 updateManager.autoUpdateIfAvailable();
             }
-            updateHandler.postDelayed(this, 6L * 60L * 60L * 1000L);
+            updateHandler.postDelayed(this,
+                    UpdaterUtils.autoUpdateCheckDelayMs(online));
         }
     };
     // Deferred non-essential startup work (see onStart). Named so

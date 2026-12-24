@@ -13,6 +13,15 @@ public final class UpdaterUtils {
 
     private UpdaterUtils() { }
 
+    /** Next periodic auto-update check delay. Offline at check
+     *  time must retry soon after reconnect, not in 6 hours:
+     *  the old fixed 6h repost meant a phone offline at the
+     *  30s foreground check got no update check that session. */
+    public static long autoUpdateCheckDelayMs(boolean networkAvailable) {
+        return networkAvailable ? 6L * 60L * 60L * 1000L
+                : 5L * 60L * 1000L;
+    }
+
     public static int compareVersions(String left, String right) {
         int[] a = numericVersion(left), b = numericVersion(right);
         for (int i = 0; i < a.length; i++) {
@@ -250,16 +259,15 @@ public final class UpdaterUtils {
                 failedTag, failedAt, null, 0L, now);
     }
 
-    /**
-     * Pending-confirmation gate: a verified APK already handed to
-     * PackageInstaller whose confirmation was never seen (direct
-     * launch BAL-blocked, notification permission denied) must not
-     * be re-downloaded on every foreground launch. It is retried
-     * automatically after 6 hours (the staged session may have
-     * expired by then); the manual Download/update tab is never
-     * gated by this. A future stamp (clock moved backwards) is
-     * treated as expired, like the other stamps.
-     */
+    /** Full gate, including a confirmation already pending with
+     *  Android: while STATUS_PENDING_USER_ACTION (or the system
+     *  installer fallback) is outstanding the verified APK is
+     *  already staged, so re-downloading it on every foreground
+     *  (and stacking another installer session) only burns data.
+     *  The pending stamp is written on session commit / fallback
+     *  launch and expires after 45 minutes so a dismissed
+     *  notification / expired session is offered again promptly.
+     *  Manual downloads never consult this gate. */
     public static boolean shouldAutoInstall(String tag, String attemptedTag,
             long attemptedAt, String failedTag, long failedAt,
             String pendingTag, long pendingAt, long now) {
@@ -271,17 +279,17 @@ public final class UpdaterUtils {
         // next attempt/failure overwrites it with a sane stamp.
         long attemptedAge = now - attemptedAt;
         if (tag.equals(attemptedTag) && attemptedAge >= 0L
-                && attemptedAge < 24L * 60L * 60L * 1000L) {
+                && attemptedAge < autoRetryDelayMs(AutoRetry.INSTALLER)) {
             return false;
         }
         long failedAge = now - failedAt;
         if (tag.equals(failedTag) && failedAge >= 0L
-                && failedAge < 60L * 60L * 1000L) {
+                && failedAge < autoRetryDelayMs(AutoRetry.DOWNLOAD)) {
             return false;
         }
         long pendingAge = now - pendingAt;
         if (tag.equals(pendingTag) && pendingAge >= 0L
-                && pendingAge < 6L * 60L * 60L * 1000L) {
+                && pendingAge < autoRetryDelayMs(AutoRetry.PENDING)) {
             return false;
         }
         return true;
@@ -321,6 +329,10 @@ public final class UpdaterUtils {
             String systemMessage) {
         String base;
         switch (status) {
+            case -1: base = "Android could not show the update "
+                    + "confirmation. Open Updates and tap Update "
+                    + "to install it manually; your data is "
+                    + "unchanged."; break;
             case 0: base = "Update installed."; break;
             case 2: base = "Update blocked by Android or Play "
                     + "Protect. Open the update and choose "
@@ -346,6 +358,14 @@ public final class UpdaterUtils {
             base += " (" + systemMessage.trim() + ")";
         }
         return base;
+    }
+
+    /** Installer failures fixable today (invalid package
+     *  re-downloads; storage can be freed) get the short failed
+     *  cooldown, not the 24h attempt throttle. Aborted/blocked/
+     *  conflict/incompatible stay throttled a day. */
+    public static boolean installFailureIsRetryable(int status) {
+        return status == 4 || status == 6;
     }
 
     public static boolean isSha256(String value) {
@@ -426,6 +446,7 @@ public final class UpdaterUtils {
     public static String parseChecksum(String sumsText, String apkFileName) {
         if (sumsText == null || isBlank(apkFileName)) return null;
         String onlyChecksum = null;
+        String exactChecksum = null;
         int entries = 0;
         for (String rawLine : sumsText.split("\\R")) {
             String line = rawLine.trim();
@@ -438,8 +459,18 @@ public final class UpdaterUtils {
             if (name.startsWith("*")) name = name.substring(1);
             int slash = name.lastIndexOf('/');
             if (slash >= 0) name = name.substring(slash + 1);
-            if (name.equals(apkFileName)) return onlyChecksum;
+            if (name.equals(apkFileName)) {
+                // Duplicate entries for the APK must agree. Two
+                // different hashes for one file means the sums
+                // file cannot be trusted for either of them.
+                if (exactChecksum != null
+                        && !exactChecksum.equals(onlyChecksum)) {
+                    return null;
+                }
+                exactChecksum = onlyChecksum;
+            }
         }
+        if (exactChecksum != null) return exactChecksum;
         return entries == 1 ? onlyChecksum : null;
     }
 
