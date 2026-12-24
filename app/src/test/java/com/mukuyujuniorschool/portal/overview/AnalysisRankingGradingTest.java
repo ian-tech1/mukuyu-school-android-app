@@ -397,6 +397,40 @@ public final class AnalysisRankingGradingTest {
     }
 
     @Test
+    public void stalePeriodHealsToCurrentYearAndLatestTerm() {
+        // Persisted 1990/deleted period + stale profile ids must
+        // heal to the current year and latest term, not blank.
+        OverviewAnalytics.Input input = input();
+        input.years.add(named("y1990", "1990", 9));
+        input.terms.add(named("t1", "Term 1", 0));
+        input.terms.add(named("t3", "Term 3", 2));
+        for (OverviewAnalytics.NamedRow year : input.years) {
+            if ("y2026".equals(year.id)) year.isCurrent = true;
+        }
+        input.currentYearId = "deleted-year";
+        input.currentTermId = "deleted-term";
+        AnalysisAnalytics.Scope scope = scope(null, "marks");
+        scope.yearId = "y1990-stale";
+        scope.termId = "t-deleted";
+        scope.gradeId = "g-deleted";
+        scope.streamId = "s-deleted";
+        AnalysisAnalytics.Result healed =
+                AnalysisAnalytics.compute(input, scope);
+        assertEquals("y2026", healed.yearId);
+        assertEquals("t3", healed.termId);
+        assertEquals("g7", healed.gradeId);
+        assertNull(healed.streamId);
+        // Valid explicit period is preserved, never healed away.
+        AnalysisAnalytics.Scope explicit = scope(null, "marks");
+        explicit.yearId = "y1990";
+        explicit.termId = "t1";
+        AnalysisAnalytics.Result kept =
+                AnalysisAnalytics.compute(input, explicit);
+        assertEquals("y1990", kept.yearId);
+        assertEquals("t1", kept.termId);
+    }
+
+    @Test
     public void inactiveLearnersExcludedFromAnalysis() {
         OverviewAnalytics.Input input = input();
         // B is top in Average; marking B inactive removes the row,
