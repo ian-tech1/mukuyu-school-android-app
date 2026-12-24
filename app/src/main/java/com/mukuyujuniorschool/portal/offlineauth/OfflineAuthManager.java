@@ -479,7 +479,12 @@ public final class OfflineAuthManager {
             return false;
         }
         if (verifyIntegrity(record) != Integrity.VALID) return false;
-        record.lastServerContactMillis = wallMillis;
+        if (wallMillis <= 0) return false;
+        // Monotonic: a stale/rolled-back clock reading must never
+        // move the authorisation window backwards (or a renewal
+        // replay shorten it). Server contact only extends.
+        record.lastServerContactMillis = Math.max(
+                record.lastServerContactMillis, wallMillis);
         if (roleOrNull != null) record.role = roleOrNull;
         record.lastObservedWallMillis = Math.max(record.lastObservedWallMillis, wallMillis);
         try {
@@ -651,7 +656,10 @@ public final class OfflineAuthManager {
             storage.remove(SESSION_KEY);
             return SessionStatus.SCOPE_MISMATCH;
         }
-        long now = clock.wallMillis();
+        // Clock rollback must not extend a session: judge expiry
+        // against the latest wall time this record has observed.
+        long now = Math.max(clock.wallMillis(),
+                record.lastObservedWallMillis);
         long authorisationExpiresAt =
                 record.lastServerContactMillis + record.role.windowMillis();
         if (now >= authorisationExpiresAt) {
