@@ -375,12 +375,23 @@ public final class SyncEngineInstrumentedTest {
         server = new FakeServer();
         manifestStore = new SyncManifestStore(context);
         manifestStore.clear(ACCOUNT);
+        // The pending-rotation flag deliberately survives a manifest
+        // clear in production (a re-bootstrap must not drop it), so
+        // test isolation must reset it explicitly: otherwise
+        // rotateTokenWithoutRotatorNeverStampsSuccess leaks it into
+        // whichever tests run next, and their syncs fail NETWORK
+        // ("token rotation is pending") before checkpoint, leaving
+        // bootstrap incomplete.
+        manifestStore.setPendingTokenRotation(ACCOUNT, false);
     }
 
     @After
     public void tearDown() {
         if (db != null) db.close();
-        if (manifestStore != null) manifestStore.clear(ACCOUNT);
+        if (manifestStore != null) {
+            manifestStore.clear(ACCOUNT);
+            manifestStore.setPendingTokenRotation(ACCOUNT, false);
+        }
     }
 
     private SyncEngine engine(boolean pushEnabled) {
