@@ -60,6 +60,8 @@ public final class SyncEngineInstrumentedTest {
         int refreshCalls;
         /** Whole-pull HTTP status (e.g. 403), 0 = normal page. */
         int pullHttpStatus;
+        /** Epoch served on pull pages; bump to simulate restore. */
+        long pullEpoch = 1;
         /** Directives for the next pull page only, then cleared. */
         String nextPullDirectives;
         /** Push feature advertised from the 2nd capabilities call. */
@@ -299,7 +301,7 @@ public final class SyncEngineInstrumentedTest {
 
         private String pullPage() throws Exception {
             JSONObject page = new JSONObject();
-            page.put("epoch", 1);
+            page.put("epoch", pullEpoch);
             JSONArray changes = new JSONArray();
             JSONArray hashEntries = new JSONArray();
             long nextSeq = 12;
