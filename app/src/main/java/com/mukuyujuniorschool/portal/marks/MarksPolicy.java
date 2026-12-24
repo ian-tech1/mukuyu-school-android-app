@@ -137,7 +137,7 @@ public final class MarksPolicy {
         if ("admin".equals(role)) {
             return flags == null || enterFlag(flags.adminsCanViewMarks);
         }
-        if (!"teacher".equals(role)) return true; // family: scoped rows only
+        if (!"teacher".equals(role)) return false; // family never sees staff sheet
         return dosAssigned
                 || (subjectAssigned && (flags == null
                         || enterFlag(flags.subjectTeachersCanViewMarks)))
