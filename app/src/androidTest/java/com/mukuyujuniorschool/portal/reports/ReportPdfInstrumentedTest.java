@@ -84,14 +84,15 @@ public final class ReportPdfInstrumentedTest {
             db.structureDao().upsertExams(Collections.singletonList(row));
         }
         AcademicYearEntity year = new AcademicYearEntity();
-        year.id = "y1"; year.name = "2026"; meta(year);
+        year.id = "y1"; year.name = "2026"; year.isCurrent = true; meta(year);
         db.structureDao().upsertYears(Collections.singletonList(year));
         TermEntity term = new TermEntity();
         term.id = "t1"; term.name = "Term 1"; meta(term);
         db.structureDao().upsertTerms(Collections.singletonList(term));
         SchoolProfileEntity profile = new SchoolProfileEntity();
         profile.id = "1"; profile.name = "Mukuyu Junior School";
-        profile.motto = "Test motto"; meta(profile);
+        profile.motto = "Test motto"; profile.activeYearId = "y1";
+        meta(profile);
         db.structureDao().upsertSchoolProfile(profile);
         for (String[] learner : new String[][]{
                 {"l1", "AMINA TEST", "MKS-2026-00001"},
