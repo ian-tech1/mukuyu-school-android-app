@@ -1689,6 +1689,16 @@ final class ParityScreens {
             cells.add(row.level == null ? "—" : row.level);
             rows.add(cells.toArray(new String[cells.size()]));
         }
+        if (rows.isEmpty()) {
+            TextView empty = PortalUi.muted(host,
+                    "No learners with marks for this period yet. "
+                            + "Check the academic year and term above, "
+                            + "or enter marks first \u2014 missing marks "
+                            + "are never counted as zero.");
+            empty.setTextSize(13);
+            PortalUi.topMargin(empty, 8);
+            hostView.addView(empty);
+        }
         LinearLayout card = new LinearLayout(host);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setBackground(PortalUi.rounded(BrandTokens.CARD,
@@ -3531,7 +3541,7 @@ final class ParityScreens {
                             .ReportRepository(database, host.accountId,
                                     com.mukuyujuniorschool.portal.reports
                                             .ReportFlags.forEnrolledDevice(
-                                                    host, true));
+                                                    host, true, host.accountId));
             com.mukuyujuniorschool.portal.reports.ReportRepository.Options
                     options = new com.mukuyujuniorschool.portal.reports
                             .ReportRepository.Options();
@@ -3668,7 +3678,7 @@ final class ParityScreens {
                             .ReportRepository(database, host.accountId,
                                     com.mukuyujuniorschool.portal.reports
                                             .ReportFlags.forEnrolledDevice(
-                                                    host, true));
+                                                    host, true, host.accountId));
             com.mukuyujuniorschool.portal.reports.ReportRepository.Options
                     options = new com.mukuyujuniorschool.portal.reports
                             .ReportRepository.Options();
@@ -3689,13 +3699,19 @@ final class ParityScreens {
             com.mukuyujuniorschool.portal.reports.ReportPdfWriter.write(
                     bundle, file, null, host);
             if (print) {
-                return new Object[]{file, name};
+                return new Object[]{file, name,
+                        Boolean.valueOf(bundle.hasPendingChanges)};
             }
             com.mukuyujuniorschool.portal.reports.ReportFileActions
                     .saveToDownloads(host, file, stem + ".pdf",
                             "application/pdf");
             return "Report card PDF downloaded, saved to Downloads/"
-                    + "Mukuyu Junior School.";
+                    + "Mukuyu Junior School."
+                    + (bundle.hasPendingChanges
+                            ? " Some records on this card are still "
+                                    + "waiting to sync, so figures may "
+                                    + "change after syncing."
+                            : "");
         }, result -> {
             if (result instanceof Object[]) {
                 Object[] pair = (Object[]) result;
@@ -3704,7 +3720,14 @@ final class ParityScreens {
                             .ReportFileActions.print(host,
                                     (java.io.File) pair[0],
                                     "Report card - " + pair[1]);
-                    status.setText("Report card sent to print.");
+                    status.setText("Report card sent to print."
+                            + (pair.length > 2
+                                    && Boolean.TRUE.equals(pair[2])
+                                    ? " Some records on this card are "
+                                            + "still waiting to sync, so "
+                                            + "figures may change after "
+                                            + "syncing."
+                                    : ""));
                 } catch (Exception failure) {
                     status.setText("Printing is not available on this "
                             + "device. Download the PDF instead.");
