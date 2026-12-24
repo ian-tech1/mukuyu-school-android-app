@@ -253,13 +253,13 @@ public final class ReportPdfInstrumentedTest {
         context.getSharedPreferences(ReportFlags.PREFS,
                 Context.MODE_PRIVATE).edit().clear().commit();
         // Not enrolled: flag stays off, nothing self-enables.
-        assertFalse(ReportFlags.forEnrolledDevice(context, false)
+        assertFalse(ReportFlags.forEnrolledDevice(context, false, ACCOUNT)
                 .reportPdfEnabled());
         // Enrolled (verified bootstrap) but flag never wired:
         // heals on and persists, so offline results open.
-        assertTrue(ReportFlags.forEnrolledDevice(context, true)
+        assertTrue(ReportFlags.forEnrolledDevice(context, true, ACCOUNT)
                 .reportPdfEnabled());
-        assertTrue(ReportFlags.fromContext(context)
+        assertTrue(ReportFlags.fromContext(context, ACCOUNT)
                 .reportPdfEnabled());
     }
 
