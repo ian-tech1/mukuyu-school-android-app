@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 /**
  * Pure selection-policy rules behind the report screen: learner
@@ -67,6 +68,15 @@ public final class ReportCardViewPolicyTest {
         assertEquals(0, ReportCardView.preselectIndex(years, "gone"));
         assertEquals(0, ReportCardView.preselectIndex(years, null));
         assertEquals(0, ReportCardView.preselectIndex(null, "y2026"));
+    }
+
+    @Test
+    public void attendanceKeyRequiresFullSelection() {
+        assertEquals("l1|y2026|t3",
+                ReportCardView.attendanceKey(" l1 ", "y2026", "t3"));
+        assertNull(ReportCardView.attendanceKey(null, "y2026", "t3"));
+        assertNull(ReportCardView.attendanceKey("l1", " ", "t3"));
+        assertNull(ReportCardView.attendanceKey("l1", "y2026", null));
     }
 
     @Test
