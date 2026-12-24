@@ -26,7 +26,7 @@ public final class ShellTabs {
         }
 
         public boolean visibleFor(String role) {
-            if (role == null) return false;
+            if (role == null || role.trim().isEmpty()) return false;
             if (roles.length == 0) return true;
             for (String allowed : roles) if (allowed.equals(role)) return true;
             return false;
@@ -80,6 +80,12 @@ public final class ShellTabs {
             return new String[]{"results", "textbooks", "documents",
                     "notifications", "newsletters", "timetable",
                     "services", "settings", "updates"};
+        }
+        if (!"super_admin".equals(role) && !"admin".equals(role)
+                && !"teacher".equals(role) && !"parent".equals(role)
+                && !"student".equals(role)) {
+            return new String[]{"results", "documents",
+                    "notifications", "settings", "updates"};
         }
         if ("parent".equals(role)) {
             return new String[]{"results", "documents", "notifications",

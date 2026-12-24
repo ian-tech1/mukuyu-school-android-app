@@ -57,6 +57,13 @@ public final class ShellSelectionView extends LinearLayout {
     private List<ShellDataGateway.Option> terms = new ArrayList<ShellDataGateway.Option>();
     private List<ShellDataGateway.Option> learners = new ArrayList<ShellDataGateway.Option>();
     private boolean binding;
+    // Async option loads run on a multi-thread gateway pool, so
+    // callbacks can land out of order after a quick picker change.
+    // Only the latest request of each kind may bind options or
+    // auto-pick; a stale callback must not resurrect the previous
+    // grade's streams/learners under the new selection.
+    private int streamsRequest;
+    private int learnersRequest;
 
     public ShellSelectionView(Context context, ShellDataGateway gateway,
                               ShellSelection selection, Listener listener,
@@ -201,10 +208,12 @@ public final class ShellSelectionView extends LinearLayout {
                     loadLearners();
                     return;
                 }
+                final int request = ++learnersRequest;
                 gateway.searchLearners(text,
                         new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                             @Override public void onResult(
                                     List<ShellDataGateway.Option> value) {
+                                if (request != learnersRequest) return;
                                 learners = orEmpty(value);
                                 bindLearners();
                                 status.setText(learners.isEmpty()
@@ -212,6 +221,7 @@ public final class ShellSelectionView extends LinearLayout {
                                         : learners.size() + " learner(s) found.");
                             }
                             @Override public void onError(String message) {
+                                if (request != learnersRequest) return;
                                 status.setText(message);
                             }
                         });
@@ -361,38 +371,32 @@ public final class ShellSelectionView extends LinearLayout {
                 // before any adapter is bound to a missing id.
                 selection.clearStaleExplicitYear(optionIds(years));
                 selection.clearStaleExplicitTerm(optionIds(terms));
+                // A persisted grade/subject/exam whose id was
+                // deleted or replaced on the server must not keep
+                // binding queries to a missing id while the spinner
+                // shows the first option: clear it so the defaults
+                // below pick a real option. (Stream is cleared in
+                // loadStreams, against that grade's streams.)
+                selection.clearStaleGrade(optionIds(grades));
+                selection.clearStaleSubject(optionIds(subjects));
+                selection.clearStaleExam(optionIds(exams));
                 // Explicit-but-stale period heal: an old build's
-                // spinner auto-pick could persist 1990/Term 1 as
-                // "explicit"; it is a real synced year, so the
-                // stale-id clear above never fires and every
-                // results screen opens empty. If the explicit
-                // period has no recorded marks, an older year than
-                // the resolved default, and the default period does
-                // have marks, drop the explicit flags once so the
-                // default below applies. A user who then picks the
-                // old period again in this session keeps it until
-                // the shell reloads structure.
-                if (value.markPeriodKeys != null
-                        && selection.yearId != null
-                        && selection.termId != null
-                        && value.defaultYearId != null
-                        && value.defaultTermId != null
-                        && !value.markPeriodKeys.contains(
-                                com.mukuyujuniorschool.portal.overview
-                                        .PeriodFallback.periodKey(
-                                                selection.yearId,
-                                                selection.termId))
-                        && value.markPeriodKeys.contains(
-                                com.mukuyujuniorschool.portal.overview
-                                        .PeriodFallback.periodKey(
-                                                value.defaultYearId,
-                                                value.defaultTermId))
-                        && yearLabelOf(years, selection.yearId)
-                                .compareTo(yearLabelOf(years,
-                                        value.defaultYearId)) < 0) {
-                    selection.yearExplicit = false;
-                    selection.termExplicit = false;
-                }
+                // spinner auto-pick could persist 1990/Term 1 (or
+                // this year/Term 1) as "explicit"; those are real
+                // synced rows, so the stale-id clear above never
+                // fires and every results screen opens empty. If
+                // the selected period has no recorded marks, is
+                // not after the resolved default, and the default
+                // period does have marks, drop the explicit flags
+                // once so the default below applies. A user who
+                // then picks the old period again in this session
+                // keeps it until the shell reloads structure.
+                selection.healExplicitPeriodToDefault(
+                        value.markPeriodKeys,
+                        value.defaultYearId,
+                        yearLabelOf(years, value.defaultYearId),
+                        value.defaultTermId,
+                        yearLabelOf(terms, value.defaultTermId));
                 if (selection.yearId == null || !selection.yearExplicit) {
                     applyDefault(years, value.defaultYearId, new Picker() {
                         @Override public List<ShellDataGateway.Option> options() { return years; }
@@ -513,10 +517,29 @@ public final class ShellSelectionView extends LinearLayout {
             loadAllStreams();
             return;
         }
-        gateway.loadStreams(selection.gradeId,
+        final int request = ++streamsRequest;
+        final String requestedGradeId = selection.gradeId;
+        gateway.loadStreams(requestedGradeId,
                 new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                     @Override public void onResult(List<ShellDataGateway.Option> value) {
+                        if (request != streamsRequest
+                                || !sameId(requestedGradeId,
+                                        selection.gradeId)) {
+                            return;
+                        }
                         streams = orEmpty(value);
+                        // A stream from another grade (or deleted)
+                        // must not stay selected under this grade.
+                        // An empty result for a concrete grade is
+                        // authoritative: no stream of this grade
+                        // exists on the device.
+                        if (streams.isEmpty() && !allScope
+                                && selection.streamId != null) {
+                            selection.setStream(null, null);
+                        } else {
+                            selection.clearStaleStream(
+                                    optionIds(streams));
+                        }
                         if (allScope) {
                             List<ShellDataGateway.Option> withAll =
                                     new ArrayList<ShellDataGateway.Option>();
@@ -538,6 +561,7 @@ public final class ShellSelectionView extends LinearLayout {
                         notifyChanged();
                     }
                     @Override public void onError(String message) {
+                        if (request != streamsRequest) return;
                         status.setText(message);
                     }
                 });
@@ -564,6 +588,7 @@ public final class ShellSelectionView extends LinearLayout {
             notifyChanged();
             return;
         }
+        final int request = ++streamsRequest;
         final int[] remaining = new int[]{realGrades.size()};
         for (final ShellDataGateway.Option grade : realGrades) {
             gateway.loadStreams(grade.id,
@@ -584,8 +609,13 @@ public final class ShellSelectionView extends LinearLayout {
                         }
                         private void finish() {
                             remaining[0]--;
-                            if (remaining[0] > 0) return;
+                            if (remaining[0] > 0
+                                    || request != streamsRequest) {
+                                return;
+                            }
                             streams = collected;
+                            selection.clearStaleStream(
+                                    optionIds(streams));
                             if (selection.streamId == null) {
                                 selection.streamLabel = "All streams";
                             }
@@ -606,13 +636,24 @@ public final class ShellSelectionView extends LinearLayout {
 
     private void loadLearners() {
         if (gateway == null || learnerSpinner == null) return;
-        gateway.loadLearners(selection.gradeId, selection.streamId,
+        final int request = ++learnersRequest;
+        final String requestedGradeId = selection.gradeId;
+        final String requestedStreamId = selection.streamId;
+        gateway.loadLearners(requestedGradeId, requestedStreamId,
                 new ShellDataGateway.Callback<List<ShellDataGateway.Option>>() {
                     @Override public void onResult(List<ShellDataGateway.Option> value) {
+                        if (request != learnersRequest
+                                || !sameId(requestedGradeId,
+                                        selection.gradeId)
+                                || !sameId(requestedStreamId,
+                                        selection.streamId)) {
+                            return;
+                        }
                         learners = orEmpty(value);
                         bindLearners();
                     }
                     @Override public void onError(String message) {
+                        if (request != learnersRequest) return;
                         status.setText(message);
                     }
                 });

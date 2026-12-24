@@ -64,6 +64,13 @@ public final class PeriodFallbackTest {
         assertEquals("t3", period[1]);
     }
 
+    @Test public void newTermEmptyActivePeriodWins() {
+        String[] period = PeriodFallback.resolve(years(), terms(),
+                "y2026", "t1", marks("y2025/t3"), "2026-01-10");
+        assertEquals("y2026", period[0]);
+        assertEquals("t1", period[1]);
+    }
+
     @Test public void staleProfileFallsBackToLatestYearWithMarks() {
         String[] period = PeriodFallback.resolve(years(), terms(),
                 "deleted-year", "deleted-term",

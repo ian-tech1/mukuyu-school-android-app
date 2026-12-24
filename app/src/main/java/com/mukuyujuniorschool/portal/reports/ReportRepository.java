@@ -148,7 +148,7 @@ public final class ReportRepository {
         public List<ReportCalculator.Band> bands =
                 new ArrayList<ReportCalculator.Band>();
         public String generatedAtLabel;
-        /** True when any rendered learner/mark is still waiting to sync. */
+        /** True when any record on the sheet is still waiting to sync. */
         public boolean hasPendingChanges;
         public boolean wholeClass;
     }
@@ -171,13 +171,45 @@ public final class ReportRepository {
             throw new IllegalArgumentException("Choose a learner for the report.");
         }
         LearnerEntity learner = db.learnerDao().learner(accountId, learnerId.trim());
-        if (learner == null || !isActive(learner)) {
+        if (learner == null) {
             throw new ReportUnavailableException(
                     "That learner is not saved on this device, so a report "
                             + "card cannot be generated. Sync first, then try again.");
         }
         requireCanReportOn(learner.id);
-        Bundle bundle = build(period, learner.gradeId, learner.streamId,
+        if (period == null) {
+            throw new IllegalArgumentException(
+                    "Choose a year, term and at least one exam for the report.");
+        }
+        // Historical placement resolution: the learner's grade/
+        // stream for the selected year, from the synced placement
+        // (or the current class only in the proved active year).
+        // Never silently substitute the current class for a
+        // historical year: that prints the wrong class/cohort on
+        // an official-looking card.
+        String[] placement = placementFor(learner.id, period.yearId);
+        String[] resolved = CohortCompleteness.resolvePlacement(
+                placement == null ? null : placement[0],
+                placement == null ? null : placement[1],
+                learner.gradeId, learner.streamId,
+                isActiveYear(period.yearId));
+        if (!isActive(learner)
+                && (isActiveYear(period.yearId) || placement == null)) {
+            // Currently-inactive learners keep historical reports
+            // only via a synced placement for that past year.
+            throw new ReportUnavailableException(
+                    "That learner is not active in the selected year, "
+                            + "so a report card cannot be generated.");
+        }
+        if (resolved == null) {
+            throw new ReportUnavailableException(
+                    "The class " + learner.fullName + " was in for the "
+                            + "selected year is not saved on this device, "
+                            + "so a report card for that year cannot be "
+                            + "generated. Sync first, then try again; the "
+                            + "current class is not used for a past year.");
+        }
+        Bundle bundle = build(period, resolved[0], resolved[1],
                 options, false);
         ReportCalculator.LearnerReport own = bundle.report.forLearner(learner.id);
         if (own == null) {
@@ -194,7 +226,7 @@ public final class ReportRepository {
         }
         bundle.toRender.add(own);
         bundle.hasPendingChanges = hasPendingChanges(
-                period, single(learner.id));
+                period, pendingScope(bundle, single(learner.id)));
         return bundle;
     }
 
@@ -256,7 +288,8 @@ public final class ReportRepository {
                         .sorted(bundle.toRender);
         bundle.toRender.clear();
         bundle.toRender.addAll(ordered);
-        bundle.hasPendingChanges = hasPendingChanges(period, rosterIds);
+        bundle.hasPendingChanges = hasPendingChanges(
+                period, pendingScope(bundle, rosterIds));
         return bundle;
     }
 
@@ -408,11 +441,11 @@ public final class ReportRepository {
                         new String[]{row.gradeId, row.streamId});
             }
         } catch (Exception ignored) { }
-        SchoolProfileEntity activeProfile =
-                db.structureDao().schoolProfile(accountId);
-        boolean activeYear = activeProfile == null
-                || activeProfile.activeYearId == null
-                || period.yearId.equals(activeProfile.activeYearId);
+        // Active year must be proved (profile activeYearId, else
+        // the year row's isCurrent). Unknown is not active: a
+        // missing profile must not leak current classes into a
+        // historical cohort.
+        boolean activeYear = isActiveYear(period.yearId);
         Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
                 "SELECT id, full_name, admission_number, gender, grade_id, stream_id, status, roll"
                         + " FROM learners WHERE account_id = ? AND is_tombstone = 0"
@@ -421,19 +454,26 @@ public final class ReportRepository {
         try {
             while (cursor.moveToNext()) {
                 String status = cursor.getString(6);
-                if (!isActiveStatus(status)) continue;
                 String learnerId = cursor.getString(0);
                 String[] placement = placements.get(learnerId);
-                String learnerGradeId = placement != null ? placement[0]
-                        : cursor.getString(4);
-                String learnerStreamId = placement != null ? placement[1]
-                        : cursor.getString(5);
-                if (placement == null && !activeYear
-                        && !placements.isEmpty()) {
-                    // No placement for a non-active year: not in
-                    // that year's cohort (when placements synced).
-                    continue;
-                }
+                // Historical cohort includes learners inactive today
+                // when a placement proves they were in this year;
+                // active-year cohort stays active-only.
+                if (!isActiveStatus(status)
+                        && (activeYear || placement == null)) continue;
+                // Same resolution as the individual target: a
+                // complete placement wins, the current class only
+                // in the proved active year, and a partial or
+                // missing historical placement excludes the learner
+                // instead of silently using the current class.
+                String[] resolved = CohortCompleteness.resolvePlacement(
+                        placement == null ? null : placement[0],
+                        placement == null ? null : placement[1],
+                        cursor.getString(4), cursor.getString(5),
+                        activeYear);
+                if (resolved == null) continue;
+                String learnerGradeId = resolved[0];
+                String learnerStreamId = resolved[1];
                 if (!gradeId.equals(learnerGradeId)) continue;
                 ReportCalculator.Learner learner = new ReportCalculator.Learner();
                 learner.id = learnerId;
@@ -456,7 +496,7 @@ public final class ReportRepository {
         }
         if (cohort.isEmpty()) {
             throw new ReportUnavailableException(
-                    "No active learners for this grade are saved on this device yet.");
+                    "No learners for this grade and year are saved on this device yet.");
         }
         if (opts.expectedStreamRosterCount != null
                 && opts.expectedStreamRosterCount.intValue() != streamRoster) {
@@ -623,7 +663,7 @@ public final class ReportRepository {
                               ReportPeriod period) {
         for (StreamEntity stream
                 : db.structureDao().streamsForGrade(accountId, gradeId)) {
-            if (stream.id.equals(streamId)) {
+            if (streamId != null && streamId.equals(stream.id)) {
                 bundle.branding.classTeacherLabel = stream.classTeacherLabel;
             }
         }
@@ -866,6 +906,39 @@ public final class ReportRepository {
                 : new String[]{prevYear.id, last.id};
     }
 
+    /** Synced placement [gradeId, streamId] for a learner/year. */
+    private String[] placementFor(String learnerId, String yearId) {
+        try {
+            for (com.mukuyujuniorschool.portal.structured
+                    .LearnerYearPlacementEntity row
+                    : db.v4Dao().placementsForYear(accountId, yearId)) {
+                if (row.learnerId != null && row.learnerId.equals(learnerId)) {
+                    return new String[]{row.gradeId, row.streamId};
+                }
+            }
+        } catch (Exception ignored) {
+            // Pre-v4 replica without placements: treated as no
+            // placement, so only the proved active year resolves.
+        }
+        return null;
+    }
+
+    /** Selected year proved active (see CohortCompleteness). */
+    private boolean isActiveYear(String yearId) {
+        SchoolProfileEntity profile =
+                db.structureDao().schoolProfile(accountId);
+        boolean markedCurrent = false;
+        for (AcademicYearEntity year : db.structureDao().years(accountId)) {
+            if (yearId != null && yearId.equals(year.id)) {
+                markedCurrent = year.isCurrent;
+                break;
+            }
+        }
+        return CohortCompleteness.isActiveYear(yearId,
+                profile == null ? null : profile.activeYearId,
+                markedCurrent);
+    }
+
     private List<ReportCalculator.Mark> marksFor(ReportPeriod period, String gradeId) {
         StringBuilder placeholders = new StringBuilder();
         List<Object> args = new ArrayList<Object>();
@@ -901,6 +974,35 @@ public final class ReportRepository {
         return marks;
     }
 
+    /**
+     * Pending disclosure: any not-yet-clean record that can change
+     * this sheet — marks for the chosen exams, subject remarks and
+     * attendance/conduct notes for the period (previously only
+     * pending marks were disclosed, so an unsynced remark/attendance
+     * edit printed without warning). sync_state <> 'clean' covers
+     * pending/in-flight/blocked/failed/conflicted rows alike.
+     */
+    /**
+     * Learners whose pending records can change the rendered
+     * sheet: the rendered learners always, plus the whole grade
+     * cohort when positions/averages are shown (a classmate's
+     * unsynced mark moves this learner's position even though it
+     * is not printed on their card).
+     */
+    private static Set<String> pendingScope(Bundle bundle,
+                                            Set<String> renderedIds) {
+        if (!bundle.report.streamPositionsAvailable
+                && !bundle.report.gradePositionsAvailable) {
+            return renderedIds;
+        }
+        Set<String> scope = new HashSet<String>(renderedIds);
+        for (ReportCalculator.LearnerReport report
+                : bundle.report.learners) {
+            scope.add(report.learner.id);
+        }
+        return scope;
+    }
+
     private boolean hasPendingChanges(ReportPeriod period, Set<String> learnerIds) {
         if (learnerIds.isEmpty()) return false;
         StringBuilder placeholders = new StringBuilder();
@@ -913,12 +1015,34 @@ public final class ReportRepository {
             placeholders.append('?');
             args.add(examId);
         }
-        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+        if (anyPendingLearner(
                 "SELECT learner_id FROM marks WHERE account_id = ?"
-                        + " AND is_tombstone = 0 AND sync_state = 'pending'"
+                        + " AND sync_state <> 'clean'"
                         + " AND year_id = ? AND term_id = ? AND exam_id IN ("
                         + placeholders + ")",
-                args.toArray());
+                args, learnerIds)) {
+            return true;
+        }
+        List<Object> periodArgs = new ArrayList<Object>();
+        periodArgs.add(accountId);
+        periodArgs.add(period.yearId);
+        periodArgs.add(period.termId);
+        return anyPendingLearner(
+                "SELECT learner_id FROM learner_term_notes"
+                        + " WHERE account_id = ? AND sync_state <> 'clean'"
+                        + " AND year_id = ? AND term_id = ?",
+                periodArgs, learnerIds)
+                || anyPendingLearner(
+                "SELECT learner_id FROM subject_remarks"
+                        + " WHERE account_id = ? AND sync_state <> 'clean'"
+                        + " AND year_id = ? AND term_id = ?",
+                periodArgs, learnerIds);
+    }
+
+    private boolean anyPendingLearner(String sql, List<Object> args,
+                                      Set<String> learnerIds) {
+        Cursor cursor = db.getOpenHelper().getWritableDatabase().query(
+                sql, args.toArray());
         try {
             while (cursor.moveToNext()) {
                 if (learnerIds.contains(cursor.getString(0))) return true;
@@ -954,6 +1078,35 @@ public final class ReportRepository {
      * (portal: leave blank and save to remove). Staff only; the
      * server re-checks on sync. Head-teacher note is preserved.
      */
+    public static final class AttendanceNote {
+        public final Integer daysPresent;
+        public final Integer daysExpected;
+        public final String conduct;
+        public final String comment;
+        AttendanceNote(Integer p, Integer e, String c, String m) {
+            daysPresent = p; daysExpected = e; conduct = c; comment = m;
+        }
+    }
+
+    /** Saved attendance note, or null when none (blank editor). */
+    public AttendanceNote attendanceNote(String learnerId, String yearId,
+                                         String termId)
+            throws ReportUnavailableException {
+        requireEnabled();
+        requireStaff("Attendance and conduct are for staff accounts.");
+        if (attendanceKeyBlank(learnerId) || attendanceKeyBlank(yearId)
+                || attendanceKeyBlank(termId)) return null;
+        LearnerTermNoteEntity row = db.marksDao().note(accountId,
+                learnerId.trim(), yearId.trim(), termId.trim());
+        if (row == null || row.isTombstone) return null;
+        return new AttendanceNote(row.daysPresent, row.daysExpected,
+                row.conduct, row.classTeacherNote);
+    }
+
+    private static boolean attendanceKeyBlank(String v) {
+        return v == null || v.trim().isEmpty();
+    }
+
     public void saveAttendance(final String learnerId, final String yearId,
                                final String termId, final Integer daysPresent,
                                final Integer daysExpected, final String conduct,

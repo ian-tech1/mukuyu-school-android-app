@@ -17,6 +17,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.mukuyujuniorschool.portal.reports.ReportFileActions;
 import com.mukuyujuniorschool.portal.shell.BrandTokens;
 import com.mukuyujuniorschool.portal.shell.PortalUi;
 import java.util.Locale;
@@ -227,8 +228,14 @@ public final class DownloadsActivity extends Activity {
         return "Download status unavailable";
     }
 
+    /** content:// only: DownloadManager may hand back file://. */
+    private Uri downloadContentUri(long id) {
+        return ReportFileActions.contentUriForDownload(
+                this, manager.getUriForDownloadedFile(id));
+    }
+
     private void openDownload(long id) {
-        Uri uri = manager.getUriForDownloadedFile(id);
+        Uri uri = downloadContentUri(id);
         if (uri == null) { Toast.makeText(this, "The file is no longer available.", Toast.LENGTH_LONG).show(); return; }
         String mime = DownloadFilePolicy.normalizeMimeType(
             manager.getMimeTypeForDownloadedFile(id), uri.getLastPathSegment());
@@ -246,7 +253,7 @@ public final class DownloadsActivity extends Activity {
     }
 
     private void shareDownload(long id) {
-        Uri uri = manager.getUriForDownloadedFile(id);
+        Uri uri = downloadContentUri(id);
         if (uri == null) { Toast.makeText(this, "The file is no longer available.", Toast.LENGTH_LONG).show(); return; }
         String mime = DownloadFilePolicy.normalizeMimeType(
             manager.getMimeTypeForDownloadedFile(id), uri.getLastPathSegment());

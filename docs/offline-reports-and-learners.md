@@ -1,7 +1,9 @@
 # Offline report-card PDF + learners CRUD (native, flag-gated)
 
 Status: implementation staged for review. Both features are **inert by
-default** (`ReportFlags.native_report_pdf_enabled`,
+default** (account-scoped `ReportFlags` key
+`native_report_pdf_enabled_<sha256(accountId)>`, legacy
+device-global key ignored,
 `LearnerFlags.native_learners_crud_enabled`, both default false;
 repositories refuse while disabled; nothing routes to the new views
 until shell wiring). Enrolment flags are unchanged and still off.
@@ -65,9 +67,13 @@ Known report gaps / decisions:
 - A recorded score below the lowest band shows no level, matching
   `MarksCalculator.gradeFor`; web `bandFor` returns the lowest band.
   Needs an explicit parity decision before enabling.
-- Reports use the learner's current grade/stream cohort. Historical
-  placements (`learner_year_placements`) do not sync to the structured
-  DB yet, so a past-year report after promotion is not supported.
+- Historical reports resolve the learner's grade/stream from
+  `learner_year_placements` for the selected year; with no placement
+  for a past year the report is refused rather than silently using
+  the current class. Positions are asserted only for the proved
+  active year (exact class-teacher grade/stream for teachers); a
+  past-year cohort is not proved by the current bootstrap manifest,
+  so historical positions are omitted and disclosed.
 - Term-note days present/expected and conduct do not sync (only the
   comment lands in `classTeacherNote`), so no attendance line is
   printed; no attendance percentage is assumed.

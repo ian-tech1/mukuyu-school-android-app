@@ -267,6 +267,25 @@ public final class SyncManifestStore {
         return prefs.edit().remove(key(accountId)).commit();
     }
 
+    /**
+     * A pull directive the server sent but this device has not
+     * honoured yet (process death / refresh failure after the pull
+     * cursor advanced past the directive page). Persisted per
+     * account, separately from the manifest, so a re-bootstrap
+     * manifest clear cannot drop a pending token rotation and the
+     * next sync retries it even if the server does not re-send it.
+     */
+    public boolean pendingTokenRotation(String accountId) {
+        return prefs.getBoolean("pendingRotate:" + accountId, false);
+    }
+
+    public boolean setPendingTokenRotation(String accountId,
+                                           boolean pending) {
+        return prefs.edit()
+                .putBoolean("pendingRotate:" + accountId, pending)
+                .commit();
+    }
+
     private static String key(String accountId) {
         return "manifest:" + accountId;
     }

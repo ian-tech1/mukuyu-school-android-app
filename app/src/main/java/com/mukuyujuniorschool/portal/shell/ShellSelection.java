@@ -169,6 +169,125 @@ public final class ShellSelection {
         return true;
     }
 
+    /**
+     * Heal an explicit-but-stale period (an old build's spinner
+     * auto-pick persisted as "explicit", e.g. 1990/Term 1, or the
+     * current year with Term 1 while marks sit in Term 3): when
+     * the selected period has no recorded marks, the resolved
+     * default period does, and the selected period is not after
+     * the default, drop the explicit flag of each field that
+     * differs from the default so the caller applies the default.
+     * A deliberately picked later period (entering new marks) and
+     * a period that has marks are kept. Labels order the periods
+     * ("2026", "Term 3"); ids alone carry no order.
+     */
+    public boolean healExplicitPeriodToDefault(
+            java.util.Set<String> markPeriodKeys,
+            String defYearId, String defYearLabel,
+            String defTermId, String defTermLabel) {
+        if (markPeriodKeys == null || yearId == null || termId == null
+                || defYearId == null || defTermId == null) {
+            return false;
+        }
+        if (yearId.equals(defYearId) && termId.equals(defTermId)) {
+            return false;
+        }
+        if (markPeriodKeys.contains(periodKey(yearId, termId))
+                || !markPeriodKeys.contains(
+                        periodKey(defYearId, defTermId))) {
+            return false;
+        }
+        int byYear = String.valueOf(yearLabel)
+                .compareTo(String.valueOf(defYearLabel));
+        if (byYear > 0) return false;
+        if (byYear == 0 && String.valueOf(termLabel)
+                .compareTo(String.valueOf(defTermLabel)) > 0) {
+            return false;
+        }
+        boolean changed = false;
+        if (!yearId.equals(defYearId) && yearExplicit) {
+            yearExplicit = false; changed = true;
+        }
+        if (!termId.equals(defTermId) && termExplicit) {
+            termExplicit = false; changed = true;
+        }
+        return changed;
+    }
+
+    private static String periodKey(String yearId, String termId) {
+        return String.valueOf(yearId) + "\u0000"
+                + String.valueOf(termId);
+    }
+
+    /**
+     * Clear a persisted pick whose id is no longer among the
+     * synced options (deleted/replaced grade, subject, exam or
+     * stream). Without this the spinner visually shows the first
+     * option while queries keep binding to the stale id and every
+     * sheet/roster opens empty. Empty options mean "not synced
+     * yet" and clear nothing. Returns true when cleared.
+     */
+    public boolean clearStaleGrade(
+            java.util.Collection<String> validGradeIds) {
+        if (gradeId == null || validGradeIds == null
+                || validGradeIds.isEmpty()
+                || validGradeIds.contains(gradeId)) {
+            return false;
+        }
+        setGrade(null, null);
+        return true;
+    }
+
+    public boolean clearStaleStream(
+            java.util.Collection<String> validStreamIds) {
+        if (streamId == null || validStreamIds == null
+                || validStreamIds.isEmpty()
+                || validStreamIds.contains(streamId)) {
+            return false;
+        }
+        setStream(null, null);
+        return true;
+    }
+
+    public boolean clearStaleSubject(
+            java.util.Collection<String> validSubjectIds) {
+        if (subjectId == null || validSubjectIds == null
+                || validSubjectIds.isEmpty()
+                || validSubjectIds.contains(subjectId)) {
+            return false;
+        }
+        subjectId = null; subjectLabel = null;
+        return true;
+    }
+
+    public boolean clearStaleExam(
+            java.util.Collection<String> validExamIds) {
+        if (examId == null || validExamIds == null
+                || validExamIds.isEmpty()
+                || validExamIds.contains(examId)) {
+            return false;
+        }
+        examId = null; examLabel = null;
+        return true;
+    }
+
+    /**
+     * True when both selections name the same marks sheet
+     * (year/term/exam/grade/stream/subject). A sheet on screen
+     * belongs to the selection it was loaded for; saving its
+     * entries under a different live selection would write marks
+     * into the wrong subject/exam.
+     */
+    public boolean sameMarksScope(ShellSelection other) {
+        return other != null
+                && equals(yearId, other.yearId)
+                && equals(termId, other.termId)
+                && equals(examId, other.examId)
+                && equals(gradeId, other.gradeId)
+                && equals(streamId, other.streamId)
+                && equals(subjectId, other.subjectId);
+    }
+
     public void writeTo(Bundle bundle, String prefix) {
         bundle.putString(prefix + "gradeId", gradeId);
         bundle.putString(prefix + "gradeLabel", gradeLabel);

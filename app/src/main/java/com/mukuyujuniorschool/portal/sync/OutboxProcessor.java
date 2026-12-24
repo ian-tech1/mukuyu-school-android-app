@@ -152,7 +152,11 @@ public final class OutboxProcessor {
                         + " WHERE account_id = ?"
                         + " AND state IN ('pending', 'failed')"
                         + " AND (next_attempt_at IS NULL"
-                        + " OR next_attempt_at <= ?)",
+                        + " OR next_attempt_at <= ?)"
+                        + " AND (depends_on IS NULL OR depends_on = ''"
+                        + " OR NOT EXISTS (SELECT 1 FROM outbox_operations dep"
+                        + " WHERE dep.account_id = outbox_operations.account_id"
+                        + " AND dep.operation_id = outbox_operations.depends_on))",
                 new Object[]{accountId, SyncTime.format(nowMs)});
         try {
             return cursor.moveToFirst() && cursor.getInt(0) > 0;
@@ -241,17 +245,28 @@ public final class OutboxProcessor {
         Map<String, NativeSyncClient.PushResult> resultById =
                 new HashMap<String, NativeSyncClient.PushResult>();
         for (NativeSyncClient.PushResult result : results) {
-            if (result.operationId != null) resultById.put(result.operationId, result);
+            // First acknowledgement wins: a duplicated result entry
+            // must not overwrite a conflict/rejection with a later
+            // applied (or vice versa) for the same operation.
+            if (result.operationId != null
+                    && !resultById.containsKey(result.operationId)) {
+                resultById.put(result.operationId, result);
+            }
         }
         boolean transientSeen = false;
         for (OutboxOperationEntity row : claimed) {
             NativeSyncClient.PushResult result = resultById.get(row.operationId);
-            if (result == null || result.status == null) {
-                // No acknowledgement for this operation: it stays queued.
+            if (result == null || result.status == null
+                    || !isResultForRow(row, result)) {
+                // No (matching) acknowledgement: it stays queued. An
+                // ack naming a different entity/key must never delete
+                // this operation or stamp its row with that version.
+                // Draining continues: the retry is future-scheduled,
+                // so one unacked operation cannot starve later
+                // independent operations in this run.
                 scheduleRetry(row, "NO_ACK",
                         "The school system did not confirm this change yet.", nowMs);
                 outcome.transientFailures++;
-                transientSeen = true;
                 continue;
             }
             if (applyResult(row, result, nowMs, outcome)) transientSeen = true;
@@ -335,6 +350,13 @@ public final class OutboxProcessor {
         else statement.bindString(index, value);
     }
 
+    /** Ack identity: entity/key, when sent, must match the operation. */
+    static boolean isResultForRow(OutboxOperationEntity row,
+                                  NativeSyncClient.PushResult result) {
+        return (result.entity == null || result.entity.equals(row.entity))
+                && (result.key == null || result.key.equals(row.entityKey));
+    }
+
     static boolean isPayloadParseable(OutboxOperationEntity row) {
         if (row.payloadJson == null || row.payloadJson.isEmpty()) {
             return OutboxWriter.KIND_DELETE.equals(row.kind);
@@ -358,6 +380,9 @@ public final class OutboxProcessor {
     static String effectiveStatus(NativeSyncClient.PushResult result) {
         if (!"duplicate".equals(result.status)) return result.status;
         if (result.code == null) return "duplicate";
+        if ("deferred".equals(result.code)
+                || "retryable".equals(result.code)
+                || "rate_limited".equals(result.code)) return "deferred";
         return result.serverVersion != null || result.serverData != null
                 ? "conflict" : "rejected";
     }
@@ -410,7 +435,11 @@ public final class OutboxProcessor {
                     result.message, nowMs);
             outcome.deferred++;
             outcome.serverDeferred++;
-            return true;
+            // Not a drain stop: the retry is future-scheduled, and
+            // stopping here let one repeatedly-deferred operation
+            // starve every independent operation behind its batch.
+            // SyncEngine still flags the run transient for retry.
+            return false;
         } else { // rejected or anything unknown: blocked, retained, human reason
             db.runInTransaction(new Runnable() {
                 @Override public void run() {
@@ -485,7 +514,7 @@ public final class OutboxProcessor {
     private boolean handleBatchFailure(List<OutboxOperationEntity> batch,
                                        NativeSyncClient.ApiException e, long nowMs,
                                        PushOutcome outcome) {
-        outcome.errorCode = e.code;
+        outcome.errorCode = e.effectiveCode();
         outcome.errorMessage = e.getMessage();
         outcome.requestId = e.requestId;
         if (e.isAuthFailure()) {

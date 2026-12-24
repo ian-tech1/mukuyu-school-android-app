@@ -84,14 +84,15 @@ public final class ReportPdfInstrumentedTest {
             db.structureDao().upsertExams(Collections.singletonList(row));
         }
         AcademicYearEntity year = new AcademicYearEntity();
-        year.id = "y1"; year.name = "2026"; meta(year);
+        year.id = "y1"; year.name = "2026"; year.isCurrent = true; meta(year);
         db.structureDao().upsertYears(Collections.singletonList(year));
         TermEntity term = new TermEntity();
         term.id = "t1"; term.name = "Term 1"; meta(term);
         db.structureDao().upsertTerms(Collections.singletonList(term));
         SchoolProfileEntity profile = new SchoolProfileEntity();
         profile.id = "1"; profile.name = "Mukuyu Junior School";
-        profile.motto = "Test motto"; meta(profile);
+        profile.motto = "Test motto"; profile.activeYearId = "y1";
+        meta(profile);
         db.structureDao().upsertSchoolProfile(profile);
         for (String[] learner : new String[][]{
                 {"l1", "AMINA TEST", "MKS-2026-00001"},
@@ -253,13 +254,13 @@ public final class ReportPdfInstrumentedTest {
         context.getSharedPreferences(ReportFlags.PREFS,
                 Context.MODE_PRIVATE).edit().clear().commit();
         // Not enrolled: flag stays off, nothing self-enables.
-        assertFalse(ReportFlags.forEnrolledDevice(context, false)
+        assertFalse(ReportFlags.forEnrolledDevice(context, false, ACCOUNT)
                 .reportPdfEnabled());
         // Enrolled (verified bootstrap) but flag never wired:
         // heals on and persists, so offline results open.
-        assertTrue(ReportFlags.forEnrolledDevice(context, true)
+        assertTrue(ReportFlags.forEnrolledDevice(context, true, ACCOUNT)
                 .reportPdfEnabled());
-        assertTrue(ReportFlags.fromContext(context)
+        assertTrue(ReportFlags.fromContext(context, ACCOUNT)
                 .reportPdfEnabled());
     }
 

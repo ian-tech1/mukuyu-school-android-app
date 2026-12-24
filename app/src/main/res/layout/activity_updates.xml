@@ -76,6 +76,26 @@
                 android:layout_marginTop="6dp"
                 android:textColor="@color/brand_muted"
                 android:textSize="12sp" />
+            <TextView
+                android:id="@+id/install_permission_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:textColor="@color/brand_muted"
+                android:textSize="14sp"
+                android:visibility="gone" />
+            <Button
+                android:id="@+id/allow_install_permission"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/portal_button_ghost"
+                android:stateListAnimator="@null"
+                android:text="Allow install permission"
+                android:textAllCaps="false"
+                android:textColor="@color/brand_ink"
+                android:textSize="14sp"
+                android:visibility="gone" />
             <ProgressBar
                 android:id="@+id/update_progress"
                 style="?android:attr/progressBarStyleHorizontal"

@@ -324,7 +324,12 @@ public final class MarksEntryView extends ScrollView {
         }
         refreshAllLevels();
         refreshProgressAndMissing();
-        importField.setText("");
+        // Keep the pasted text until the save is known to have
+        // landed: clearing it here destroyed the only copy when
+        // the host refused the save (selection changed, read-only,
+        // repository lock). Re-importing the same paste is safe:
+        // cells already holding those values stay clean.
+        notifyDirty();
         showMessage("Imported " + parsed.entries.size()
                 + (parsed.entries.size() == 1 ? " mark" : " marks")
                 + (parsed.skippedMissing > 0

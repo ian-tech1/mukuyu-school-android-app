@@ -43,16 +43,99 @@ import java.io.OutputStream;
 public final class ReportFileActions {
     public static final String MIME_PDF = "application/pdf";
     public static final String DOWNLOADS_SUBFOLDER = "Mukuyu Junior School";
+    /** Working copies hold learner data: sweep after a day. */
+    public static final long REPORT_CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
 
     private ReportFileActions() { }
 
-    /** Working file under cache/reports/, with a sanitised name. */
+    /**
+     * Unique opaque working file under cache/reports/. The requested
+     * name contributes only its extension: learner/class names never
+     * appear in the cache path, and concurrent/sequential generations
+     * can never overwrite a file another action is sharing/printing.
+     * Callers keep the descriptive name separately for Downloads.
+     * Expired working copies are swept first (see TTL above); call
+     * off the main thread, as with the other copy methods.
+     */
     public static File reportFile(Context context, String fileName) throws IOException {
+        File dir = reportCacheDir(context);
+        sweepDirectory(dir, System.currentTimeMillis() - REPORT_CACHE_TTL_MS);
+        String ext = extensionFor(null, fileName);
+        File file;
+        do {
+            file = new File(dir, opaqueWorkingName(ext,
+                    java.util.UUID.randomUUID().toString()));
+        } while (file.exists());
+        return file;
+    }
+
+    static String opaqueWorkingName(String extension, String token) {
+        String ext = extension == null ? ".pdf" : extension;
+        if (!ext.startsWith(".")) ext = "." + ext;
+        String safe = token == null ? ""
+                : token.replaceAll("[^A-Za-z0-9-]+", "");
+        if (safe.isEmpty()) safe = String.valueOf(System.nanoTime());
+        return "report-" + safe + ext.toLowerCase(java.util.Locale.US);
+    }
+
+    private static File reportCacheDir(Context context) throws IOException {
         File dir = new File(context.getCacheDir(), "reports");
         if (!dir.exists() && !dir.mkdirs()) {
             throw new IOException("The report folder could not be created.");
         }
-        return new File(dir, sanitiseFileName(fileName));
+        return dir;
+    }
+
+    /** Delete every working copy in cache/reports/. Off-main only. */
+    public static int purgeReportCache(Context context) {
+        try {
+            return sweepDirectory(reportCacheDir(context), Long.MAX_VALUE);
+        } catch (IOException e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Delete regular files in {@code dir} last modified at or before
+     * {@code cutoffMs}; subdirectories are left alone. Pure file
+     * logic, unit-tested. Returns how many files were deleted.
+     */
+    static int sweepDirectory(File dir, long cutoffMs) {
+        if (dir == null) return 0;
+        File[] files = dir.listFiles();
+        if (files == null) return 0;
+        int deleted = 0;
+        for (File file : files) {
+            if (file.isFile() && file.lastModified() <= cutoffMs
+                    && file.delete()) {
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    /**
+     * A shareable content:// Uri for a downloaded file.
+     * DownloadManager.getUriForDownloadedFile and the legacy
+     * Downloads path can both yield file:// Uris, which throw
+     * FileUriExposedException when sent to another app on API 24+;
+     * those are re-issued through the FileProvider (file_paths.xml
+     * declares Download/Mukuyu Junior School/). content:// Uris
+     * pass through. Returns null for anything else / a file outside
+     * the declared paths, so callers show an honest message instead
+     * of crashing.
+     */
+    public static Uri contentUriForDownload(Context context, Uri uri) {
+        if (uri == null) return null;
+        if ("content".equals(uri.getScheme())) return uri;
+        if (!"file".equals(uri.getScheme()) || uri.getPath() == null) {
+            return null;
+        }
+        try {
+            return uriFor(context, new File(uri.getPath()));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     public static String sanitiseFileName(String fileName) {
@@ -174,8 +257,9 @@ public final class ReportFileActions {
     }
 
     /**
-     * Save into Downloads/Mukuyu Junior School. Returns the content Uri
-     * (API 29+) or file Uri (legacy). On API 23-28 throws
+     * Save into Downloads/Mukuyu Junior School. Always returns a
+     * content Uri (MediaStore on API 29+, FileProvider on legacy),
+     * never a file:// Uri. On API 23-28 throws
      * SecurityException when WRITE_EXTERNAL_STORAGE is not granted, so
      * the host can request it and retry; nothing is written elsewhere
      * as a silent fallback.
@@ -222,7 +306,7 @@ public final class ReportFileActions {
         } finally {
             out.close();
         }
-        return Uri.fromFile(target);
+        return uriFor(context, target);
     }
 
     private static Uri saveViaMediaStore(Context context, File source,

@@ -10,4 +10,8 @@
          app-private files, shared only via FileProvider grants. -->
     <files-path name="documents" path="documents/" />
     <files-path name="document_uploads" path="document-uploads/" />
+    <!-- Legacy Downloads saves + DownloadManager files (API 23-28
+         file:// results re-issued as content:// for open/share). -->
+    <external-path name="mukuyu_downloads"
+        path="Download/Mukuyu Junior School/" />
 </paths>

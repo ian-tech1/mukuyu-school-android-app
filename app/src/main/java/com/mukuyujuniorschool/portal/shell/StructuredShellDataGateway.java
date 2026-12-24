@@ -269,8 +269,13 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void loadMarksSheet(final ShellSelection selection,
+    public void loadMarksSheet(final ShellSelection requestedSelection,
                                Callback<MarksSheet> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
         run(new Work<MarksSheet>() {
             @Override public MarksSheet run() throws Exception {
                 MarksRepository repository =
@@ -284,8 +289,13 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void loadPreviousCat(final ShellSelection selection,
+    public void loadPreviousCat(final ShellSelection requestedSelection,
                                 Callback<PreviousCat> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
         run(new Work<PreviousCat>() {
             @Override public PreviousCat run() throws Exception {
                 PreviousCat out = new PreviousCat();
@@ -319,9 +329,16 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void saveMarks(final ShellSelection selection,
-                          final List<MarksRepository.Entry> entries,
+    public void saveMarks(final ShellSelection requestedSelection,
+                          final List<MarksRepository.Entry> requestedEntries,
                           Callback<MarksRepository.SaveResult> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
+        final List<MarksRepository.Entry> entries =
+                new ArrayList<MarksRepository.Entry>(requestedEntries);
         run(new Work<MarksRepository.SaveResult>() {
             @Override public MarksRepository.SaveResult run() throws Exception {
                 return new MarksRepository(database(), accountId, schoolId)
@@ -332,8 +349,13 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void loadRemarks(final ShellSelection selection,
+    public void loadRemarks(final ShellSelection requestedSelection,
                             Callback<java.util.Map<String, String>> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
         run(new Work<java.util.Map<String, String>>() {
             @Override public java.util.Map<String, String> run() throws Exception {
                 return new MarksRepository(database(), accountId, schoolId)
@@ -343,9 +365,16 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void saveRemarks(final ShellSelection selection,
-                            final java.util.Map<String, String> remarks,
+    public void saveRemarks(final ShellSelection requestedSelection,
+                            final java.util.Map<String, String> requestedRemarks,
                             Callback<MarksRepository.RemarkResult> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
+        final java.util.Map<String, String> remarks =
+                new java.util.HashMap<String, String>(requestedRemarks);
         run(new Work<MarksRepository.RemarkResult>() {
             @Override public MarksRepository.RemarkResult run() throws Exception {
                 return new MarksRepository(database(), accountId, schoolId)
@@ -356,8 +385,13 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void loadMerit(final ShellSelection selection,
+    public void loadMerit(final ShellSelection requestedSelection,
                           Callback<List<MarksCalculator.LearnerResult>> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
         run(new Work<List<MarksCalculator.LearnerResult>>() {
             @Override public List<MarksCalculator.LearnerResult> run() throws Exception {
                 return new MarksRepository(database(), accountId, schoolId)
@@ -367,8 +401,13 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void loadRegister(final ShellSelection selection,
+    public void loadRegister(final ShellSelection requestedSelection,
                              Callback<List<AttendanceRepository.RegisterRow>> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
         run(new Work<List<AttendanceRepository.RegisterRow>>() {
             @Override public List<AttendanceRepository.RegisterRow> run() throws Exception {
                 return new AttendanceRepository(database(), accountId, schoolId)
@@ -378,9 +417,16 @@ public final class StructuredShellDataGateway implements ShellDataGateway {
     }
 
     @Override
-    public void saveRegister(final ShellSelection selection,
-                             final Map<String, String> entries,
+    public void saveRegister(final ShellSelection requestedSelection,
+                             final Map<String, String> requestedEntries,
                              Callback<AttendanceRepository.SaveResult> callback) {
+        // Snapshot now: the caller's live selection may
+        // change before the background work runs, and a sheet
+        // or save must stay bound to the selection it was
+        // requested for.
+        final ShellSelection selection = requestedSelection.copy();
+        final Map<String, String> entries =
+                new java.util.HashMap<String, String>(requestedEntries);
         run(new Work<AttendanceRepository.SaveResult>() {
             @Override public AttendanceRepository.SaveResult run() throws Exception {
                 return new AttendanceRepository(database(), accountId, schoolId)

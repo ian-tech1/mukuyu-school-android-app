@@ -229,7 +229,9 @@ public final class Gate0OfflinePathInstrumentedTest {
                     .put("classTeachersCanViewMarks", true));
             add("school_profile", "1", new JSONObject()
                     .put("id", 1).put("name", "Mukuyu Junior School")
-                    .put("motto", "Test motto"));
+                    .put("motto", "Test motto")
+                    .put("activeYearId", "yr_0")
+                    .put("activeTermId", "trm_0"));
             add("role_access_policy", "1", new JSONObject()
                     .put("id", 1).put("policy", new JSONObject()));
             add("admission_number_settings", "1", new JSONObject()
@@ -320,6 +322,9 @@ public final class Gate0OfflinePathInstrumentedTest {
                     .put("examId", "exm_0").put("active", true));
             add("learner_year_placements", "lrn_0|yr_0", new JSONObject()
                     .put("learnerId", "lrn_0").put("yearId", "yr_0")
+                    .put("gradeId", "grd_0").put("streamId", "str_0"));
+            add("learner_year_placements", "lrn_1|yr_0", new JSONObject()
+                    .put("learnerId", "lrn_1").put("yearId", "yr_0")
                     .put("gradeId", "grd_0").put("streamId", "str_0"));
         }
 

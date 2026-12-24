@@ -127,6 +127,25 @@ public final class ReportCalculatorTest {
     }
 
     @Test
+    public void epsilonTieSharesPosition() throws Exception {
+        List<ReportCalculator.Learner> cohort = Arrays.asList(
+                learner("a", "A Test", "st1"), learner("b", "B Test", "st1"),
+                learner("c", "C Test", "st1"));
+        ReportCalculator.ClassReport report = ReportCalculator.build(
+                Collections.singletonList(subjects().get(0)),
+                Collections.singletonList(exams().get(0)),
+                ReportCalculator.seededBands(), cohort,
+                Arrays.asList(
+                        mark("a", "maths", "cat1", 80.0),
+                        mark("b", "maths", "cat1", 80.0 + 5e-10),
+                        mark("c", "maths", "cat1", 70.0)),
+                null, null, true, true);
+        assertEquals(Integer.valueOf(1), report.forLearner("a").streamPosition);
+        assertEquals(Integer.valueOf(1), report.forLearner("b").streamPosition);
+        assertEquals(Integer.valueOf(3), report.forLearner("c").streamPosition);
+    }
+
+    @Test
     public void incompleteCohortOmitsPositionsAndAverages() throws Exception {
         ReportCalculator.ClassReport report = ReportCalculator.build(
                 subjects(), exams(), ReportCalculator.seededBands(),

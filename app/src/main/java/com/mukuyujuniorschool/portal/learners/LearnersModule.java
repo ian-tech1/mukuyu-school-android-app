@@ -105,6 +105,15 @@ public final class LearnersModule implements ShellTabModule {
         private int archivedLoaded;
         private int archivedTotal;
         private String archivedQuery = "";
+        // Read pages run on a multi-thread gateway pool and can
+        // land out of order. Only the latest search of each list
+        // may bind; an in-flight page also blocks a duplicate
+        // "Show more" tap, which would otherwise fetch the same
+        // offset twice and then skip a whole page.
+        private int rosterRequest;
+        private boolean rosterLoading;
+        private int archivedRequest;
+        private boolean archivedLoading;
 
         Session(ShellModuleContext shell, LearnersView view,
                 boolean writesEnabled) {
@@ -492,17 +501,30 @@ public final class LearnersModule implements ShellTabModule {
         private void refreshArchived(final String query) {
             archivedQuery = query == null ? "" : query;
             archivedLoaded = 0;
+            archivedRequest++;
+            archivedLoading = false;
             loadArchivedPage(false);
         }
 
         @Override public void onLoadMoreArchived(String query) {
+            // The view passes the current field text: if it no
+            // longer matches the loaded list, this is a new
+            // search, not the next page of the old one.
+            String current = query == null ? "" : query;
+            if (!current.equals(archivedQuery)) {
+                refreshArchived(current);
+                return;
+            }
+            if (archivedLoading) return;
             if (archivedTotal > 0
                     && archivedLoaded >= archivedTotal) return;
             loadArchivedPage(true);
         }
 
         private void loadArchivedPage(final boolean append) {
-            if (repository == null) return;
+            if (repository == null || archivedLoading) return;
+            archivedLoading = true;
+            final int request = archivedRequest;
             final String query = archivedQuery;
             final int offset = append ? archivedLoaded : 0;
             // Read-only refresh runs beside the roster search, so it
@@ -522,6 +544,8 @@ public final class LearnersModule implements ShellTabModule {
                 }
             }, new ShellDataGateway.Callback<Boolean>() {
                 @Override public void onResult(Boolean ignored) {
+                    if (request != archivedRequest) return;
+                    archivedLoading = false;
                     if (holder[0] instanceof Exception) {
                         showFailure((Exception) holder[0]);
                         return;
@@ -541,6 +565,8 @@ public final class LearnersModule implements ShellTabModule {
                     }
                 }
                 @Override public void onError(String message) {
+                    if (request != archivedRequest) return;
+                    archivedLoading = false;
                     view.showMessage(message);
                 }
             });
@@ -573,33 +599,64 @@ public final class LearnersModule implements ShellTabModule {
             rosterGradeId = view.selectedGradeId();
             rosterStreamId = view.selectedStreamId();
             rosterLoaded = 0;
+            // A new search supersedes any page still in flight;
+            // its callback must not bind over this one.
+            rosterRequest++;
+            rosterLoading = false;
             loadRosterPage(false, null);
         }
 
         @Override public void onLoadMore() {
+            if (rosterLoading) return;
             if (rosterTotal > 0 && rosterLoaded >= rosterTotal) return;
             loadRosterPage(true, null);
         }
 
         private void loadRosterPage(final boolean append,
                                     final String openLearnerId) {
+            if (repository == null) {
+                view.showMessage("Learner records are still loading. "
+                        + "Try again in a moment.");
+                return;
+            }
+            if (rosterLoading) return;
+            rosterLoading = true;
+            final int request = rosterRequest;
             final String query = lastQuery;
             final String year = rosterYear;
             final String gradeId = rosterGradeId;
             final String streamId = rosterStreamId;
             final int offset = append ? rosterLoaded : 0;
-            run(new Work<SearchPage>() {
-                @Override public SearchPage run() {
-                    SearchPage page = new SearchPage();
-                    page.yearOptions = repository.cohortYearOptions();
-                    page.results = repository.search(query, year,
-                            gradeId, streamId, PAGE_SIZE, offset);
-                    page.total = repository.countSearch(query, year,
-                            gradeId, streamId);
-                    return page;
+            // Read-only page beside the write busy-guard: a search
+            // tapped while a save/search is running used to be
+            // dropped with "please wait", leaving the roster
+            // showing the previous filters. Latest search wins
+            // via the request counter instead.
+            final Object[] holder = new Object[1];
+            shell.gateway.runBackground(new Runnable() {
+                @Override public void run() {
+                    try {
+                        SearchPage page = new SearchPage();
+                        page.yearOptions =
+                                repository.cohortYearOptions();
+                        page.results = repository.search(query, year,
+                                gradeId, streamId, PAGE_SIZE, offset);
+                        page.total = repository.countSearch(query,
+                                year, gradeId, streamId);
+                        holder[0] = page;
+                    } catch (Exception failure) {
+                        holder[0] = failure;
+                    }
                 }
-            }, new Done<SearchPage>() {
-                @Override public void onDone(SearchPage page) {
+            }, new ShellDataGateway.Callback<Boolean>() {
+                @Override public void onResult(Boolean ignored) {
+                    if (request != rosterRequest) return;
+                    rosterLoading = false;
+                    if (holder[0] instanceof Exception) {
+                        showFailure((Exception) holder[0]);
+                        return;
+                    }
+                    SearchPage page = (SearchPage) holder[0];
                     rosterTotal = page.total;
                     rosterLoaded = append
                             ? rosterLoaded + page.results.size()
@@ -614,6 +671,11 @@ public final class LearnersModule implements ShellTabModule {
                     if (openLearnerId != null) {
                         onOpenLearner(openLearnerId);
                     }
+                }
+                @Override public void onError(String message) {
+                    if (request != rosterRequest) return;
+                    rosterLoading = false;
+                    view.showMessage(message);
                 }
             });
         }
@@ -631,6 +693,8 @@ public final class LearnersModule implements ShellTabModule {
             rosterGradeId = view.selectedGradeId();
             rosterStreamId = view.selectedStreamId();
             rosterLoaded = 0;
+            rosterRequest++;
+            rosterLoading = false;
             loadRosterPage(false, learnerId);
         }
 

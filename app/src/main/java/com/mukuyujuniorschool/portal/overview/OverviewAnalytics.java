@@ -691,7 +691,7 @@ public final class OverviewAnalytics {
         for (int i = 0; i < ranked.size(); i++) {
             Board board = ranked.get(i);
             if (previous == null
-                    || Double.compare(board.avgMean, previous) != 0) {
+                    || Math.abs(board.avgMean - previous) > 1e-9) {
                 position = i + 1;
                 previous = board.avgMean;
             }

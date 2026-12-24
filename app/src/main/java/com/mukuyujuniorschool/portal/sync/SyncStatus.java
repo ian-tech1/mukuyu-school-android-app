@@ -98,7 +98,8 @@ public final class SyncStatus {
         boolean complete = state != null && state.bootstrapComplete;
         Phase phase;
         String errorCode = state == null ? null : state.lastErrorCode;
-        if ("DEVICE_TOKEN_INVALID".equals(errorCode)) {
+        if ("DEVICE_TOKEN_INVALID".equals(errorCode)
+                || "INVALID_CREDENTIALS".equals(errorCode)) {
             phase = Phase.AUTH_REQUIRED;
         } else if ("REBOOTSTRAP_REQUIRED".equals(errorCode)
                 || "EPOCH_CHANGED".equals(errorCode)

@@ -31,9 +31,17 @@ public interface SyncDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) long insertOutbox(OutboxOperationEntity row);
     @Query("SELECT * FROM outbox_operations WHERE account_id = :accountId AND operation_id = :operationId LIMIT 1")
     OutboxOperationEntity outboxOperation(String accountId, String operationId);
+    // Dependency-blocked rows are excluded in SQL, not just skipped
+    // in the processor: 500 dependents of one blocked operation at
+    // the head of the queue used to fill the whole fetch window and
+    // starve every later independent operation on every run.
     @Query("SELECT * FROM outbox_operations WHERE account_id = :accountId "
         + "AND state IN ('pending', 'failed') "
         + "AND (next_attempt_at IS NULL OR next_attempt_at <= :now) "
+        + "AND (depends_on IS NULL OR depends_on = '' OR NOT EXISTS ("
+        + "SELECT 1 FROM outbox_operations dep "
+        + "WHERE dep.account_id = outbox_operations.account_id "
+        + "AND dep.operation_id = outbox_operations.depends_on)) "
         + "ORDER BY seq LIMIT :limit")
     List<OutboxOperationEntity> dueOutbox(String accountId, String now, int limit);
     @Query("SELECT COUNT(*) FROM outbox_operations WHERE account_id = :accountId AND state = :state")
@@ -51,6 +59,9 @@ public interface SyncDao {
     int deleteOutbox(String accountId, String operationId);
 
     @Upsert void upsertConflict(ConflictEntity row);
+
+    @Query("SELECT * FROM conflicts WHERE id = :id LIMIT 1")
+    ConflictEntity conflictById(String id);
     @Query("SELECT * FROM conflicts WHERE account_id = :accountId AND state = 'open' ORDER BY created_at LIMIT :limit OFFSET :offset")
     List<ConflictEntity> openConflictsPage(String accountId, int limit, int offset);
 

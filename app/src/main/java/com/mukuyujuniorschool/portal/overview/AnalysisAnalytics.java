@@ -15,6 +15,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -27,6 +28,11 @@ import java.util.Set;
  * from the same Room rows as the Overview. Missing marks excluded.
  */
 public final class AnalysisAnalytics {
+    static final double TIE_EPSILON = 1e-9;
+    static boolean tied(double a, double b) {
+        return Math.abs(a - b) <= TIE_EPSILON;
+    }
+
     private AnalysisAnalytics() { }
 
     public static final class Scope {
@@ -40,6 +46,19 @@ public final class AnalysisAnalytics {
          * "__unset__" = portal default (first active exam).
          */
         public String examId;
+        /**
+         * Custom weighted calculation: examId -> weight (any
+         * positive scale, e.g. percents). When non-null and at
+         * least one entry is a finite positive weight for an
+         * active exam, custom mode replaces the examId selection:
+         * each subject score is the weighted mean over the
+         * learner's recorded exams only (missing exams excluded
+         * and the remaining weights renormalised, never zero).
+         * Zero/negative/NaN/infinite weights and weights for
+         * inactive exams are ignored; with no valid weight the
+         * existing examId (CAT / Average) behaviour applies.
+         */
+        public Map<String, Double> customWeights;
         /** "marks" (Total marks) or "points" (Total subject points). */
         public String rankingMode = "marks";
     }
@@ -122,9 +141,29 @@ public final class AnalysisAnalytics {
         public String termId;
         public String gradeId;
         public String streamId;
+        /**
+         * Resolved CAT/Average selection. In custom mode this is
+         * only the fallback selection; {@link #customMode},
+         * {@link #customWeights} and {@link #examLabel} describe
+         * the calculation actually computed.
+         */
         public String examId;
+        /** True when custom weighted calculation was applied. */
+        public boolean customMode;
+        /**
+         * Resolved custom weights actually applied (active exams
+         * only, finite positive, in exam order), or null when not
+         * in custom mode.
+         */
+        public Map<String, Double> customWeights;
         /** Portal PeriodBar line. */
         public String periodLine;
+    }
+
+    private static boolean containsId(List<NamedRow> rows, String id) {
+        if (id == null || rows == null) return false;
+        for (NamedRow row : rows) if (id.equals(row.id)) return true;
+        return false;
     }
 
     public static Result compute(Input input, Scope scope) {
@@ -150,7 +189,8 @@ public final class AnalysisAnalytics {
         // shared fallback (latest non-future year/term with
         // recorded marks), not years.get(0) (future year, name
         // DESC) or terms.get(0) (Term 1).
-        if (scope.yearId == null || scope.termId == null) {
+        if (!containsId(input.years, scope.yearId)
+                || !containsId(input.terms, scope.termId)) {
             List<PeriodFallback.Row> yearRows =
                     new ArrayList<PeriodFallback.Row>();
             for (NamedRow row : input.years) {
@@ -173,12 +213,37 @@ public final class AnalysisAnalytics {
             String[] period = PeriodFallback.resolve(yearRows,
                     termRows, input.currentYearId,
                     input.currentTermId, markPeriods, input.today);
-            if (scope.yearId == null) scope.yearId = period[0];
-            if (scope.termId == null) scope.termId = period[1];
+            if (!containsId(input.years, scope.yearId)) {
+                scope.yearId = period[0];
+            }
+            if (!containsId(input.terms, scope.termId)) {
+                scope.termId = period[1];
+            }
         }
-        if (scope.gradeId == null && !input.grades.isEmpty()) {
+        String defaultTermId = null;
+        if (containsId(input.terms, input.currentTermId)) {
+            defaultTermId = input.currentTermId;
+        } else if (!input.terms.isEmpty()) {
+            // Latest term by sort order, never Term 1 by default
+            // (matches StructuredShellDataGateway).
+            NamedRow latest = input.terms.get(0);
+            for (NamedRow term : input.terms) {
+                if (term.sortOrder >= latest.sortOrder) latest = term;
+            }
+            defaultTermId = latest.id;
+        }
+        if (!containsId(input.terms, scope.termId)) {
+            scope.termId = defaultTermId;
+        }
+        if ((scope.gradeId == null
+                || !containsId(input.grades, scope.gradeId))
+                && !input.grades.isEmpty()) {
             scope.gradeId = input.grades.size() > 1
                     ? input.grades.get(1).id : input.grades.get(0).id;
+        }
+        if (scope.streamId != null
+                && !containsId(input.streams, scope.streamId)) {
+            scope.streamId = null;
         }
         // Exams for the resolved period (after year/term defaults,
         // so a null current period still honours the default
@@ -203,12 +268,20 @@ public final class AnalysisAnalytics {
             }
         }
 
+        // Custom weighted mode only when at least one finite
+        // positive weight names an active exam; otherwise the
+        // resolved examId (CAT / Average) behaviour is untouched.
+        final Map<String, Double> weights =
+                resolveWeights(scope.customWeights, ctx.exams);
+
         Result out = new Result();
         out.yearId = scope.yearId;
         out.termId = scope.termId;
         out.gradeId = scope.gradeId;
         out.streamId = scope.streamId;
         out.examId = scope.examId;
+        out.customMode = weights != null;
+        out.customWeights = weights;
         out.periodLine = "Closing "
                 + (OverviewAnalytics.blank(input.closingDate)
                         ? "not set" : input.closingDate)
@@ -241,7 +314,9 @@ public final class AnalysisAnalytics {
                 OverviewAnalytics.names(input.terms), scope.termId, "Term");
         out.yearLabel = OverviewAnalytics.name(
                 OverviewAnalytics.names(input.years), scope.yearId, "");
-        out.examLabel = scope.examId == null ? "Average"
+        out.examLabel = weights != null
+                ? customLabel(weights, ctx.exams)
+                : scope.examId == null ? "Average"
                 : OverviewAnalytics.name(
                         OverviewAnalytics.names(input.exams), scope.examId,
                         "Average");
@@ -292,21 +367,23 @@ public final class AnalysisAnalytics {
         for (Board board : boards) {
             LearnerRowOut row = new LearnerRowOut();
             row.board = board;
-            row.value = valueOf(board, scope.examId);
+            row.value = valueOf(board, scope.examId, weights,
+                    ctx.subjects);
             row.level = row.value == null ? null
                     : OverviewAnalytics.bandCodeFor(row.value, ctx.bands);
             row.levelPoints = OverviewAnalytics.pointsFor(
                     input, ctx.bands, row.value);
-            row.totalMarks = totalMarks(board, scope.examId);
-            row.totalPoints = totalPoints(input, ctx, board, scope.examId);
+            row.totalMarks = totalMarks(board, scope.examId, weights,
+                    ctx.subjects);
+            row.totalPoints = totalPoints(input, ctx, board,
+                    scope.examId, weights);
             row.rankingScore = pointsMode
                     ? (row.totalPoints == null ? null
                             : (double) row.totalPoints)
                     : row.totalMarks;
             for (NamedRow subject : ctx.subjects) {
-                Double score = scope.examId == null
-                        ? board.subjectAvgs.get(subject.id)
-                        : board.byExam.get(subject.id).get(scope.examId);
+                Double score = subjectScore(board, subject,
+                        scope.examId, weights);
                 row.subjectScores.add(score);
                 row.subjectPoints.add(OverviewAnalytics.pointsFor(
                         input, ctx.bands, score));
@@ -324,16 +401,15 @@ public final class AnalysisAnalytics {
                 return Double.compare(bv, av);
             }
         });
-        Map<Double, Integer> rankByScore = new HashMap<Double, Integer>();
+        int rankPosition = 0; Double previousScore = null;
         for (int i = 0; i < out.rows.size(); i++) {
-            Double score = out.rows.get(i).rankingScore;
-            if (score != null && !rankByScore.containsKey(score)) {
-                rankByScore.put(score, i + 1);
+            LearnerRowOut row = out.rows.get(i);
+            if (row.rankingScore == null) { row.position = 0; continue; }
+            if (previousScore == null
+                    || !tied(row.rankingScore, previousScore)) {
+                rankPosition = i + 1; previousScore = row.rankingScore;
             }
-        }
-        for (LearnerRowOut row : out.rows) {
-            row.position = row.rankingScore == null ? 0
-                    : rankByScore.get(row.rankingScore);
+            row.position = rankPosition;
         }
         List<Double> rankingScores = new ArrayList<Double>();
         for (LearnerRowOut row : out.rows) {
@@ -401,7 +477,8 @@ public final class AnalysisAnalytics {
             Board leader = null;
             Double leaderValue = null;
             for (Board board : streamBoards) {
-                Double value = valueOf(board, scope.examId);
+                Double value = valueOf(board, scope.examId, weights,
+                        ctx.subjects);
                 values.add(value);
                 if (value != null && (leaderValue == null
                         || value > leaderValue)) {
@@ -428,9 +505,8 @@ public final class AnalysisAnalytics {
         for (NamedRow subject : ctx.subjects) {
             List<Double> values = new ArrayList<Double>();
             for (Board board : boards) {
-                values.add(scope.examId == null
-                        ? board.subjectAvgs.get(subject.id)
-                        : board.byExam.get(subject.id).get(scope.examId));
+                values.add(subjectScore(board, subject, scope.examId,
+                        weights));
             }
             Double mean = OverviewAnalytics.meanOfValues(values);
             ParityAnalytics.GroupMean row =
@@ -496,8 +572,7 @@ public final class AnalysisAnalytics {
                 subject.position = 0;
                 continue;
             }
-            if (previousMean == null
-                    || Double.compare(mean, previousMean) != 0) {
+            if (previousMean == null || !tied(mean, previousMean)) {
                 previousMean = mean;
                 previousPosition = i + 1;
             }
@@ -518,8 +593,10 @@ public final class AnalysisAnalytics {
                 bestStream = row;
             }
         }
-        Double girls = genderMean(boards, scope, "FEMALE");
-        Double boys = genderMean(boards, scope, "MALE");
+        Double girls = genderMean(boards, scope, "FEMALE", weights,
+                ctx.subjects);
+        Double boys = genderMean(boards, scope, "MALE", weights,
+                ctx.subjects);
         out.kpiTiles = new ArrayList<Tile>();
         out.kpiTiles.add(OverviewAnalytics.tile(
                 out.rankingLabel + " mean",
@@ -538,16 +615,118 @@ public final class AnalysisAnalytics {
                 OverviewAnalytics.fmt(girls) + " / "
                         + OverviewAnalytics.fmt(boys), ""));
 
-        advanced(ctx, out, scope, boards, girls, boys);
+        advanced(ctx, out, scope, boards, girls, boys, weights);
         return out;
     }
 
-    private static Double valueOf(Board board, String examId) {
-        return examId == null ? board.avgMean
-                : board.examMeans.get(examId);
+    /**
+     * Valid custom weights for the active exams, in exam order,
+     * or null when custom mode does not apply (no weights, or
+     * every weight zero/negative/NaN/infinite or naming an exam
+     * that is not active in this period).
+     */
+    private static Map<String, Double> resolveWeights(
+            Map<String, Double> requested, List<NamedRow> exams) {
+        if (requested == null || requested.isEmpty()) return null;
+        Map<String, Double> resolved =
+                new LinkedHashMap<String, Double>();
+        for (NamedRow exam : exams) {
+            Double weight = exam.id == null ? null
+                    : requested.get(exam.id);
+            if (weight != null && !weight.isNaN()
+                    && !weight.isInfinite() && weight > 0) {
+                resolved.put(exam.id, weight);
+            }
+        }
+        return resolved.isEmpty() ? null : resolved;
     }
 
-    private static Double totalMarks(Board board, String examId) {
+    /** "Custom (CAT 1 40% · CAT 2 60%)", percents normalised. */
+    private static String customLabel(Map<String, Double> weights,
+                                      List<NamedRow> exams) {
+        double total = 0;
+        for (Double weight : weights.values()) total += weight;
+        StringBuilder label = new StringBuilder("Custom (");
+        boolean first = true;
+        for (NamedRow exam : exams) {
+            Double weight = weights.get(exam.id);
+            if (weight == null) continue;
+            if (!first) label.append(" \u00b7 ");
+            first = false;
+            label.append(exam.name).append(' ')
+                    .append(fmtPercent(100.0 * weight / total))
+                    .append('%');
+        }
+        return label.append(')').toString();
+    }
+
+    private static String fmtPercent(double percent) {
+        if (Math.abs(percent - Math.rint(percent)) < 0.05) {
+            return Long.toString(Math.round(percent));
+        }
+        String text = String.format(Locale.US, "%.1f", percent);
+        return text.endsWith(".0")
+                ? text.substring(0, text.length() - 2) : text;
+    }
+
+    /**
+     * One subject score in the selected mode. Custom mode is the
+     * weighted mean over recorded exams only: missing exams are
+     * excluded and the remaining weights renormalised (a recorded
+     * zero counts with its full weight); no recorded weighted
+     * exam means no score, never zero.
+     */
+    private static Double subjectScore(Board board, NamedRow subject,
+            String examId, Map<String, Double> weights) {
+        if (weights == null) {
+            return examId == null
+                    ? board.subjectAvgs.get(subject.id)
+                    : board.byExam.get(subject.id).get(examId);
+        }
+        Map<String, Double> byExam = board.byExam.get(subject.id);
+        if (byExam == null) return null;
+        double weighted = 0;
+        double recordedWeight = 0;
+        for (Map.Entry<String, Double> entry : weights.entrySet()) {
+            Double score = byExam.get(entry.getKey());
+            if (score != null) {
+                weighted += entry.getValue() * score;
+                recordedWeight += entry.getValue();
+            }
+        }
+        return recordedWeight == 0 ? null
+                : weighted / recordedWeight;
+    }
+
+    /** Learner value: mean of the subject scores in this mode. */
+    private static Double valueOf(Board board, String examId,
+            Map<String, Double> weights, List<NamedRow> subjects) {
+        if (weights == null) {
+            return examId == null ? board.avgMean
+                    : board.examMeans.get(examId);
+        }
+        List<Double> values = new ArrayList<Double>();
+        for (NamedRow subject : subjects) {
+            values.add(subjectScore(board, subject, examId, weights));
+        }
+        return OverviewAnalytics.meanOfValues(values);
+    }
+
+    private static Double totalMarks(Board board, String examId,
+            Map<String, Double> weights, List<NamedRow> subjects) {
+        if (weights != null) {
+            double total = 0;
+            boolean any = false;
+            for (NamedRow subject : subjects) {
+                Double score = subjectScore(board, subject, examId,
+                        weights);
+                if (score != null) {
+                    total += score;
+                    any = true;
+                }
+            }
+            return any ? total : null;
+        }
         if (examId == null) return board.avgTotal;
         double total = 0;
         boolean any = false;
@@ -567,13 +746,12 @@ public final class AnalysisAnalytics {
     }
 
     private static Integer totalPoints(Input input, Ctx ctx, Board board,
-                                       String examId) {
+            String examId, Map<String, Double> weights) {
         int total = 0;
         boolean any = false;
         for (NamedRow subject : ctx.subjects) {
-            Double score = examId == null
-                    ? board.subjectAvgs.get(subject.id)
-                    : board.byExam.get(subject.id).get(examId);
+            Double score = subjectScore(board, subject, examId,
+                    weights);
             Integer points = OverviewAnalytics.pointsFor(input, ctx.bands,
                     score);
             if (points != null) {
@@ -585,11 +763,13 @@ public final class AnalysisAnalytics {
     }
 
     private static Double genderMean(List<Board> boards, Scope scope,
-                                     String gender) {
+            String gender, Map<String, Double> weights,
+            List<NamedRow> subjects) {
         List<Double> values = new ArrayList<Double>();
         for (Board board : boards) {
             if (gender.equals(board.learner.gender)) {
-                values.add(valueOf(board, scope.examId));
+                values.add(valueOf(board, scope.examId, weights,
+                        subjects));
             }
         }
         return OverviewAnalytics.meanOfValues(values);
@@ -600,8 +780,21 @@ public final class AnalysisAnalytics {
         return String.format(Locale.US, "%." + digits + "f", value);
     }
 
+    /**
+     * Learner value for the advanced insights: the custom
+     * weighted value in custom mode, otherwise the existing
+     * whole-term average (CAT selection never changed these
+     * tiles, and still does not).
+     */
+    private static Double analysisValue(Ctx ctx, Board board,
+            Scope scope, Map<String, Double> weights) {
+        return weights == null ? board.avgMean
+                : valueOf(board, scope.examId, weights, ctx.subjects);
+    }
+
     private static void advanced(Ctx ctx, Result out, Scope scope,
-            List<Board> boards, Double girls, Double boys) {
+            List<Board> boards, Double girls, Double boys,
+            final Map<String, Double> weights) {
         int possible = boards.size() * ctx.subjects.size()
                 * ctx.exams.size();
         int entered = 0;
@@ -613,12 +806,13 @@ public final class AnalysisAnalytics {
         int high = 0;
         List<Double> scores = new ArrayList<Double>();
         for (Board board : boards) {
-            if (board.avgMean == null) {
+            Double value = analysisValue(ctx, board, scope, weights);
+            if (value == null) {
                 unscored++;
             } else {
-                scores.add(board.avgMean);
-                if (board.avgMean < 50) atRisk++;
-                if (board.avgMean >= 80) high++;
+                scores.add(value);
+                if (value < 50) atRisk++;
+                if (value >= 80) high++;
             }
         }
         ParityAnalytics.GroupMean strongest = null;
@@ -670,8 +864,23 @@ public final class AnalysisAnalytics {
         Double catDelta = examMeans.size() > 1
                 && examMeans.get(0) != null && examMeans.get(1) != null
                 ? examMeans.get(1) - examMeans.get(0) : null;
-        Double classMean = OverviewAnalytics.meanOfBoards(boards);
+        Double classMean = weights == null
+                ? OverviewAnalytics.meanOfBoards(boards)
+                : OverviewAnalytics.meanOfValues(scores);
         Board top = ctx.ranked.isEmpty() ? null : ctx.ranked.get(0);
+        if (weights != null) {
+            top = null;
+            Double topValue = null;
+            for (Board board : boards) {
+                Double value = analysisValue(ctx, board, scope,
+                        weights);
+                if (value != null && (topValue == null
+                        || value > topValue)) {
+                    topValue = value;
+                    top = board;
+                }
+            }
+        }
         int passCount = 0;
         for (Double score : scores) if (score >= 50) passCount++;
         Integer passRate = scores.isEmpty() ? null
@@ -680,8 +889,17 @@ public final class AnalysisAnalytics {
         if (!ctx.subjects.isEmpty() && !boards.isEmpty()) {
             int recordedSubjects = 0;
             for (Board board : boards) {
-                recordedSubjects += OverviewSections
-                        .subjectAvgCount(ctx, board);
+                if (weights == null) {
+                    recordedSubjects += OverviewSections
+                            .subjectAvgCount(ctx, board);
+                } else {
+                    for (NamedRow subject : ctx.subjects) {
+                        if (subjectScore(board, subject, scope.examId,
+                                weights) != null) {
+                            recordedSubjects++;
+                        }
+                    }
+                }
             }
             subjectCoverage = Math.round(100f * recordedSubjects
                     / (ctx.subjects.size() * boards.size()));
@@ -767,7 +985,8 @@ public final class AnalysisAnalytics {
                 top == null ? "\u2014" : top.learner.name,
                 top == null ? "No recorded marks"
                         : "Mean " + OverviewAnalytics.fmt(
-                                valueOf(top, scope.examId))));
+                                valueOf(top, scope.examId, weights,
+                                        ctx.subjects))));
         insights.add(OverviewAnalytics.tile("Median learner score",
                 OverviewAnalytics.fmt(OverviewSections.median(scores)),
                 "Middle score after ordering learner averages"));
@@ -793,24 +1012,39 @@ public final class AnalysisAnalytics {
         out.topSupport = new Section("Top and support learners");
         List<Board> rankedByValue = new ArrayList<Board>();
         for (Board board : boards) {
-            if (valueOf(board, scope.examId) != null) {
+            if (valueOf(board, scope.examId, weights,
+                    ctx.subjects) != null) {
                 rankedByValue.add(board);
             }
         }
         Collections.sort(rankedByValue, new Comparator<Board>() {
             @Override public int compare(Board a, Board b) {
-                return Double.compare(valueOf(b, scope.examId),
-                        valueOf(a, scope.examId));
+                return Double.compare(
+                        valueOf(b, scope.examId, weights,
+                                ctx.subjects),
+                        valueOf(a, scope.examId, weights,
+                                ctx.subjects));
             }
         });
         StringBuilder top5 = new StringBuilder();
+        int topPosition = 0;
+        Double previousValue = null;
         for (int i = 0; i < rankedByValue.size() && i < 5; i++) {
             Board board = rankedByValue.get(i);
+            Double value = valueOf(board, scope.examId, weights,
+                    ctx.subjects);
+            if (previousValue == null || !tied(value, previousValue)) {
+                topPosition = i + 1;
+                previousValue = value;
+            }
             if (top5.length() > 0) top5.append("\n");
-            top5.append(board.position).append(". ")
+            // Custom positions follow the weighted value; CAT /
+            // Average keep the board position as before.
+            top5.append(weights == null ? board.position
+                            : topPosition)
+                    .append(". ")
                     .append(board.learner.name).append(" \u2014 ")
-                    .append(OverviewAnalytics.fmt(
-                            valueOf(board, scope.examId)));
+                    .append(OverviewAnalytics.fmt(value));
         }
         StringBuilder bottom5 = new StringBuilder();
         for (int i = rankedByValue.size() - 1, shown = 0;
@@ -819,7 +1053,8 @@ public final class AnalysisAnalytics {
             if (bottom5.length() > 0) bottom5.append("\n");
             bottom5.append(board.learner.name).append(" \u2014 ")
                     .append(OverviewAnalytics.fmt(
-                            valueOf(board, scope.examId)));
+                            valueOf(board, scope.examId, weights,
+                                    ctx.subjects)));
         }
         out.topSupport.rows.add(new Row("Top 5", top5.toString()));
         out.topSupport.rows.add(new Row("Bottom 5", bottom5.toString()));
@@ -828,7 +1063,11 @@ public final class AnalysisAnalytics {
         for (NamedRow subject : ctx.subjects) {
             int scored = 0;
             for (Board board : boards) {
-                if (board.subjectAvgs.get(subject.id) != null) scored++;
+                Double score = weights == null
+                        ? board.subjectAvgs.get(subject.id)
+                        : subjectScore(board, subject, scope.examId,
+                                weights);
+                if (score != null) scored++;
             }
             int pct = boards.isEmpty() ? 0
                     : Math.round(100f * scored / boards.size());
@@ -838,23 +1077,33 @@ public final class AnalysisAnalytics {
 
         out.awards = new Section("Class awards and subject leaders");
         out.awards.rows.add(new Row("Best boy North:",
-                names(bestRows(ctx, boards, scope, "MALE", "north"))));
+                names(bestRows(ctx, boards, scope, weights,
+                        "MALE", "north"))));
         out.awards.rows.add(new Row("Best boy South:",
-                names(bestRows(ctx, boards, scope, "MALE", "south"))));
+                names(bestRows(ctx, boards, scope, weights,
+                        "MALE", "south"))));
         out.awards.rows.add(new Row("Best boy overall:",
-                names(bestRows(ctx, boards, scope, "MALE", null))));
+                names(bestRows(ctx, boards, scope, weights,
+                        "MALE", null))));
         out.awards.rows.add(new Row("Best girl North:",
-                names(bestRows(ctx, boards, scope, "FEMALE", "north"))));
+                names(bestRows(ctx, boards, scope, weights,
+                        "FEMALE", "north"))));
         out.awards.rows.add(new Row("Best girl South:",
-                names(bestRows(ctx, boards, scope, "FEMALE", "south"))));
+                names(bestRows(ctx, boards, scope, weights,
+                        "FEMALE", "south"))));
         out.awards.rows.add(new Row("Best girl overall:",
-                names(bestRows(ctx, boards, scope, "FEMALE", null))));
+                names(bestRows(ctx, boards, scope, weights,
+                        "FEMALE", null))));
         out.awards.rows.add(new Row("Best student overall:",
-                names(bestRows(ctx, boards, scope, null, null))));
+                names(bestRows(ctx, boards, scope, weights,
+                        null, null))));
         for (NamedRow subject : ctx.subjects) {
             Double best = null;
             for (Board board : boards) {
-                Double score = board.subjectAvgs.get(subject.id);
+                Double score = weights == null
+                        ? board.subjectAvgs.get(subject.id)
+                        : subjectScore(board, subject, scope.examId,
+                                weights);
                 if (score != null && (best == null || score > best)) {
                     best = score;
                 }
@@ -862,9 +1111,11 @@ public final class AnalysisAnalytics {
             List<String> names = new ArrayList<String>();
             if (best != null) {
                 for (Board board : boards) {
-                    Double score = board.subjectAvgs.get(subject.id);
-                    if (score != null
-                            && Double.compare(score, best) == 0) {
+                    Double score = weights == null
+                            ? board.subjectAvgs.get(subject.id)
+                            : subjectScore(board, subject,
+                                    scope.examId, weights);
+                    if (score != null && tied(score, best)) {
                         names.add(board.learner.name);
                     }
                 }
@@ -883,9 +1134,11 @@ public final class AnalysisAnalytics {
         for (int i = 0; i < labels.length; i++) {
             int count = 0;
             for (Board board : boards) {
-                if (board.avgMean != null
-                        && board.avgMean >= ranges[i][0]
-                        && board.avgMean < ranges[i][1]) count++;
+                Double value = analysisValue(ctx, board, scope,
+                        weights);
+                if (value != null
+                        && value >= ranges[i][0]
+                        && value < ranges[i][1]) count++;
             }
             out.scoreDistribution.rows.add(new Row(labels[i],
                     Integer.toString(count),
@@ -895,10 +1148,11 @@ public final class AnalysisAnalytics {
 
         List<String> review = new ArrayList<String>();
         for (Board board : boards) {
-            if (board.avgMean != null && board.avgMean < 50
+            Double value = analysisValue(ctx, board, scope, weights);
+            if (value != null && value < 50
                     && review.size() < 8) {
                 review.add(board.learner.name + " ("
-                        + OverviewAnalytics.fmt(board.avgMean) + ")");
+                        + OverviewAnalytics.fmt(value) + ")");
             }
         }
         StringBuilder reviewText = new StringBuilder();
@@ -913,7 +1167,8 @@ public final class AnalysisAnalytics {
     }
 
     private static List<Board> bestRows(Ctx ctx, List<Board> boards,
-            Scope scope, String gender, String streamWord) {
+            Scope scope, Map<String, Double> weights, String gender,
+            String streamWord) {
         Double best = null;
         List<Board> filtered = new ArrayList<Board>();
         for (Board board : boards) {
@@ -924,7 +1179,8 @@ public final class AnalysisAnalytics {
                         : board.streamName.toLowerCase(Locale.US);
                 if (!stream.contains(streamWord)) continue;
             }
-            Double value = valueOf(board, scope.examId);
+            Double value = valueOf(board, scope.examId, weights,
+                    ctx.subjects);
             if (value == null) continue;
             filtered.add(board);
             if (best == null || value > best) best = value;
@@ -932,7 +1188,8 @@ public final class AnalysisAnalytics {
         List<Board> out = new ArrayList<Board>();
         if (best == null) return out;
         for (Board board : filtered) {
-            if (Double.compare(valueOf(board, scope.examId), best) == 0) {
+            if (Double.compare(valueOf(board, scope.examId, weights,
+                    ctx.subjects), best) == 0) {
                 out.add(board);
             }
         }

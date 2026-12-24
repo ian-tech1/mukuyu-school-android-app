@@ -55,6 +55,19 @@ public final class SyncEngineInstrumentedTest {
         int pushHttpStatus;
         final List<JSONObject> pushedOps = new ArrayList<JSONObject>();
         int bootstrapCalls;
+        int pullCalls;
+        int capabilitiesCalls;
+        int refreshCalls;
+        /** Whole-pull HTTP status (e.g. 403), 0 = normal page. */
+        int pullHttpStatus;
+        /** Epoch served on pull pages; bump to simulate restore. */
+        long pullEpoch = 1;
+        /** Directives for the next pull page only, then cleared. */
+        String nextPullDirectives;
+        /** Push feature advertised from the 2nd capabilities call. */
+        Boolean pushFeatureOnRecheck;
+        String lastPushToken;
+        String lastCheckpointToken;
         final List<String> paths = new ArrayList<String>();
 
         @Override
@@ -63,11 +76,15 @@ public final class SyncEngineInstrumentedTest {
             paths.add(path);
             try {
                 if (path.endsWith("/capabilities")) {
+                    capabilitiesCalls++;
+                    boolean advertisedPush = capabilitiesCalls > 1
+                            && pushFeatureOnRecheck != null
+                            ? pushFeatureOnRecheck : pushFeature;
                     return json("{\"protocol\":{\"current\":1,\"minSupported\":1},"
                             + "\"registryVersion\":" + SyncEntityRegistry.REGISTRY_VERSION + ",\"minAppVersionCode\":0,"
                             + "\"enrolment\":{\"teacher\":true},"
                             + "\"features\":{\"nativeAuth\":true,\"bootstrap\":true,"
-                            + "\"pull\":true,\"push\":" + pushFeature + "},"
+                            + "\"pull\":true,\"push\":" + advertisedPush + "},"
                             + "\"requestId\":\"req_c\",\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
                 }
                 if (authFails) {
@@ -88,15 +105,37 @@ public final class SyncEngineInstrumentedTest {
                     }
                     return json(bootstrapPage(secondPage));
                 }
+                if (path.endsWith("/auth/refresh")) {
+                    refreshCalls++;
+                    return json("{\"deviceId\":\"dev_1\","
+                            + "\"deviceToken\":\"rotated-token\","
+                            + "\"tokenExpiresAt\":\"2027-02-01T00:00:00.000Z\","
+                            + "\"actor\":{\"id\":\"" + ACCOUNT
+                            + "\",\"role\":\"teacher\"},"
+                            + "\"requestId\":\"req_r\","
+                            + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
+                }
                 if (path.endsWith("/sync/pull")) {
+                    pullCalls++;
+                    if (pullHttpStatus > 0) {
+                        return new Response(pullHttpStatus,
+                                "{\"error\":{\"code\":\"FORBIDDEN\","
+                                        + "\"message\":\"Pull refused.\","
+                                        + "\"retryable\":false},"
+                                        + "\"requestId\":\"req_pf\","
+                                        + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}",
+                                new HashMap<String, String>());
+                    }
                     return json(pullPage());
                 }
                 if (path.endsWith("/sync/checkpoint")) {
+                    lastCheckpointToken = token;
                     return json("{\"epoch\":1,\"ackedSeq\":12,\"highWaterSeq\":12,"
                             + "\"requestId\":\"req_k\","
                             + "\"serverTime\":\"2026-12-18T00:00:00.000Z\"}");
                 }
                 if (path.endsWith("/sync/push")) {
+                    lastPushToken = token;
                     if (pushHttpStatus > 0) {
                         Map<String, String> headers = new HashMap<String, String>();
                         headers.put("Retry-After", "1");
@@ -262,7 +301,7 @@ public final class SyncEngineInstrumentedTest {
 
         private String pullPage() throws Exception {
             JSONObject page = new JSONObject();
-            page.put("epoch", 1);
+            page.put("epoch", pullEpoch);
             JSONArray changes = new JSONArray();
             JSONArray hashEntries = new JSONArray();
             long nextSeq = 12;
@@ -314,7 +353,9 @@ public final class SyncEngineInstrumentedTest {
             page.put("nextSeq", nextSeq);
             page.put("highWaterSeq", nextSeq);
             page.put("hasMore", false);
-            page.put("directives", new JSONArray());
+            page.put("directives", nextPullDirectives == null
+                    ? new JSONArray() : new JSONArray(nextPullDirectives));
+            nextPullDirectives = null;
             page.put("dataScopeVersion", "scope1");
             page.put("capabilityVersion", "cap1");
             page.put("pageHash", CanonicalJson.sha256Hex(
@@ -334,19 +375,34 @@ public final class SyncEngineInstrumentedTest {
         server = new FakeServer();
         manifestStore = new SyncManifestStore(context);
         manifestStore.clear(ACCOUNT);
+        // The pending-rotation flag deliberately survives a manifest
+        // clear in production (a re-bootstrap must not drop it), so
+        // test isolation must reset it explicitly: otherwise
+        // rotateTokenWithoutRotatorNeverStampsSuccess leaks it into
+        // whichever tests run next, and their syncs fail NETWORK
+        // ("token rotation is pending") before checkpoint, leaving
+        // bootstrap incomplete.
+        manifestStore.setPendingTokenRotation(ACCOUNT, false);
     }
 
     @After
     public void tearDown() {
         if (db != null) db.close();
-        if (manifestStore != null) manifestStore.clear(ACCOUNT);
+        if (manifestStore != null) {
+            manifestStore.clear(ACCOUNT);
+            manifestStore.setPendingTokenRotation(ACCOUNT, false);
+        }
     }
 
     private SyncEngine engine(boolean pushEnabled) {
         NativeSyncFlags flags = new NativeSyncFlags(true, pushEnabled,
                 NativeSyncFlags.DEFAULT_BASE_URL);
-        return new SyncEngine(db, ACCOUNT, "", flags,
+        SyncEngine engine = new SyncEngine(db, ACCOUNT, "", flags,
                 new NativeSyncClient(server), manifestStore);
+        engine.setSleeper(new SyncEngine.Sleeper() {
+            @Override public void sleep(long millis) { }
+        });
+        return engine;
     }
 
     @Test
@@ -797,5 +853,198 @@ public final class SyncEngineInstrumentedTest {
         assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
         assertEquals(stampBefore,
                 db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
+    }
+
+    @Test
+    public void rebootstrapStillPullsDeltaFromSnapshot() {
+        engine(false).syncNow("token");
+        assertEquals(12, db.syncDao().syncState(ACCOUNT).cursorSeq);
+        String stampBefore =
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt;
+        assertNotNull(stampBefore);
+        // Simulate a re-bootstrap reset: manifest cleared, flag off,
+        // historical success stamp kept. Bootstrap re-download leaves
+        // cursorSeq == snapshotSeq (10); the delta pull to 12 must
+        // still run before any success stamp.
+        manifestStore.clear(ACCOUNT);
+        execSql("UPDATE sync_state SET bootstrap_complete = 0,"
+                + " bootstrap_cursor = NULL, cursor_seq = 0"
+                + " WHERE account_id = ?", ACCOUNT);
+        int pullsBefore = server.pullCalls;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorCode);
+        assertTrue("delta pull ran after re-bootstrap",
+                server.pullCalls > pullsBefore);
+        SyncStateEntity state = db.syncDao().syncState(ACCOUNT);
+        assertTrue(state.bootstrapComplete);
+        assertEquals(12, state.cursorSeq);
+    }
+
+    @Test
+    public void pullFailureDoesNotMaskPushAuth() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        OutboxWriter.EnqueueResult enqueued = enqueueMark(writer, 90);
+        // Pull refused (403, non-auth) while push proves the token
+        // dead (401): auth-required must win, not FORBIDDEN.
+        server.pullHttpStatus = 403;
+        server.pushHttpStatus = 401;
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertTrue(outcome.authRequired);
+        assertEquals("DEVICE_TOKEN_INVALID", outcome.errorCode);
+        assertEquals("DEVICE_TOKEN_INVALID",
+                db.syncDao().syncState(ACCOUNT).lastErrorCode);
+        assertEquals("pending", db.syncDao()
+                .outboxOperation(ACCOUNT, enqueued.operationId).state);
+    }
+
+    @Test
+    public void pullFailureDoesNotMaskPushRebootstrap() throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        enqueueMark(writer, 90);
+        server.pullHttpStatus = 403;
+        server.pushHttpStatus = 409;
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertTrue(outcome.needsRebootstrap);
+        // The 409 reset must happen despite the pull failure.
+        assertFalse(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+    }
+
+    @Test
+    public void rotateTokenDirectiveRefreshesPersistsAndUsesNewToken()
+            throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        enqueueMark(writer, 90);
+        server.nextPullDirectives = "[\"rotate_token\"]";
+        final String[] persisted = new String[1];
+        SyncEngine engine = engine(true);
+        engine.setTokenRotator(new SyncEngine.TokenRotator() {
+            @Override public void onTokenRotated(String newToken,
+                    String expiresAt, String deviceId) {
+                persisted[0] = newToken;
+            }
+        });
+        SyncEngine.SyncOutcome outcome = engine.syncNow("token");
+        assertNull(outcome.errorCode);
+        assertTrue(outcome.tokenRotated);
+        assertEquals(1, server.refreshCalls);
+        assertEquals("rotated-token", persisted[0]);
+        // Push and checkpoint used the replacement, not the old token.
+        assertEquals("rotated-token", server.lastPushToken);
+        assertEquals("rotated-token", server.lastCheckpointToken);
+        assertFalse(manifestStore.pendingTokenRotation(ACCOUNT));
+    }
+
+    @Test
+    public void rotateTokenWithoutRotatorNeverStampsSuccess() {
+        engine(false).syncNow("token");
+        String stampBefore =
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt;
+        server.nextPullDirectives = "[\"rotate_token\"]";
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNotNull(outcome.errorCode);
+        assertFalse(outcome.tokenRotated);
+        assertEquals(stampBefore,
+                db.syncDao().syncState(ACCOUNT).lastSuccessfulSyncAt);
+        // Pending rotation survives for a correctly wired next run.
+        assertTrue(manifestStore.pendingTokenRotation(ACCOUNT));
+    }
+
+    @Test
+    public void capabilitiesChangedDirectiveRechecksBeforePush()
+            throws Exception {
+        engine(false).syncNow("token");
+        server.pushFeature = true;
+        // Server withdraws push; the directive must make the engine
+        // re-read capabilities and not push under the stale copy.
+        server.pushFeatureOnRecheck = Boolean.FALSE;
+        OutboxWriter writer = new OutboxWriter(db, ACCOUNT, "");
+        enqueueMark(writer, 90);
+        server.nextPullDirectives = "[\"capabilities_changed\"]";
+        int capsBefore = server.capabilitiesCalls;
+        SyncEngine.SyncOutcome outcome = engine(true).syncNow("token");
+        assertTrue(server.capabilitiesCalls >= capsBefore + 2);
+        assertNull(outcome.push);
+        assertTrue(server.pushedOps.isEmpty());
+        assertEquals(1, db.syncDao().outboxCountByState(ACCOUNT, "pending"));
+        assertEquals("WORK_OUTSTANDING", outcome.errorCode);
+    }
+
+    @Test
+    public void rebootstrapSweepsStaleCleanRowsButKeepsDirty() {
+        // Rows from a previous scope/epoch: one clean row the new
+        // snapshot no longer contains, one dirty row that must
+        // survive for explicit conflict/resolution.
+        execSql("INSERT INTO grades (id, name, level, report_title,"
+                + " sort_order, school_id, account_id, server_version,"
+                + " sync_state, is_tombstone) VALUES"
+                + " ('grd_stale', 'Stale', 9, 'Stale', 0, '', ?, 3,"
+                + " 'clean', 0)", ACCOUNT);
+        execSql("INSERT INTO grades (id, name, level, report_title,"
+                + " sort_order, school_id, account_id, server_version,"
+                + " sync_state, is_tombstone) VALUES"
+                + " ('grd_dirty', 'Dirty', 8, 'Dirty', 0, '', ?, 3,"
+                + " 'pending', 0)", ACCOUNT);
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertNull(outcome.errorCode);
+        assertTrue(outcome.sweptStaleRows >= 1);
+        assertEquals(1, countSql("SELECT is_tombstone FROM grades"
+                + " WHERE account_id = ? AND id = 'grd_stale'", ACCOUNT));
+        assertEquals(0, countSql("SELECT is_tombstone FROM grades"
+                + " WHERE account_id = ? AND id = 'grd_dirty'", ACCOUNT));
+        assertEquals(0, countSql("SELECT is_tombstone FROM grades"
+                + " WHERE account_id = ? AND id = 'grd_1'", ACCOUNT));
+        assertTrue(outcome.serverContactConfirmed);
+    }
+
+    @Test
+    public void dependencyBlockedQueueDoesNotStarveIndependentWork() {
+        // Blocked head + dependent + independent: due fetch must
+        // surface the independent operation, not the dependent.
+        insertOp("op-blocked", 1, "blocked", null);
+        insertOp("op-dependent", 2, "pending", "op-blocked");
+        insertOp("op-independent", 3, "pending", null);
+        java.util.List<com.mukuyujuniorschool.portal.structured
+                .OutboxOperationEntity> due = db.syncDao().dueOutbox(
+                        ACCOUNT, "2999-01-01T00:00:00.000Z", 500);
+        assertEquals(1, due.size());
+        assertEquals("op-independent", due.get(0).operationId);
+    }
+
+    @Test
+    public void pullEpochMismatchRebootstrapsInsteadOfApplying() {
+        engine(false).syncNow("token");
+        assertTrue(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+        server.pullEpoch = 2;
+        SyncEngine.SyncOutcome outcome = engine(false).syncNow("token");
+        assertTrue(outcome.needsRebootstrap);
+        assertEquals("EPOCH_CHANGED", outcome.errorCode);
+        assertFalse(db.syncDao().syncState(ACCOUNT).bootstrapComplete);
+    }
+
+    private void insertOp(String id, long seq, String state, String dependsOn) {
+        execSql("INSERT INTO outbox_operations (operation_id, account_id,"
+                + " school_id, seq, entity, kind, entity_key, payload_json,"
+                + " depends_on, state, attempts, origin, client_created_at,"
+                + " updated_at) VALUES (?, ?, '', ?, 'marks', 'upsert',"
+                + " 'lrn_1|sub_1', '{\"score\":1}', ?, ?, 0, 'test',"
+                + " '2026-12-24T00:00:00.000Z', '2026-12-24T00:00:00.000Z')",
+                id, ACCOUNT, seq, dependsOn, state);
+    }
+
+    private int countSql(String sql, Object... args) {
+        android.database.Cursor cursor = db.getOpenHelper()
+                .getWritableDatabase().query(sql, args);
+        try {
+            return cursor.moveToFirst() ? cursor.getInt(0) : -1;
+        } finally {
+            cursor.close();
+        }
     }
 }

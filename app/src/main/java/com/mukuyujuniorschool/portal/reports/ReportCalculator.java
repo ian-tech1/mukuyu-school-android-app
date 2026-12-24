@@ -36,6 +36,9 @@ import java.util.Set;
  * explanatory note instead. No Android dependencies: JVM unit-tested.
  */
 public final class ReportCalculator {
+    /** Float-noise tie tolerance for competition positions. */
+    static final double TIE_EPSILON = 1e-9;
+
     private ReportCalculator() { }
 
     public static final class Band {
@@ -567,8 +570,10 @@ public final class ReportCalculator {
         }
         Collections.sort(ranked, new Comparator<LearnerReport>() {
             @Override public int compare(LearnerReport a, LearnerReport b) {
-                int byValue = Double.compare(
-                        valueOf(b, subjectIndex, examIndex), valueOf(a, subjectIndex, examIndex));
+                double diff = valueOf(b, subjectIndex, examIndex)
+                        - valueOf(a, subjectIndex, examIndex);
+                int byValue = Math.abs(diff) <= TIE_EPSILON ? 0
+                        : (diff > 0 ? 1 : -1);
                 // Tie display order: learner id lexicographic (parity).
                 return byValue != 0 ? byValue
                         : a.learner.id.compareTo(b.learner.id);
@@ -579,7 +584,7 @@ public final class ReportCalculator {
         Double previous = null;
         for (int i = 0; i < ranked.size(); i++) {
             Double value = valueOf(ranked.get(i), subjectIndex, examIndex);
-            if (previous == null || Double.compare(value, previous) != 0) {
+            if (previous == null || Math.abs(value - previous) > TIE_EPSILON) {
                 position = i + 1;
                 previous = value;
             }

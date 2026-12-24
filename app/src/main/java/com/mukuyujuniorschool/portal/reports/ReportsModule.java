@@ -54,7 +54,8 @@ import java.util.Map;
  *   <li>Class positions / period averages are shown only when
  *       CohortCompleteness proves the cohort from the completed
  *       bootstrap manifest plus account scope (admin/super-admin:
- *       grade+stream; class teacher: stream). Parent/student
+ *       grade+stream; class teacher of the exact target grade/stream
+ *       in the active year: stream). Parent/student
  *       devices omit and disclose them.</li>
  *   <li>QR/report links are omitted: the report link code
  *       (publicCode) never syncs, so no honest QR can be drawn
@@ -104,7 +105,7 @@ public final class ReportsModule implements ShellTabModule {
         // Enrolled shell = verified bootstrap; heal the flag for
         // devices that enrolled before it was wired to setup.
         ReportFlags flags = ReportFlags.forEnrolledDevice(
-                shell.context, shell.enrolled());
+                shell.context, shell.enrolled(), shell.accountId);
         if (!flags.reportPdfEnabled()) {
             return messageView(shell, "Report cards",
                     "Generating report-card PDFs in the app is not enabled "
@@ -140,8 +141,18 @@ public final class ReportsModule implements ShellTabModule {
         private boolean positionsShown;
         private LearnerRepository learnerSearch;
         private boolean busy;
+        /**
+         * Bumped on every selection/input change and every new
+         * preview/generation. Async results carrying an older token
+         * are discarded (and their file deleted) instead of
+         * resurrecting a stale sheet after the user moved on.
+         */
+        private int generationToken;
         private File generatedFile;
         private String generatedTitle;
+        private boolean generatedPending;
+        /** Descriptive Downloads name; working file is opaque. */
+        private String generatedDisplayName;
         private ReportRepository.Bundle previewBundle;
         private String previewFileStem;
         private String previewTitle;
@@ -186,6 +197,7 @@ public final class ReportsModule implements ShellTabModule {
                                     shell.accountId, shell.schoolId,
                                     LearnerFlags.disabled());
                             loadLearners();
+                            view.reloadAttendance();
                         }
                         @Override public void onError(String message) {
                             view.showMessage(message);
@@ -200,6 +212,8 @@ public final class ReportsModule implements ShellTabModule {
                     new ArrayList<ReportCardView.Option>();
             if (rows != null) {
                 for (ShellDataGateway.Option row : rows) {
+                    if (row == null || row.id == null
+                            || row.id.trim().isEmpty()) continue;
                     out.add(new ReportCardView.Option(row.id, row.label));
                     if (labels != null) labels.put(row.id, row.label);
                 }
@@ -217,6 +231,11 @@ public final class ReportsModule implements ShellTabModule {
             }
             final int[] remaining = new int[]{grades.size()};
             for (final ShellDataGateway.Option grade : grades) {
+                if (grade == null || grade.id == null
+                        || grade.id.trim().isEmpty()) {
+                    if (--remaining[0] == 0) view.setStreams(streams);
+                    continue;
+                }
                 shell.gateway.loadStreams(grade.id,
                         new ShellDataGateway.Callback<
                                 List<ShellDataGateway.Option>>() {
@@ -293,6 +312,27 @@ public final class ReportsModule implements ShellTabModule {
 
         private int searchSequence;
 
+        @Override public void onSelectionChanged() {
+            generationToken++;
+            previewBundle = null;
+            previewFileStem = null;
+            previewTitle = null;
+            generatedFile = null;
+            generatedTitle = null;
+            generatedDisplayName = null;
+            view.setReportReady(false);
+        }
+
+        /** True (after discarding) when a result is stale. */
+        private boolean discardIfStale(int token, File file) {
+            if (token == generationToken) return false;
+            if (file != null) file.delete();
+            view.showMessage("Selection changed, so that sheet was "
+                    + "discarded. Preview or download again for the "
+                    + "current selection.");
+            return true;
+        }
+
         /**
          * Search the local database by name/admission (role-scoped
          * in LearnerRepository), so a learner beyond the first 500
@@ -333,7 +373,7 @@ public final class ReportsModule implements ShellTabModule {
                 @Override public ReportRepository.Bundle run()
                         throws Exception {
                     return repository.individual(period, learnerId,
-                            options());
+                            optionsForLearner(period, learnerId));
                 }
             }, "report-card-" + label(learnerLabels, learnerId, "learner"),
                     "Report card - "
@@ -347,7 +387,7 @@ public final class ReportsModule implements ShellTabModule {
                 @Override public ReportRepository.Bundle run()
                         throws Exception {
                     return repository.wholeClass(period, gradeId, streamId,
-                            options(), order);
+                            options(period, gradeId, streamId), order);
                 }
             }, "report-cards-" + label(streamLabels, streamId, "class"),
                     "Report cards - "
@@ -360,7 +400,7 @@ public final class ReportsModule implements ShellTabModule {
                 @Override public ReportRepository.Bundle run()
                         throws Exception {
                     return repository.individual(period, learnerId,
-                            options());
+                            optionsForLearner(period, learnerId));
                 }
             }, "report-card-" + label(learnerLabels, learnerId, "learner"),
                     "Report card - "
@@ -374,7 +414,7 @@ public final class ReportsModule implements ShellTabModule {
                 @Override public ReportRepository.Bundle run()
                         throws Exception {
                     return repository.wholeClass(period, gradeId, streamId,
-                            options(), order);
+                            options(period, gradeId, streamId), order);
                 }
             }, "report-cards-" + label(streamLabels, streamId, "class"),
                     "Report cards - "
@@ -394,6 +434,11 @@ public final class ReportsModule implements ShellTabModule {
                         + "in a moment.");
                 return;
             }
+            final int token = ++generationToken;
+            previewBundle = null;
+            generatedFile = null;
+            generatedDisplayName = null;
+            view.clearPreview();
             view.showMessage("Building sheet preview from records saved "
                     + "on this device...");
             run(new Work<ReportRepository.Bundle>() {
@@ -404,6 +449,7 @@ public final class ReportsModule implements ShellTabModule {
             }, new Done<ReportRepository.Bundle>() {
                 @Override public void onDone(
                         ReportRepository.Bundle bundle) {
+                    if (discardIfStale(token, null)) return;
                     android.graphics.Bitmap logo = null;
                     try {
                         logo = android.graphics.BitmapFactory.decodeResource(
@@ -441,9 +487,15 @@ public final class ReportsModule implements ShellTabModule {
          * Cohort completeness is asserted only when the completed
          * bootstrap manifest plus the account's scope prove the
          * whole cohort is on this device (CohortCompleteness);
-         * otherwise positions are omitted and disclosed.
+         * otherwise positions are omitted and disclosed. A teacher
+         * proves stream completeness only with a class-teacher
+         * assignment for the exact target grade/stream in the
+         * proved active year: assignments carry no year, so a
+         * current assignment never proves a historical cohort,
+         * and an assignment for another class proves nothing here.
          */
-        private CohortCompleteness.Result evaluateCohort() {
+        private CohortCompleteness.Result evaluateCohort(
+                ReportPeriod period, String gradeId, String streamId) {
             try {
                 com.mukuyujuniorschool.portal.sync.SyncManifestStore.Manifest
                         manifest = new com.mukuyujuniorschool.portal.sync
@@ -452,13 +504,30 @@ public final class ReportsModule implements ShellTabModule {
                 if (manifest == null || database == null) {
                     return new CohortCompleteness.Result();
                 }
+                boolean activeYear = period != null
+                        && CohortCompleteness.isActiveYear(period.yearId,
+                                activeYearId(),
+                                yearMarkedCurrent(period.yearId));
+                if (!activeYear) {
+                    // The bootstrap manifest proves the current
+                    // scoped roster, not a historical cohort:
+                    // placements may be partial and learners who
+                    // have since left are absent. Positions for a
+                    // past year are omitted and disclosed for
+                    // every role, admin included, rather than
+                    // computed over an unproved cohort.
+                    return new CohortCompleteness.Result();
+                }
                 boolean classTeacher = false;
                 for (com.mukuyujuniorschool.portal.structured.AssignmentEntity
                         assignment : database.accountDao()
                         .assignmentsForStaff(shell.accountId, shell.accountId)) {
-                    if ("class_teacher".equals(assignment.kind)
-                            || "class".equals(assignment.kind)) {
+                    if (CohortCompleteness.isExactClassTeacherAssignment(
+                            assignment.kind, assignment.gradeId,
+                            assignment.streamId, gradeId, streamId,
+                            activeYear)) {
                         classTeacher = true;
+                        break;
                     }
                 }
                 return CohortCompleteness.evaluate(shell.role,
@@ -471,9 +540,30 @@ public final class ReportsModule implements ShellTabModule {
             }
         }
 
-        private ReportRepository.Options options() {
+        private String activeYearId() {
+            com.mukuyujuniorschool.portal.structured.SchoolProfileEntity
+                    profile = database.structureDao()
+                    .schoolProfile(shell.accountId);
+            return profile == null ? null : profile.activeYearId;
+        }
+
+        private boolean yearMarkedCurrent(String yearId) {
+            for (com.mukuyujuniorschool.portal.structured
+                    .AcademicYearEntity year
+                    : database.structureDao().years(shell.accountId)) {
+                if (yearId != null && yearId.equals(year.id)) {
+                    return year.isCurrent;
+                }
+            }
+            return false;
+        }
+
+        private ReportRepository.Options options(ReportPeriod period,
+                                                 String gradeId,
+                                                 String streamId) {
             ReportRepository.Options options = new ReportRepository.Options();
-            CohortCompleteness.Result cohort = evaluateCohort();
+            CohortCompleteness.Result cohort =
+                    evaluateCohort(period, gradeId, streamId);
             options.streamCohortComplete = cohort.streamComplete;
             options.gradeCohortComplete = cohort.gradeComplete;
             positionsShown = cohort.streamComplete || cohort.gradeComplete;
@@ -483,6 +573,56 @@ public final class ReportsModule implements ShellTabModule {
             return options;
         }
 
+        /**
+         * Individual target = the learner's grade/stream for the
+         * selected year (synced placement, or current class only
+         * in the proved active year), never silently the current
+         * class for a historical year. Unresolved target: no
+         * teacher cohort assertion; the repository then refuses
+         * the historical report honestly instead of substituting.
+         */
+        private ReportRepository.Options optionsForLearner(
+                ReportPeriod period, String learnerId) {
+            String gradeId = null;
+            String streamId = null;
+            try {
+                if (database != null && period != null) {
+                    String placementGradeId = null;
+                    String placementStreamId = null;
+                    for (com.mukuyujuniorschool.portal.structured
+                            .LearnerYearPlacementEntity row
+                            : database.v4Dao().placementsForYear(
+                                    shell.accountId, period.yearId)) {
+                        if (row.learnerId != null
+                                && row.learnerId.equals(learnerId)) {
+                            placementGradeId = row.gradeId;
+                            placementStreamId = row.streamId;
+                            break;
+                        }
+                    }
+                    com.mukuyujuniorschool.portal.structured.LearnerEntity
+                            learner = database.learnerDao().learner(
+                                    shell.accountId, learnerId);
+                    boolean activeYear = CohortCompleteness.isActiveYear(
+                            period.yearId, activeYearId(),
+                            yearMarkedCurrent(period.yearId));
+                    String[] resolved = CohortCompleteness.resolvePlacement(
+                            placementGradeId, placementStreamId,
+                            learner == null ? null : learner.gradeId,
+                            learner == null ? null : learner.streamId,
+                            activeYear);
+                    if (resolved != null) {
+                        gradeId = resolved[0];
+                        streamId = resolved[1];
+                    }
+                }
+            } catch (Exception ignored) {
+                gradeId = null;
+                streamId = null;
+            }
+            return options(period, gradeId, streamId);
+        }
+
         private void generate(final Work<ReportRepository.Bundle> build,
                               final String fileStem, final String title) {
             if (repository == null) {
@@ -490,8 +630,12 @@ public final class ReportsModule implements ShellTabModule {
                         + "in a moment.");
                 return;
             }
+            final int token = ++generationToken;
             view.setReportReady(false);
             generatedFile = null;
+            generatedDisplayName = null;
+            previewBundle = null;
+            view.clearPreview();
             view.showMessage("Generating report card from records saved "
                     + "on this device...");
             run(new Work<Generated>() {
@@ -510,8 +654,12 @@ public final class ReportsModule implements ShellTabModule {
                 }
             }, new Done<Generated>() {
                 @Override public void onDone(Generated generated) {
+                    if (discardIfStale(token, generated.file)) return;
                     generatedFile = generated.file;
+                    generatedDisplayName = ReportFileActions
+                            .sanitiseFileName(fileStem + ".pdf");
                     generatedTitle = title + " - " + generated.periodLabel;
+                    generatedPending = generated.hasPendingChanges;
                     view.setReportReady(true);
                     StringBuilder message = new StringBuilder();
                     message.append("Report card ready: ")
@@ -577,6 +725,7 @@ public final class ReportsModule implements ShellTabModule {
             final ReportRepository.Bundle bundle = previewBundle;
             final String fileStem = previewFileStem;
             final String title = previewTitle;
+            final int token = generationToken;
             view.showMessage("Preparing this sheet as a PDF...");
             run(new Work<File>() {
                 @Override public File run() throws Exception {
@@ -588,10 +737,63 @@ public final class ReportsModule implements ShellTabModule {
                 }
             }, new Done<File>() {
                 @Override public void onDone(File file) {
+                    if (discardIfStale(token, file)) return;
                     generatedFile = file;
+                    generatedDisplayName = ReportFileActions
+                            .sanitiseFileName(fileStem + ".pdf");
                     generatedTitle = title;
+                    generatedPending = bundle.hasPendingChanges;
                     view.setReportReady(true);
                     action.run();
+                }
+            });
+        }
+
+        private int attendanceSequence;
+
+        @Override public void onLoadAttendance(
+                final String learnerId, final String yearId,
+                final String termId) {
+            final int sequence = ++attendanceSequence;
+            if (repository == null) {
+                // Database still loading: retry once it arrives via
+                // loadLearners -> view refresh is not guaranteed, so
+                // fail closed (save stays disabled).
+                view.attendanceLoadFailed(learnerId, yearId, termId);
+                return;
+            }
+            final ReportRepository.AttendanceNote[] holder =
+                    new ReportRepository.AttendanceNote[1];
+            final boolean[] failed = new boolean[1];
+            shell.gateway.runBackground(new Runnable() {
+                @Override public void run() {
+                    try {
+                        holder[0] = repository.attendanceNote(learnerId,
+                                yearId, termId);
+                    } catch (Exception e) {
+                        failed[0] = true;
+                    }
+                }
+            }, new ShellDataGateway.Callback<Boolean>() {
+                @Override public void onResult(Boolean ignored) {
+                    if (sequence != attendanceSequence) return;
+                    if (failed[0]) {
+                        view.attendanceLoadFailed(learnerId, yearId,
+                                termId);
+                        return;
+                    }
+                    ReportRepository.AttendanceNote note = holder[0];
+                    view.showAttendance(learnerId, yearId, termId,
+                            note == null ? null : note.daysPresent,
+                            note == null ? null : note.daysExpected,
+                            note == null ? null : note.conduct,
+                            note == null ? null : note.comment);
+                }
+                @Override public void onError(String message) {
+                    if (sequence == attendanceSequence) {
+                        view.attendanceLoadFailed(learnerId, yearId,
+                                termId);
+                    }
                 }
             });
         }
@@ -609,6 +811,14 @@ public final class ReportsModule implements ShellTabModule {
                 }
             }, new Done<Boolean>() {
                 @Override public void onDone(Boolean value) {
+                    // Any preview/PDF built before this save now
+                    // shows stale attendance: drop it so Share/
+                    // Print/Download cannot send the old sheet.
+                    generationToken++;
+                    previewBundle = null;
+                    generatedFile = null;
+                    generatedDisplayName = null;
+                    view.clearPreview();
                     view.showMessage("Attendance and conduct saved on "
                             + "this device and queued to sync.");
                 }
@@ -630,8 +840,17 @@ public final class ReportsModule implements ShellTabModule {
                             + "or Save to Downloads instead.");
         }
 
+        private void notePending(String action) {
+            if (generatedPending) {
+                view.showMessage(action + " Note: some records on "
+                        + "this card are still waiting to sync, so "
+                        + "figures may change after syncing.");
+            }
+        }
+
         @Override public void onShare() {
             if (!requireGenerated()) return;
+            notePending("Sharing report card.");
             start(ReportFileActions.shareIntent(
                     shell.context, generatedFile, generatedTitle),
                     "Sharing is not available on this device.");
@@ -639,6 +858,7 @@ public final class ReportsModule implements ShellTabModule {
 
         @Override public void onPrint() {
             if (!requireGenerated()) return;
+            notePending("Printing report card.");
             try {
                 ReportFileActions.print(
                         shell.context, generatedFile, generatedTitle);
@@ -669,7 +889,8 @@ public final class ReportsModule implements ShellTabModule {
                 return;
             }
             final File source = generatedFile;
-            final String name = source.getName();
+            final String name = generatedDisplayName == null
+                    ? "report-card.pdf" : generatedDisplayName;
             run(new Work<Boolean>() {
                 @Override public Boolean run() throws Exception {
                     ReportFileActions.saveToDownloads(
@@ -680,7 +901,11 @@ public final class ReportsModule implements ShellTabModule {
                 @Override public void onDone(Boolean value) {
                     view.showMessage("Saved to Downloads/"
                             + ReportFileActions.DOWNLOADS_SUBFOLDER + "/"
-                            + name + ".");
+                            + name + "."
+                            + (generatedPending
+                            ? " Note: some records on this card are "
+                            + "still waiting to sync, so figures may "
+                            + "change after syncing." : ""));
                 }
             });
         }

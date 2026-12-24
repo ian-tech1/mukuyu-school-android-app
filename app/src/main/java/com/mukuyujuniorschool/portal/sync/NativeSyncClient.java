@@ -78,6 +78,20 @@ public final class NativeSyncClient {
         }
 
         /** Push endpoint refused/unavailable: keep queued, back off. */
+        /**
+         * Code to persist/surface: a bare HTTP status from a proxy or
+         * older server (generic INTERNAL body) must still classify as
+         * auth/rebootstrap/upgrade in SyncStatus, or the UI shows a
+         * transient error forever and never asks for re-login.
+         */
+        public String effectiveCode() {
+            if (code != null && !"INTERNAL".equals(code)) return code;
+            if (isAuthFailure()) return "DEVICE_TOKEN_INVALID";
+            if (needsRebootstrap()) return "REBOOTSTRAP_REQUIRED";
+            if (isUpgradeRequired()) return "UPGRADE_REQUIRED";
+            return code;
+        }
+
         public boolean isPushUnavailable() {
             return httpStatus == 403 || httpStatus == 404
                     || httpStatus == 501
@@ -430,8 +444,8 @@ public final class NativeSyncClient {
         }
         JSONObject body = request("POST", BASE + "/sync/bootstrap", deviceToken, payload);
         BootstrapPage page = new BootstrapPage();
-        page.epoch = body.optLong("epoch", 0);
-        page.snapshotSeq = body.optLong("snapshotSeq", 0);
+        page.epoch = requiredSeq(body, "epoch");
+        page.snapshotSeq = requiredSeq(body, "snapshotSeq");
         page.dataScopeVersion = optString(body, "dataScopeVersion");
         page.registryVersion = body.optInt("registryVersion", 0);
         page.nextCursor = optString(body, "nextCursor");
@@ -445,18 +459,30 @@ public final class NativeSyncClient {
             java.util.Iterator<String> keys = counts.keys();
             while (keys.hasNext()) {
                 String entity = keys.next();
-                page.counts.put(entity, counts.optInt(entity, 0));
+                long count = requiredSeq(counts, entity);
+                if (count > Integer.MAX_VALUE) {
+                    throw new ApiException("SYNC_PAGE_INVALID",
+                            "The school system returned an invalid download"
+                                    + " record; no records were applied.",
+                            200, true, 0, page.requestId, page.serverTime, null);
+                }
+                page.counts.put(entity, (int) count);
             }
         }
         JSONArray rows = body.optJSONArray("rows");
         if (rows != null) {
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject raw = rows.optJSONObject(i);
-                if (raw == null) continue;
+                if (raw == null) {
+                    throw invalidPage(page.requestId, page.serverTime);
+                }
                 BootstrapRow row = new BootstrapRow();
                 row.entity = optString(raw, "entity");
                 row.key = optString(raw, "key");
-                row.version = raw.optLong("version", 0);
+                if (row.entity == null || row.key == null) {
+                    throw invalidPage(page.requestId, page.serverTime);
+                }
+                row.version = requiredSeq(raw, "version");
                 row.hash = optString(raw, "hash");
                 row.data = raw.optJSONObject("data");
                 page.rows.add(row);
@@ -480,7 +506,7 @@ public final class NativeSyncClient {
         }
         JSONObject body = request("POST", BASE + "/sync/pull", deviceToken, payload);
         PullPage page = new PullPage();
-        page.epoch = body.optLong("epoch", 0);
+        page.epoch = requiredSeq(body, "epoch");
         page.nextSeq = requiredSeq(body, "nextSeq");
         page.highWaterSeq = requiredSeq(body, "highWaterSeq");
         if (page.nextSeq < sinceSeq || page.highWaterSeq < page.nextSeq) {
@@ -504,15 +530,28 @@ public final class NativeSyncClient {
         }
         JSONArray changes = body.optJSONArray("changes");
         if (changes != null) {
+            java.util.Set<Long> seenSeqs = new java.util.HashSet<Long>();
             for (int i = 0; i < changes.length(); i++) {
                 JSONObject raw = changes.optJSONObject(i);
-                if (raw == null) continue;
+                if (raw == null) throw invalidPage(page.requestId, page.serverTime);
                 PullChange change = new PullChange();
-                change.seq = raw.optLong("seq", 0);
+                change.seq = requiredSeq(raw, "seq");
                 change.entity = optString(raw, "entity");
                 change.key = optString(raw, "key");
                 change.op = optString(raw, "op");
-                change.version = raw.isNull("version") ? null : raw.optLong("version", 0);
+                // Causality: one seq identifies one change, and only
+                // upsert/delete exist. Anything else (duplicate seq,
+                // unknown op, missing entity/key) must fail the page
+                // whole instead of being skipped while the cursor
+                // advances past a change that was never applied.
+                if (!seenSeqs.add(change.seq) || change.entity == null
+                        || change.key == null
+                        || !("upsert".equals(change.op)
+                                || "delete".equals(change.op))) {
+                    throw invalidPage(page.requestId, page.serverTime);
+                }
+                change.version = raw.isNull("version") ? null
+                        : Long.valueOf(requiredSeq(raw, "version"));
                 change.hash = optString(raw, "hash");
                 change.data = raw.optJSONObject("data");
                 change.actorId = optString(raw, "actorId");
@@ -621,6 +660,13 @@ public final class NativeSyncClient {
             results.add(result);
         }
         return results;
+    }
+
+    private static ApiException invalidPage(String requestId, String serverTime) {
+        return new ApiException("SYNC_PAGE_INVALID",
+                "The school system returned an invalid sync page;"
+                        + " no records were applied.",
+                200, true, 0, requestId, serverTime, null);
     }
 
     private static long requiredSeq(JSONObject body, String key)

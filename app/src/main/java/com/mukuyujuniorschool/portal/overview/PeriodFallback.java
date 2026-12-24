@@ -51,14 +51,17 @@ public final class PeriodFallback {
         // 0 of N offline reads as lost data.
         if (yearId == null || (fallbackYearId != null
                 && !fallbackYearId.equals(yearId)
+                && implausibleYear(safeYears, yearId, calendarYear(today))
                 && !hasMarksInYear(yearId, markPeriods)
                 && hasMarksInYear(fallbackYearId, markPeriods))) {
             yearId = fallbackYearId != null ? fallbackYearId : yearId;
         }
+        boolean yearHealed = preferredYearId != null
+                && !preferredYearId.equals(yearId);
         String termId = existing(safeTerms, preferredTermId);
         String fallbackTermId = fallbackTerm(safeTerms, yearId,
                 markPeriods);
-        if (termId == null || (fallbackTermId != null
+        if (termId == null || (yearHealed && fallbackTermId != null
                 && !fallbackTermId.equals(termId)
                 && !(markPeriods != null && markPeriods.contains(
                         periodKey(yearId, termId)))
@@ -72,6 +75,20 @@ public final class PeriodFallback {
     public static String periodKey(String yearId, String termId) {
         return String.valueOf(yearId) + "\u0000"
                 + String.valueOf(termId);
+    }
+
+    /** Seeded/stale years (1990) heal; a plausible active year
+     *  with no marks yet (new term) must win. */
+    private static boolean implausibleYear(List<Row> years,
+            String yearId, int todayYear) {
+        if (todayYear <= 0) return true;
+        for (Row row : years) {
+            if (yearId != null && yearId.equals(row.id)) {
+                int y = parseYear(row.name);
+                return y > 0 && (y < todayYear - 2 || y > todayYear + 1);
+            }
+        }
+        return false;
     }
 
     private static String existing(List<Row> rows, String id) {

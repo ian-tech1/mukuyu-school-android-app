@@ -48,12 +48,22 @@ public final class ReportCardView extends ScrollView {
                                  String streamId, ReportOrder order);
         /** Learner search against the local database (name/admission). */
         void onLearnerSearch(String query);
+        /**
+         * Any selection/input that a preview or generated PDF was
+         * built from changed: the host must drop its preview bundle
+         * and generated file (and ignore in-flight results) so a
+         * stale sheet can never be shared/printed/downloaded.
+         */
+        void onSelectionChanged();
         void onPreview();
         /** Share/print/download the sheet currently previewed
          *  (generates its PDF first, then the file action). */
         void onPreviewShare();
         void onPreviewPrint();
         void onPreviewDownload();
+        /** Load saved attendance for exact selection. */
+        void onLoadAttendance(String learnerId, String yearId,
+                              String termId);
         /** Portal Attendance and conduct editor save (offline). */
         void onSaveAttendance(String learnerId, String yearId,
                               String termId, Integer daysPresent,
@@ -97,6 +107,11 @@ public final class ReportCardView extends ScrollView {
     private final EditText daysExpectedField;
     private final Spinner conductSpinner;
     private final EditText commentField;
+    private final Button saveAttendanceButton;
+    private final List<Option> conductOptions =
+            new ArrayList<Option>();
+    private String attendanceKey;
+    private boolean attendanceLoaded;
     private boolean reportReady;
     private Listener listener;
     private boolean binding;
@@ -182,7 +197,9 @@ public final class ReportCardView extends ScrollView {
                 Option grade = selected(grades, gradeSpinner);
                 Option stream = selected(streams, streamSpinner);
                 if (period == null) return;
-                if (grade == null || stream == null) {
+                if (grade == null || stream == null || grade.id == null
+                        || grade.id.trim().isEmpty() || stream.id == null
+                        || stream.id.trim().isEmpty()) {
                     showMessage("Choose a grade and stream for the class report.");
                     return;
                 }
@@ -219,7 +236,9 @@ public final class ReportCardView extends ScrollView {
                 Option grade = selected(grades, gradeSpinner);
                 Option stream = selected(streams, streamSpinner);
                 if (period == null) return;
-                if (grade == null || stream == null) {
+                if (grade == null || stream == null || grade.id == null
+                        || grade.id.trim().isEmpty() || stream.id == null
+                        || stream.id.trim().isEmpty()) {
                     showMessage("Choose a grade and stream to preview "
                             + "the class set.");
                     return;
@@ -422,7 +441,6 @@ public final class ReportCardView extends ScrollView {
         PortalUi.styleSpinner(conductSpinner);
         PortalUi.topMargin(conductSpinner, 4);
         conductSpinner.setContentDescription("Conduct");
-        List<Option> conductOptions = new ArrayList<Option>();
         conductOptions.add(new Option("", "\u2014"));
         for (String conduct : new String[]{"Excellent", "Very good",
                 "Good", "Fair", "Needs support"}) {
@@ -435,16 +453,45 @@ public final class ReportCardView extends ScrollView {
                 "Class teacher comment", false);
         commentField.setFilters(new android.text.InputFilter[]{
                 new android.text.InputFilter.LengthFilter(180)});
-        Button saveAttendance = PortalUi.primaryButton(context,
+        // Editing attendance/conduct makes a shown sheet stale too.
+        android.text.TextWatcher attendanceWatcher =
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence t, int a, int b, int c) { }
+                    @Override public void onTextChanged(
+                            CharSequence t, int a, int b, int c) { }
+                    @Override public void afterTextChanged(
+                            android.text.Editable t) {
+                        if (!binding) invalidateStale();
+                    }
+                };
+        daysPresentField.addTextChangedListener(attendanceWatcher);
+        daysExpectedField.addTextChangedListener(attendanceWatcher);
+        commentField.addTextChangedListener(attendanceWatcher);
+        conductSpinner.setOnItemSelectedListener(
+                new android.widget.AdapterView.OnItemSelectedListener() {
+                    @Override public void onItemSelected(
+                            android.widget.AdapterView<?> parent, View view,
+                            int position, long id) {
+                        if (!binding) invalidateStale();
+                    }
+                    @Override public void onNothingSelected(
+                            android.widget.AdapterView<?> parent) { }
+                });
+        saveAttendanceButton = PortalUi.primaryButton(context,
                 "Save attendance");
-        saveAttendance.setOnClickListener(new OnClickListener() {
+        saveAttendanceButton.setEnabled(false);
+        saveAttendanceButton.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) {
                 Option learner = selected(learners, learnerSpinner);
                 Option year = selected(years, yearSpinner);
                 Option term = selected(terms, termSpinner);
-                if (learner == null || year == null || term == null) {
-                    showMessage("Choose a learner, academic year and "
-                            + "term first.");
+                if (learner == null || year == null || term == null
+                        || !attendanceLoaded
+                        || !attendanceKey(learner.id, year.id, term.id)
+                                .equals(attendanceKey)) {
+                    showMessage("Saved attendance is still loading. "
+                            + "Wait for it before saving.");
                     return;
                 }
                 Integer present;
@@ -467,7 +514,7 @@ public final class ReportCardView extends ScrollView {
                 }
             }
         });
-        attendanceCard.addView(saveAttendance);
+        attendanceCard.addView(saveAttendanceButton);
 
         actionsColumn = new LinearLayout(context);
         actionsColumn.setOrientation(LinearLayout.VERTICAL);
@@ -529,6 +576,11 @@ public final class ReportCardView extends ScrollView {
                                 + (year == null ? "" : " \u00b7 "
                                         + year.label));
                         invalidateStale();
+                        if (parent == yearSpinner
+                                || parent == termSpinner
+                                || parent == learnerSpinner) {
+                            refreshAttendanceSelection();
+                        }
                     }
                     @Override public void onNothingSelected(
                             android.widget.AdapterView<?> parent) { }
@@ -542,6 +594,16 @@ public final class ReportCardView extends ScrollView {
     }
 
     private void invalidateStale() {
+        if (previewCard.getVisibility() == View.VISIBLE) {
+            previewCard.setVisibility(View.GONE);
+            sheetPreview.clear();
+        }
+        setReportReady(false);
+        if (listener != null) listener.onSelectionChanged();
+    }
+
+    /** Hide any sheet preview (host-side invalidation, e.g. save). */
+    public void clearPreview() {
         if (previewCard.getVisibility() == View.VISIBLE) {
             previewCard.setVisibility(View.GONE);
             sheetPreview.clear();
@@ -636,6 +698,7 @@ public final class ReportCardView extends ScrollView {
             learnerSpinner.setSelection(1);
             binding = false;
         }
+        refreshAttendanceSelection();
     }
 
     /**
@@ -692,7 +755,106 @@ public final class ReportCardView extends ScrollView {
         return out;
     }
 
-    public void setListener(Listener listener) { this.listener = listener; }
+
+    static String attendanceKey(String learnerId, String yearId,
+                                String termId) {
+        if (learnerId == null || learnerId.trim().isEmpty()
+                || yearId == null || yearId.trim().isEmpty()
+                || termId == null || termId.trim().isEmpty()) return null;
+        return learnerId.trim() + "|" + yearId.trim() + "|"
+                + termId.trim();
+    }
+
+    private String currentAttendanceKey() {
+        Option learner = selected(learners, learnerSpinner);
+        Option year = selected(years, yearSpinner);
+        Option term = selected(terms, termSpinner);
+        return learner == null || year == null || term == null ? null
+                : attendanceKey(learner.id, year.id, term.id);
+    }
+
+    /** Clear + disable until saved note for exact selection loads. */
+    private void refreshAttendanceSelection() {
+        String key = currentAttendanceKey();
+        if (key != null && key.equals(attendanceKey)) return;
+        attendanceKey = key;
+        attendanceLoaded = false;
+        boolean wasBinding = binding;
+        binding = true;
+        daysPresentField.setText("");
+        daysExpectedField.setText("");
+        commentField.setText("");
+        conductSpinner.setSelection(0);
+        binding = wasBinding;
+        setAttendanceEnabled(false);
+        if (key == null || listener == null) return;
+        Option learner = selected(learners, learnerSpinner);
+        Option year = selected(years, yearSpinner);
+        Option term = selected(terms, termSpinner);
+        listener.onLoadAttendance(learner.id, year.id, term.id);
+    }
+
+    /** Force reload (e.g. database became available). */
+    public void reloadAttendance() {
+        attendanceKey = null;
+        refreshAttendanceSelection();
+    }
+
+    private void setAttendanceEnabled(boolean enabled) {
+        daysPresentField.setEnabled(enabled);
+        daysExpectedField.setEnabled(enabled);
+        conductSpinner.setEnabled(enabled);
+        commentField.setEnabled(enabled);
+        saveAttendanceButton.setEnabled(enabled);
+    }
+
+    /** Populate only if selection still matches (stale guard). */
+    public void showAttendance(String learnerId, String yearId,
+            String termId, Integer present, Integer expected,
+            String conduct, String comment) {
+        String key = attendanceKey(learnerId, yearId, termId);
+        if (key == null || !key.equals(currentAttendanceKey())) return;
+        attendanceKey = key;
+        boolean wasBinding = binding;
+        binding = true;
+        daysPresentField.setText(present == null ? ""
+                : String.valueOf(present));
+        daysExpectedField.setText(expected == null ? ""
+                : String.valueOf(expected));
+        commentField.setText(comment == null ? "" : comment);
+        int index = 0;
+        if (conduct != null && !conduct.trim().isEmpty()) {
+            index = -1;
+            for (int i = 0; i < conductOptions.size(); i++) {
+                if (conduct.trim().equals(conductOptions.get(i).id)) {
+                    index = i; break;
+                }
+            }
+            if (index < 0) {
+                conductOptions.add(new Option(conduct.trim(),
+                        conduct.trim()));
+                conductSpinner.setAdapter(PortalUi.spinnerAdapter(
+                        getContext(), conductOptions));
+                index = conductOptions.size() - 1;
+            }
+        }
+        conductSpinner.setSelection(index);
+        binding = wasBinding;
+        attendanceLoaded = true;
+        setAttendanceEnabled(true);
+    }
+
+    public void attendanceLoadFailed(String learnerId, String yearId,
+                                     String termId) {
+        String key = attendanceKey(learnerId, yearId, termId);
+        if (key == null || !key.equals(currentAttendanceKey())) return;
+        attendanceLoaded = false;
+        setAttendanceEnabled(false);
+        showMessage("Saved attendance could not be loaded, so saving "
+                + "is disabled to avoid overwriting it.");
+    }
+
+    public void setListener(Listener listener) { this.listener = listener; refreshAttendanceSelection(); }
 
     public void showMessage(String text) { message.setText(text == null ? "" : text); }
 
@@ -716,7 +878,9 @@ public final class ReportCardView extends ScrollView {
     public void setYears(List<Option> options, String defaultId) {
         fill(years, yearSpinner, "Select academic year", options);
         selectById(years, yearSpinner, defaultId);
+        refreshAttendanceSelection();
     }
+
 
     public void setTerms(List<Option> options) {
         setTerms(options, null);
@@ -725,6 +889,7 @@ public final class ReportCardView extends ScrollView {
     public void setTerms(List<Option> options, String defaultId) {
         fill(terms, termSpinner, "Select term", options);
         selectById(terms, termSpinner, defaultId);
+        refreshAttendanceSelection();
     }
 
     private void selectById(List<Option> options, Spinner spinner,
@@ -739,6 +904,19 @@ public final class ReportCardView extends ScrollView {
                 return;
             }
         }
+    }
+
+
+    /** Spinner index for preselectId (0 = placeholder when absent). */
+    static int preselectIndex(List<Option> options, String preselectId) {
+        if (options == null || preselectId == null) return 0;
+        for (int i = 0; i < options.size(); i++) {
+            Option option = options.get(i);
+            if (option != null && preselectId.equals(option.id)) {
+                return i + 1;
+            }
+        }
+        return 0;
     }
 
     public void setGrades(List<Option> options) {
@@ -792,6 +970,7 @@ public final class ReportCardView extends ScrollView {
         allLearners.clear();
         if (options != null) allLearners.addAll(options);
         fill(learners, learnerSpinner, "Select learner", options);
+        refreshAttendanceSelection();
     }
 
     public void setExams(List<Option> options) {
@@ -884,6 +1063,11 @@ public final class ReportCardView extends ScrollView {
 
     private void fill(List<Option> target, Spinner spinner, String placeholder,
                       List<Option> options) {
+        fill(target, spinner, placeholder, options, null);
+    }
+
+    private void fill(List<Option> target, Spinner spinner, String placeholder,
+                      List<Option> options, String preselectId) {
         target.clear();
         List<Option> display = new ArrayList<Option>();
         display.add(new Option(null, placeholder));
@@ -894,7 +1078,7 @@ public final class ReportCardView extends ScrollView {
         boolean wasBinding = binding;
         binding = true;
         spinner.setAdapter(PortalUi.spinnerAdapter(getContext(), display));
-        spinner.setSelection(0);
+        spinner.setSelection(preselectIndex(options, preselectId));
         binding = wasBinding;
     }
 

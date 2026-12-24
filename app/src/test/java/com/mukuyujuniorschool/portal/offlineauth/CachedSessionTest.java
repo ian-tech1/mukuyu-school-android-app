@@ -223,4 +223,40 @@ public final class CachedSessionTest {
         assertEquals(SessionStatus.VALID,
                 manager.validateSession("test-account-1", null, null));
     }
+
+    @Test
+    public void serverContactRenewalIsMonotonic() throws Exception {
+        InMemoryOfflineAuthStorage storage = new InMemoryOfflineAuthStorage();
+        FakeClock clock = new FakeClock(T0);
+        OfflineAuthManager manager = enrolled(storage, clock);
+        clock.advance(10L * DAY);
+        assertTrue(manager.recordServerContact("test-account-1",
+                clock.wall, RoleCategory.STAFF));
+        long expires = manager.authorisationExpiresAtMillis("test-account-1");
+        // A stale/rolled-back reading must not shorten the window.
+        assertTrue(manager.recordServerContact("test-account-1",
+                T0, RoleCategory.STAFF));
+        assertEquals(expires,
+                manager.authorisationExpiresAtMillis("test-account-1"));
+        assertFalse(manager.recordServerContact("test-account-1",
+                0L, RoleCategory.STAFF));
+    }
+
+    @Test
+    public void clockRollbackDoesNotExtendCachedSession() throws Exception {
+        InMemoryOfflineAuthStorage storage = new InMemoryOfflineAuthStorage();
+        FakeClock clock = new FakeClock(T0);
+        OfflineAuthManager manager = enrolled(storage, clock);
+        manager.unlock(TEST_PIN);
+        // Observe a later wall time via renewal, then roll the
+        // device clock back past the session TTL: expiry is judged
+        // against the latest observed time, not the rolled-back one.
+        clock.advance(13L * HOUR);
+        // A failed PIN attempt observes the later wall time without
+        // touching the cached session.
+        manager.unlock("000000".toCharArray());
+        clock.wall = T0 + HOUR;
+        assertEquals(SessionStatus.EXPIRED,
+                manager.validateSession("test-account-1", null, null));
+    }
 }

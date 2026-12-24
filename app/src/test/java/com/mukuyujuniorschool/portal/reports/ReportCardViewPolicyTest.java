@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.List;
 import org.junit.Test;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNull;
 
 /**
  * Pure selection-policy rules behind the report screen: learner
@@ -55,6 +56,27 @@ public final class ReportCardViewPolicyTest {
                 option("s1", "NORTH"), option("s2", "SOUTH"));
         assertEquals(2,
                 ReportCardView.streamsForGrade(legacy, null).size());
+    }
+
+    @Test
+    public void currentPeriodPreselectIndex() {
+        List<ReportCardView.Option> years = Arrays.asList(
+                option("y2025", "2025"), option("y2026", "2026"));
+        // Placeholder is index 0; preselected option follows it.
+        assertEquals(2, ReportCardView.preselectIndex(years, "y2026"));
+        assertEquals(1, ReportCardView.preselectIndex(years, "y2025"));
+        assertEquals(0, ReportCardView.preselectIndex(years, "gone"));
+        assertEquals(0, ReportCardView.preselectIndex(years, null));
+        assertEquals(0, ReportCardView.preselectIndex(null, "y2026"));
+    }
+
+    @Test
+    public void attendanceKeyRequiresFullSelection() {
+        assertEquals("l1|y2026|t3",
+                ReportCardView.attendanceKey(" l1 ", "y2026", "t3"));
+        assertNull(ReportCardView.attendanceKey(null, "y2026", "t3"));
+        assertNull(ReportCardView.attendanceKey("l1", " ", "t3"));
+        assertNull(ReportCardView.attendanceKey("l1", "y2026", null));
     }
 
     @Test

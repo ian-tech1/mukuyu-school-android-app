@@ -42,13 +42,24 @@ public final class PortalFallbackPolicy {
         HTTP_OTHER,
         /** HTTP 401/403: sign-in/access problem, never auto-open. */
         HTTP_AUTH,
+        /** HTTP 4xx client error (404/410/...): retrying the same
+         *  address cannot fix it and auto-opening offline records
+         *  over a wrong/removed page is wrong; panel only. 408
+         *  (timeout) and 429 (rate limit) stay retryable. */
+        HTTP_CLIENT,
         /** Certificate could not be verified, never auto-open/retry. */
         SSL
     }
 
     public static FailureKind kindForHttpStatus(int status) {
-        return status == 401 || status == 403
-                ? FailureKind.HTTP_AUTH : FailureKind.HTTP_OTHER;
+        if (status == 401 || status == 403) {
+            return FailureKind.HTTP_AUTH;
+        }
+        if (status >= 400 && status < 500
+                && status != 408 && status != 429) {
+            return FailureKind.HTTP_CLIENT;
+        }
+        return FailureKind.HTTP_OTHER;
     }
 
     /** What an SSL error should do; the handler is always cancelled. */
@@ -102,7 +113,8 @@ public final class PortalFallbackPolicy {
                                 boolean networkValidated,
                                 boolean enrolledReady,
                                 boolean hasLegacyWorkspace) {
-        if (kind == FailureKind.HTTP_AUTH || kind == FailureKind.SSL) {
+        if (kind == FailureKind.HTTP_AUTH || kind == FailureKind.HTTP_CLIENT
+                || kind == FailureKind.SSL) {
             return Action.SHOW_PANEL;
         }
         if (networkValidated && !alreadyRetried) {

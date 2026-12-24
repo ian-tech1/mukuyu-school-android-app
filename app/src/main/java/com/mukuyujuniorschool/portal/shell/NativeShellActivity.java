@@ -113,7 +113,22 @@ public final class NativeShellActivity extends Activity {
                 && !sessionAllowsShell(status);
     }
 
-    String role = "teacher";
+    /**
+     * Setup/PIN intent that remembers where the user was heading,
+     * so unlock reopens that route (e.g. Report cards from a
+     * results deep link) instead of always landing on Overview.
+     */
+    private Intent offlineSetupIntent() {
+        Intent setup = new Intent(this, OfflineSetupActivity.class);
+        setup.putExtra(OfflineSetupActivity.EXTRA_RETURN_ROUTE,
+                selectedRouteKey);
+        return setup;
+    }
+
+    /** Fail closed: unknown role sees no tabs (never staff by default).
+     *  Derived from the validated offline session when the launcher
+     *  did not persist one. */
+    String role;
     boolean online;
     String accountId;
     String schoolId = "";
@@ -156,8 +171,35 @@ public final class NativeShellActivity extends Activity {
     private String marksDraftMaximum;
     private MarksEntryView activeMarksSheet;
     /** Selection key of the sheet currently shown (typing between a
-     *  picker change and its reload still belongs to the old sheet). */
+     *  picker change and its reload still belongs to the old sheet).
+     *  Set only when a sheet load lands, never when it is requested:
+     *  stashing a draft under the incoming selection would restore
+     *  one subject's typed scores onto another subject's sheet. */
     private String activeMarksKey;
+    /** Selection the on-screen sheet was loaded for. Save, remarks,
+     *  fill-blanks, merit and CSV bind to this, not to the live
+     *  picker selection, which may already have moved on while the
+     *  old sheet is still visible during its reload. */
+    private ShellSelection loadedMarksSelection;
+
+    /**
+     * True when the on-screen sheet belongs to the live selection.
+     * When false the caller must not save/fill/export the visible
+     * rows under the new selection; the typed cells stay stashed
+     * as a draft for the sheet they were typed on.
+     */
+    private boolean marksSheetBoundToSelection(MarksEntryView sheet) {
+        if (loadedMarksSelection != null
+                && loadedMarksSelection.sameMarksScope(selection)) {
+            return true;
+        }
+        stashMarksDraft(sheet);
+        showMessage("The selection changed and the marks sheet is "
+                + "reloading. Nothing was saved under the new "
+                + "selection; typed marks are kept as a draft for "
+                + "the previous sheet.");
+        return false;
+    }
 
     private String marksDraftKeyFor(ShellSelection sel) {
         return String.valueOf(accountId) + "|" + sel.yearId + "|"
@@ -166,9 +208,11 @@ public final class NativeShellActivity extends Activity {
     }
 
     private void stashMarksDraft(MarksEntryView sheet) {
-        if (sheet == null) return;
-        String sheetKey = activeMarksKey != null ? activeMarksKey
-                : marksDraftKeyFor(selection);
+        if (sheet == null || activeMarksKey == null) return;
+        // Only the loaded sheet's key: falling back to the live
+        // selection would key typed cells under the incoming
+        // sheet and restore them onto the wrong subject.
+        String sheetKey = activeMarksKey;
         if (sheet.unsavedCount() == 0) {
             if (sheetKey.equals(marksDraftKey)) {
                 marksDraftKey = null;
@@ -226,7 +270,11 @@ public final class NativeShellActivity extends Activity {
         String intentRole = null;
         if (intent != null) {
             intentRole = intent.getStringExtra(EXTRA_ROLE);
-            if (intentRole != null) role = intentRole;
+            if (intentRole != null && !intentRole.trim().isEmpty()) {
+                role = intentRole.trim();
+            } else {
+                intentRole = null;
+            }
             accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID);
             String intentSchool = intent.getStringExtra(EXTRA_SCHOOL_ID);
             if (intentSchool != null) schoolId = intentSchool;
@@ -249,11 +297,44 @@ public final class NativeShellActivity extends Activity {
         if (gatewayForTest == null && accountId != null
                 && !accountId.isEmpty()) {
             if (!sessionAllowsShell(validateCurrentSession())) {
-                startActivity(new Intent(this, OfflineSetupActivity.class));
+                startActivity(offlineSetupIntent());
                 finish();
                 return;
             }
             sessionCheckedInOnCreate = true;
+            // Account-flag migration: devices enrolled before the
+            // report flag became account-scoped hold only the legacy
+            // device-global key. Direct shell entry (e.g. Report
+            // cards from OfflineDataActivity) bypasses
+            // OfflineSetupActivity, so restore the account key here
+            // when provisioning is READY for this exact account;
+            // a different account never inherits it.
+            ProvisioningState provisioning = new ProvisioningState(this);
+            if (com.mukuyujuniorschool.portal.reports.ReportFlags
+                    .shouldEnableForEnrolledAccount(
+                            provisioning.stage
+                                    == ProvisioningState.Stage.READY,
+                            provisioning.accountId, accountId)) {
+                com.mukuyujuniorschool.portal.reports.ReportFlags
+                        .enableAfterSuccessfulEnrolment(this, accountId);
+            }
+            if (role == null) {
+                // Launcher omitted the role (not persisted): take it
+                // from the validated session scope, never a default.
+                try {
+                    com.mukuyujuniorschool.portal.offlineauth
+                            .OfflineAuthManager.CachedSession session =
+                            offlineAuthManager().currentSessionOrNull();
+                    if (session != null && session.roleName != null
+                            && !session.roleName.trim().isEmpty()
+                            && accountId.equals(session.accountId)) {
+                        role = session.roleName.trim();
+                        sessionRole = role;
+                    }
+                } catch (RuntimeException unreadable) {
+                    role = null; // fail closed, no tabs
+                }
+            }
         }
         SharedPreferences prefs = getSharedPreferences(ShellFlags.PREFS, MODE_PRIVATE);
         router = TabRouter.fromJson(prefs.getString(ShellFlags.KEY_TAB_ROUTES_JSON, null));
@@ -364,7 +445,7 @@ public final class NativeShellActivity extends Activity {
 
     /** Live session status for this shell's account/school/role. */
     private com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager
-            .SessionStatus validateCurrentSession() {
+            offlineAuthManager() {
         return new com.mukuyujuniorschool.portal.offlineauth
                 .OfflineAuthManager(
                 new com.mukuyujuniorschool.portal.offlineauth
@@ -372,7 +453,12 @@ public final class NativeShellActivity extends Activity {
                 new com.mukuyujuniorschool.portal.offlineauth
                         .KeystoreOuterWrap(),
                 new com.mukuyujuniorschool.portal.offlineauth
-                        .AndroidAuthClock())
+                        .AndroidAuthClock());
+    }
+
+    private com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager
+            .SessionStatus validateCurrentSession() {
+        return offlineAuthManager()
                 .validateSession(accountId, schoolId, sessionRole);
     }
 
@@ -415,7 +501,7 @@ public final class NativeShellActivity extends Activity {
         // No data render on the way out: drop the rendered shell
         // before starting setup so nothing cached stays visible.
         setContentView(new FrameLayout(this));
-        startActivity(new Intent(this, OfflineSetupActivity.class));
+        startActivity(offlineSetupIntent());
         finish();
         return false;
     }
@@ -1688,7 +1774,8 @@ public final class NativeShellActivity extends Activity {
         String roleLabel = "super_admin".equals(role) ? "Super admin"
                 : "admin".equals(role) ? "Admin"
                 : "teacher".equals(role) ? "Teacher"
-                : "parent".equals(role) ? "Parent" : "Learner";
+                : "parent".equals(role) ? "Parent"
+                : "student".equals(role) ? "Learner" : "Signed in";
         return format.format(new java.util.Date()) + " \u00b7 " + roleLabel
                 + " \u00b7 " + (schoolName == null || schoolName.trim().isEmpty()
                         ? "Mukuyu Junior Secondary School"
@@ -1859,7 +1946,10 @@ public final class NativeShellActivity extends Activity {
                 + "grade, stream and subject to load the marks sheet.");
         final MarksEntryView sheet = new MarksEntryView(this);
         activeMarksSheet = sheet;
-        activeMarksKey = marksDraftKeyFor(selection);
+        // Nothing is loaded yet: no sheet is bound until the first
+        // load lands (see loadMarksSheet).
+        activeMarksKey = null;
+        loadedMarksSelection = null;
         sheet.setDirtyListener(() -> stashMarksDraft(sheet));
         final DenseTableView meritTable = new DenseTableView(this);
         meritTable.setCompact(flags.compactDensity());
@@ -1893,11 +1983,14 @@ public final class NativeShellActivity extends Activity {
                             + " first.");
                     return;
                 }
+                if (!marksSheetBoundToSelection(sheet)) return;
                 status.setText("Saving on this device…");
                 // entries() submits dirty rows only; untouched rows
                 // are unchanged too and must be in the total.
                 final int untouched = sheet.unchangedCount();
-                gateway.saveMarks(selection.copy(), entries,
+                final String savedKey = marksDraftKeyFor(
+                        loadedMarksSelection);
+                gateway.saveMarks(loadedMarksSelection.copy(), entries,
                         new ShellCallback<MarksRepository.SaveResult>() {
                             @Override public void onResult(
                                     MarksRepository.SaveResult result) {
@@ -1915,8 +2008,12 @@ public final class NativeShellActivity extends Activity {
                                 if (changed && isOnlineNow()) com.mukuyujuniorschool.portal.sync.SyncScheduler.scheduleSyncSoon(NativeShellActivity.this);
                                 refreshSyncStatus();
                                 // Scores are saved: drop their draft
-                                // (remarks draft, if any, stays).
-                                if (marksDraftScores != null) {
+                                // (remarks draft, if any, stays) --
+                                // only this sheet's draft; a draft
+                                // typed for another sheet meanwhile
+                                // must survive.
+                                if (savedKey.equals(marksDraftKey)
+                                        && marksDraftScores != null) {
                                     marksDraftScores = null;
                                     if (marksDraftRemarks == null
                                             || marksDraftRemarks.isEmpty()) {
@@ -1926,8 +2023,16 @@ public final class NativeShellActivity extends Activity {
                                 // Preserve the result across the
                                 // reload: loadMarksSheet used to
                                 // overwrite it with Loading/learners.
-                                loadMarksSheet(loadToken, status, sheet,
-                                        resultText);
+                                // If the picker moved on during the
+                                // save, its own reload is already
+                                // running; do not restart it or
+                                // label the new sheet with this
+                                // sheet's result.
+                                if (savedKey.equals(
+                                        marksDraftKeyFor(selection))) {
+                                    loadMarksSheet(loadToken, status,
+                                            sheet, resultText);
+                                }
                             }
                         });
             }
@@ -1944,8 +2049,11 @@ public final class NativeShellActivity extends Activity {
                             + " first.");
                     return;
                 }
+                if (!marksSheetBoundToSelection(sheet)) return;
                 status.setText("Saving remarks on this device…");
-                gateway.saveRemarks(selection.copy(), remarks,
+                final String savedKey = marksDraftKeyFor(
+                        loadedMarksSelection);
+                gateway.saveRemarks(loadedMarksSelection.copy(), remarks,
                         new ShellCallback<MarksRepository.RemarkResult>() {
                             @Override public void onResult(
                                     MarksRepository.RemarkResult result) {
@@ -1970,7 +2078,8 @@ public final class NativeShellActivity extends Activity {
                                 // next periodic sync happens to run.
                                 if (changed && isOnlineNow()) com.mukuyujuniorschool.portal.sync.SyncScheduler.scheduleSyncSoon(NativeShellActivity.this);
                                 refreshSyncStatus();
-                                if (marksDraftRemarks != null) {
+                                if (savedKey.equals(marksDraftKey)
+                                        && marksDraftRemarks != null) {
                                     marksDraftRemarks = null;
                                     if (marksDraftScores == null
                                             || marksDraftScores.isEmpty()) {
@@ -1992,10 +2101,23 @@ public final class NativeShellActivity extends Activity {
                         + " first.");
                 return;
             }
-            gateway.loadPreviousCat(selection.copy(),
+            if (!marksSheetBoundToSelection(sheet)) return;
+            final ShellSelection boundSelection =
+                    loadedMarksSelection.copy();
+            gateway.loadPreviousCat(boundSelection,
                     new ShellCallback<ShellDataGateway.PreviousCat>() {
                         @Override public void onResult(
                                 ShellDataGateway.PreviousCat previous) {
+                            // The sheet may have reloaded for a
+                            // different selection meanwhile; never
+                            // fill its blanks from this sheet's
+                            // previous CAT.
+                            if (loadedMarksSelection == null
+                                    || !loadedMarksSelection
+                                            .sameMarksScope(
+                                                    boundSelection)) {
+                                return;
+                            }
                             if (previous.examName == null) {
                                 showMessage("There is no earlier CAT to copy from.");
                                 return;
@@ -2021,10 +2143,19 @@ public final class NativeShellActivity extends Activity {
                         + " first.");
                 return;
             }
-            gateway.loadMerit(selection.copy(),
+            if (!marksSheetBoundToSelection(sheet)) return;
+            final ShellSelection boundSelection =
+                    loadedMarksSelection.copy();
+            gateway.loadMerit(boundSelection,
                     new ShellCallback<List<MarksCalculator.LearnerResult>>() {
                         @Override public void onResult(
                                 List<MarksCalculator.LearnerResult> merit) {
+                            if (loadedMarksSelection == null
+                                    || !loadedMarksSelection
+                                            .sameMarksScope(
+                                                    boundSelection)) {
+                                return;
+                            }
                             List<String[]> rows = new ArrayList<String[]>();
                             for (MarksCalculator.LearnerResult result : merit) {
                                 rows.add(new String[]{
@@ -2051,13 +2182,22 @@ public final class NativeShellActivity extends Activity {
 
     /** Portal "Download this sheet (CSV)", from the local sheet. */
     private void downloadMarksCsv(final TextView status) {
-        if (lastMarksRows == null || lastMarksRows.isEmpty()) {
+        if (lastMarksRows == null || lastMarksRows.isEmpty()
+                || loadedMarksSelection == null) {
             showMessage("Load a marks sheet first.");
+            return;
+        }
+        if (!loadedMarksSelection.sameMarksScope(selection)) {
+            showMessage("The selection changed and the marks sheet "
+                    + "is reloading. Wait for it to load, then "
+                    + "download again.");
             return;
         }
         final java.util.List<com.mukuyujuniorschool.portal.structured
                 .ClassSheetRow> rows = lastMarksRows;
-        final String title = selection.marksTitle();
+        // Title from the sheet the rows belong to, never from a
+        // picker selection that has already moved on.
+        final String title = loadedMarksSelection.marksTitle();
         new Thread(() -> {
             try {
                 StringBuilder csv = new StringBuilder();
@@ -2132,24 +2272,39 @@ public final class NativeShellActivity extends Activity {
             return;
         }
         final int request = ++loadToken;
-        activeMarksKey = marksDraftKeyFor(selection);
+        final ShellSelection requested = selection.copy();
+        final String requestedKey = marksDraftKeyFor(requested);
+        // Stash the outgoing sheet's typed cells under ITS key
+        // before a different sheet replaces it. activeMarksKey
+        // still names the loaded sheet here; it is only
+        // re-pointed when the new sheet actually lands below.
+        // Same-sheet reloads (after save) and the first load must
+        // not stash: the former would resurrect the just-saved
+        // draft, the latter would clear the draft about to be
+        // restored onto the sheet.
+        if (activeMarksKey != null
+                && !activeMarksKey.equals(requestedKey)) {
+            stashMarksDraft(sheet);
+        }
         if (preservedStatus == null) {
             status.setText("Loading marks from this device…");
         }
-        gateway.loadMarksSheet(selection.copy(),
+        gateway.loadMarksSheet(requested,
                 new ShellCallback<ShellDataGateway.MarksSheet>() {
                     @Override public void onResult(ShellDataGateway.MarksSheet data) {
                         if (request != loadToken) return;
                         lastMarksRows = data.rows;
-                        sheet.showSheet(selection.marksTitle(), data.rows, data.bands);
+                        loadedMarksSelection = requested.copy();
+                        activeMarksKey = requestedKey;
+                        sheet.showSheet(requested.marksTitle(),
+                                data.rows, data.bands);
                         final boolean hasDraft = marksDraftKey != null
-                                && marksDraftKey.equals(
-                                        marksDraftKeyFor(selection));
+                                && marksDraftKey.equals(requestedKey);
                         if (hasDraft) {
                             sheet.applyDraft(marksDraftScores, null,
                                     marksDraftMaximum);
                         }
-                        gateway.loadRemarks(selection.copy(),
+                        gateway.loadRemarks(requested.copy(),
                                 new ShellCallback<java.util.Map<String, String>>() {
                                     @Override public void onResult(
                                             java.util.Map<String, String> remarks) {
@@ -3359,6 +3514,16 @@ public final class NativeShellActivity extends Activity {
     /** Portal footer sign-out: clears the offline session only;
      *  enrolment, records and pending work are preserved. */
     private void signOutOffline() {
+        // Generated report PDFs hold learner data: purge working
+        // cache on sign-out (records/pending work preserved).
+        final android.content.Context appContext =
+                getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                com.mukuyujuniorschool.portal.reports
+                        .ReportFileActions.purgeReportCache(appContext);
+            }
+        }, "report-cache-purge").start();
         try {
             new com.mukuyujuniorschool.portal.offlineauth.OfflineAuthManager(
                     new com.mukuyujuniorschool.portal.offlineauth
@@ -3370,7 +3535,7 @@ public final class NativeShellActivity extends Activity {
         } catch (RuntimeException ignored) {
             // Still leave the shell; PIN unlock re-checks session.
         }
-        startActivity(new Intent(this, OfflineSetupActivity.class));
+        startActivity(offlineSetupIntent());
         finish();
     }
 

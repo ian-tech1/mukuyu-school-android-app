@@ -979,6 +979,36 @@ public final class PortalDesktopPolicy {
         return attempts >= 40;
     }
 
+    /**
+     * Meaningful DOM but the visual-state callback never landed
+     * (lost across a renderer/config change): the old watchdog
+     * re-polled every 1.5s forever, splash stuck over a painted
+     * page and JS evaluated indefinitely. Once the bounded
+     * watchdog expires, meaningful content alone may drop the
+     * overlay; a still-blank page keeps the honest panel path.
+     */
+    public static boolean shouldForceHideLoadingOverlay(
+            int attempts, int meaningfulTextLength,
+            int elementCount) {
+        return blankPageWatchdogExpired(attempts)
+                && shouldHideLoadingOverlay(true,
+                        meaningfulTextLength, elementCount);
+    }
+
+    /**
+     * Bottom padding for the portal container: the larger of the
+     * navigation-bar inset and the keyboard (IME) inset. With
+     * decorFitsSystemWindows=false + adjustResize on API 30+ the
+     * window is NOT resized for the keyboard, so ignoring the IME
+     * inset left the login password/sign-in button (and marks
+     * inputs) hidden behind the keyboard at the bottom.
+     */
+    public static int bottomInsetPx(int systemBarBottomPx,
+            int imeBottomPx) {
+        return Math.max(Math.max(0, systemBarBottomPx),
+                Math.max(0, imeBottomPx));
+    }
+
     public static String meaningfulContentScript() {
         // Count only elements actually laid out in the viewport:
         // total DOM count passes on the grey Overview frame (tabs
@@ -1007,16 +1037,35 @@ public final class PortalDesktopPolicy {
      *  missing playsinline (renderer waits for fullscreen surface)
      *  or preload=none with no poster. Force inline + metadata. */
     public static String videoInlineScript() {
-        return "(function(){var fix=function(){"
-            + "document.querySelectorAll('video').forEach(function(v){"
+        // Observer inspects only added nodes: the old callback ran
+        // querySelectorAll('video') over the whole document on
+        // every SPA mutation batch (Overview mutates constantly),
+        // a steady renderer tax behind the ANR/flashing reports.
+        // Attribute/style writes are guarded so fixing an already
+        // fixed video cannot invalidate style/layout again.
+        return "(function(){function fixOne(v){"
+            + "if(!v.hasAttribute('playsinline'))"
             + "v.setAttribute('playsinline','');"
+            + "if(!v.hasAttribute('webkit-playsinline'))"
             + "v.setAttribute('webkit-playsinline','');"
             + "if(!v.getAttribute('preload'))"
             + "v.setAttribute('preload','metadata');"
-            + "v.style.background='#000';});};fix();"
-            + "if(window.__mukuyuVideoFix)return;"
+            + "if(v.style.background!=='black')"
+            + "v.style.background='#000';}"
+            + "function fixIn(root){"
+            + "if(root.tagName==='VIDEO')fixOne(root);"
+            + "if(root.querySelectorAll)"
+            + "root.querySelectorAll('video').forEach(fixOne);}"
+            + "fixIn(document);"
+            + "if(window.__mukuyuVideoFix||!window.MutationObserver)"
+            + "return;"
             + "window.__mukuyuVideoFix=1;"
-            + "new MutationObserver(fix).observe(document.documentElement,"
+            + "new MutationObserver(function(records){"
+            + "for(var i=0;i<records.length;i++){"
+            + "var added=records[i].addedNodes;"
+            + "for(var j=0;j<added.length;j++)"
+            + "if(added[j].nodeType===1)fixIn(added[j]);}})"
+            + ".observe(document.documentElement,"
             + "{childList:true,subtree:true});})()";
     }
 
@@ -1072,22 +1121,65 @@ public final class PortalDesktopPolicy {
             + "window.MukuyuDownloads.openUpdates(capability);},true);"
             + "settings.parentNode.insertBefore(row,settings.nextSibling);}"
             + "window.__mukuyuUpdatesTab=add;add();"
+            // Gate on the added nodes: while the drawer is closed
+            // (Settings row unmounted) the old observer re-ran the
+            // full button/ancestor scan every 800ms for as long as
+            // the SPA kept mutating -- a permanent renderer tax.
+            // Only a mutation that actually brings a Settings row
+            // can make add() succeed, so only that schedules it.
             + "if(window.MutationObserver){var pending=false;"
-            + "new MutationObserver(function(){"
+            + "new MutationObserver(function(records){"
             + "if(pending||document.getElementById("
             + "'mukuyu-download-update-tab'))return;"
-            + "pending=true;setTimeout(function(){pending=false;add();},800);"
+            + "var relevant=false;"
+            + "for(var i=0;i<records.length&&!relevant;i++){"
+            + "var added=records[i].addedNodes;"
+            + "for(var j=0;j<added.length;j++){"
+            + "var n=added[j];"
+            + "var t=n.nodeType===3?n.nodeValue:"
+            + "(n.nodeType===1?n.textContent:'');"
+            + "if(t&&t.indexOf('Settings')>=0){relevant=true;break;}}}"
+            + "if(!relevant)return;"
+            + "pending=true;setTimeout(function(){pending=false;add();},300);"
             + "}).observe(document.documentElement,"
             + "{childList:true,subtree:true});}})()";
     }
 
     public static String loginFormVisibilityScript() {
-        return "(function(){if(window.__mukuyuLoginCentered)return;"
+        // SPA login renders after onPageFinished and re-renders on
+        // logout without a full load: the old one-shot script
+        // either ran before the password field existed (never
+        // retried, card below the fold) or its permanent flag
+        // blocked centering the next sign-in. Centre once per
+        // form element; the observer only reacts to mutations
+        // that bring a password field, never scans per mutation.
+        return "(function(){function centre(){"
             + "var p=document.querySelector('input[type=password]');"
-            + "if(!p)return;window.__mukuyuLoginCentered=1;"
+            + "if(!p)return false;"
             + "var f=p.closest('form')||p;"
-            + "setTimeout(function(){try{f.scrollIntoView({block:'center'});}"
-            + "catch(e){f.scrollIntoView();}},350);})()";
+            + "if(f.dataset&&f.dataset.mukuyuCentered)return true;"
+            + "if(f.dataset)f.dataset.mukuyuCentered='1';"
+            + "setTimeout(function(){try{"
+            + "f.scrollIntoView({block:'center'});}"
+            + "catch(e){f.scrollIntoView();}},350);return true;}"
+            + "centre();"
+            + "if(window.__mukuyuLoginWatch||!window.MutationObserver)"
+            + "return;"
+            + "window.__mukuyuLoginWatch=1;var pending=false;"
+            + "new MutationObserver(function(records){"
+            + "if(pending)return;"
+            + "var relevant=false;"
+            + "for(var i=0;i<records.length&&!relevant;i++){"
+            + "var added=records[i].addedNodes;"
+            + "for(var j=0;j<added.length;j++){var n=added[j];"
+            + "if(n.nodeType===1&&(n.tagName==='INPUT'"
+            + "||(n.querySelector&&n.querySelector("
+            + "'input[type=password]')))){relevant=true;break;}}}"
+            + "if(!relevant)return;"
+            + "pending=true;setTimeout(function(){pending=false;"
+            + "centre();},300);})"
+            + ".observe(document.documentElement,"
+            + "{childList:true,subtree:true});})()";
     }
 
     public static String viewportScript() {
