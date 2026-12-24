@@ -91,6 +91,18 @@ public final class ShellRoutingTest {
     }
 
     @Test
+    public void unknownRoleFailsClosedWithNoTabs() {
+        // Missing persisted role must never become staff: no drawer
+        // tabs at all (Analysis/Report cards/Mark lists included).
+        assertTrue(ShellTabs.visibleFor(null).isEmpty());
+        assertTrue(ShellTabs.visibleFor("").isEmpty());
+        assertFalse(ShellTabs.byRouteKey("analysis").visibleFor(null));
+        assertFalse(ShellTabs.byRouteKey("reports").visibleFor(null));
+        assertFalse(ShellTabs.byRouteKey("marklists").visibleFor(null));
+        assertFalse(ShellTabs.byRouteKey("results").visibleFor(null));
+    }
+
+    @Test
     public void offlineColdStartCoreTabsAreNativeForStaffAndFamily() {
         // Cold start (READY + PIN) lands in this shell offline; the
         // core portal tabs must render natively with no network,
