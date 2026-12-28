@@ -28,7 +28,7 @@
             android:exported="false"
             android:screenOrientation="unspecified" />
         <activity
-            android:name=".DownloadsActivity"
+            android:name=".DownloadsActivity" android:exported="false" /><activity android:name=".shell.NativeShellActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />
         <!-- Exported for https deep links to BOTH portal hosts; an
