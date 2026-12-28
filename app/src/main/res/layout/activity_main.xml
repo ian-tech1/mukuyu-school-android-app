@@ -3,14 +3,14 @@
     android:id="@+id/app_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/brand_navy"
+    android:background="@color/school_navy"
     android:orientation="vertical">
 
     <LinearLayout
         android:id="@+id/top_bar"
         android:layout_width="match_parent"
         android:layout_height="56dp"
-        android:background="@color/brand_navy"
+        android:background="@color/school_navy"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="10dp"
@@ -33,7 +33,7 @@
             android:maxLines="1"
             android:paddingStart="8dp"
             android:text="@string/school_name"
-            android:textColor="@color/brand_on_navy"
+            android:textColor="@color/school_white"
             android:textSize="13sp"
             android:textStyle="bold" />
 
@@ -49,6 +49,17 @@
             android:textColor="@color/connection_online"
             android:textSize="10sp"
             android:textStyle="bold" />
+
+
+        <ImageButton
+            android:id="@+id/fullscreen_button"
+            android:layout_width="42dp"
+            android:layout_height="44dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Enter full screen"
+            android:padding="10dp"
+            android:src="@android:drawable/ic_menu_view"
+            android:tint="@color/school_white" />
     </LinearLayout>
 
     <ProgressBar
@@ -58,27 +69,27 @@
         android:layout_height="3dp"
         android:max="100"
         android:progress="0"
-        android:progressTint="@color/brand_brass_soft"
-        android:visibility="invisible" />
+        android:progressTint="@color/school_cyan"
+        android:visibility="gone" />
 
     <FrameLayout
         android:id="@+id/web_container"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="@color/brand_navy">
+        android:background="@color/school_white">
 
         <WebView
             android:id="@+id/portal_webview"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/brand_navy" />
+            android:background="@color/school_white" />
 
         <LinearLayout
             android:id="@+id/loading_overlay"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/brand_navy"
+            android:background="@color/surface_light"
             android:gravity="center"
             android:orientation="vertical"
             android:padding="24dp"
@@ -96,7 +107,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
                 android:text="@string/school_name"
-                android:textColor="@color/brand_on_navy"
+                android:textColor="@color/school_navy"
                 android:textSize="18sp"
                 android:textStyle="bold" />
 
@@ -104,14 +115,14 @@
                 android:layout_width="38dp"
                 android:layout_height="38dp"
                 android:layout_marginTop="18dp"
-                android:indeterminateTint="@color/brand_brass_soft" />
+                android:indeterminateTint="@color/school_cyan" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:text="Connecting securely to the school portal…"
-                android:textColor="@color/brand_on_navy"
+                android:textColor="@color/text_dark"
                 android:textSize="14sp" />
         </LinearLayout>
 
@@ -119,7 +130,7 @@
             android:id="@+id/offline_panel"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/brand_navy"
+            android:background="@color/surface_light"
             android:gravity="center"
             android:orientation="vertical"
             android:padding="28dp"
@@ -136,7 +147,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/offline_title"
-                android:textColor="@color/brand_on_navy"
+                android:textColor="@color/text_dark"
                 android:textSize="22sp"
                 android:textStyle="bold" />
 
@@ -147,35 +158,137 @@
                 android:layout_marginTop="8dp"
                 android:gravity="center"
                 android:text="@string/offline_message"
-                android:textColor="@color/brand_brass_soft"
+                android:textColor="#59677A"
                 android:textSize="15sp" />
 
             <Button
                 android:id="@+id/retry_button"
-                android:layout_width="match_parent"
-                android:layout_height="44dp"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
                 android:layout_marginTop="18dp"
-                android:background="@drawable/portal_button_primary"
-                android:stateListAnimator="@null"
                 android:text="@string/retry"
-                android:textAllCaps="false"
-                android:textColor="@color/brand_on_navy"
-                android:textSize="14sp" />
+                android:textAllCaps="false" />
 
             <Button
                 android:id="@+id/offline_panel_button"
-                android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/portal_button_ghost"
-                android:contentDescription="Open offline app or offline setup"
-                android:stateListAnimator="@null"
-                android:text="Offline setup"
-                android:textAllCaps="false"
-                android:textColor="@color/brand_ink"
-                android:textSize="14sp" />
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginTop="10dp"
+                android:contentDescription="Open saved downloads on this phone"
+                android:text="Saved downloads"
+                android:textAllCaps="false" />
 
         </LinearLayout>
     </FrameLayout>
 
+    <!-- 5 actions share the width equally (0dp + weight 1) so
+         Offline/Downloads are never clipped off-screen on ~360dp
+         phones; no horizontal scrolling. -->
+    <LinearLayout
+        android:id="@+id/bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:background="@color/school_navy"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="3dp"
+        android:paddingEnd="3dp">
+
+        <Button
+            android:id="@+id/back_button"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="1dp"
+            android:layout_marginEnd="1dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="‹ Back"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="9sp" />
+
+        <Button
+            android:id="@+id/home_button"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="1dp"
+            android:layout_marginEnd="1dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="Home"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="9sp" />
+
+        <Button
+            android:id="@+id/reload_button"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="1dp"
+            android:layout_marginEnd="1dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="Refresh"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="9sp" />
+
+
+
+        <Button
+            android:id="@+id/updates_button"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="1dp"
+            android:layout_marginEnd="1dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="Updates"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="9sp" />
+
+        <Button
+            android:id="@+id/downloads_button"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_marginStart="1dp"
+            android:layout_marginEnd="1dp"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:backgroundTint="@color/school_navy_light"
+            android:ellipsize="end"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:text="Downloads"
+            android:textAllCaps="false"
+            android:textColor="@color/school_white"
+            android:textSize="9sp" />
+    </LinearLayout>
 </LinearLayout>
