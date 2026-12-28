@@ -4,7 +4,6 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
@@ -12,23 +11,15 @@
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:enableOnBackInvokedCallback="false"
-        android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
+        android:hardwareAccelerated="true"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".PdfViewerActivity"
-            android:exported="false"
-            android:screenOrientation="unspecified" />
-        <activity
-            android:name=".OfflineDataActivity"
-            android:exported="false"
-            android:screenOrientation="unspecified" />
-        <activity
-            android:name=".OfflineHelpActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />
         <activity
@@ -39,30 +30,13 @@
             android:name=".DownloadsActivity"
             android:exported="false"
             android:screenOrientation="unspecified" />
-        <activity
-            android:name=".NativePortalActivity"
-            android:exported="false"
-            android:screenOrientation="unspecified" />
-        <!-- Rotation must not recreate setup/shell and lose PIN,
-             progress or scroll state. -->
-        <activity
-            android:name=".provisioning.OfflineSetupActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:screenOrientation="unspecified" />
-        <activity
-            android:name=".shell.NativeShellActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
-            android:exported="false"
-            android:screenOrientation="unspecified" />
         <!-- Exported for https deep links to BOTH portal hosts; an
              external VIEW intent's extras are stripped in onCreate.
              Rotation/keyboard must not recreate the WebView and lose
              the page (login form, scroll, SPA state). -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density|fontScale"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTop"
             android:screenOrientation="unspecified"
@@ -85,13 +59,6 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <receiver
-            android:name=".InstallResultReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.mukuyujuniorschool.portal.INSTALL_RESULT" />
-            </intent-filter>
-        </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
