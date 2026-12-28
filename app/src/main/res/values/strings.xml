@@ -4,7 +4,7 @@
     <string name="school_name">MUKUYU JUNIOR SCHOOL</string>
     <string name="portal_url">https://mukuyujs.vercel.app/</string>
     <string name="offline_title">No internet connection</string>
-    <string name="offline_message">This app works purely online. Connect to the internet and tap Try again. Downloads already saved stay on this phone.</string>
+    <string name="offline_message">This app works purely online. Connect to the internet and tap Try again. Downloads already saved stay on this phone in Downloads/Mukuyu.</string>
     <string name="retry">Try again</string>
     <string name="desktop_mode">Desktop view</string>
     <string name="fullscreen">Full screen</string>
