@@ -94,39 +94,12 @@ public class SplashActivity extends Activity {
         logo.startAnimation(fade);
         findViewById(R.id.splash_content).setVisibility(View.VISIBLE);
         TextView databaseStatus = findViewById(R.id.splash_database_status);
-        databaseStatus.setText("Preparing the on-device Room/SQLite database…");
-        databaseExecutor.execute(() -> {
-            String readyStatus = null;
-            String initializationError = null;
-            try {
-                // ANR round 2: legacy prefs may hold a multi-MB plaintext
-                // workspace; parsing + synchronous commit() must never
-                // run on the main thread at cold start.
-                NativeSessionStore.removeLegacyPlaintextWorkspace(getApplicationContext());
-                OfflineCacheStore store = new OfflineCacheStore(getApplicationContext());
-                // ANR: do NOT decrypt/validate the multi-MB envelope
-                // here. Splash blocked on it, then MainActivity did
-                // status/sync/snapshot again while WebView loaded --
-                // concurrent CPU saturation starved the main thread.
-                // Meta-only status; readiness is computed in Main.
-                readyStatus = store.getDatabaseStatus();
-            } catch (Exception exception) {
-                initializationError = "The local database could not be opened. Existing local data was not erased.";
-            }
-            final String status = readyStatus;
-            final String error = initializationError;
-            runOnUiThread(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                databaseInitializationComplete = true;
-                databaseInitializationError = error;
-                databaseStatus.setText(error == null ? status : error + " Offline records are unavailable until it is repaired.");
-                openPortal.run();
-            });
-        });
+        databaseStatus.setText("Connecting securely…");
+        databaseInitializationComplete = true;
         handler.postDelayed(() -> {
             minimumSplashTimeComplete = true;
             openPortal.run();
-        }, 1500L);
+        }, 700L);
     }
 
     private int dp(int value) {

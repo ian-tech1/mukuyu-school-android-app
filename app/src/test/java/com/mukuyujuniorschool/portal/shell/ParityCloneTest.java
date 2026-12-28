@@ -187,7 +187,7 @@ public final class ParityCloneTest {
         // Setup is singleTop in the manifest.
         String manifest = source("app/src/main/AndroidManifest.xml");
         int setup = manifest.indexOf(
-                ".provisioning.OfflineSetupActivity");
+                ".MainActivity"); assertFalse(manifest.contains(".provisioning.OfflineSetupActivity"));
         assertTrue(setup >= 0);
         assertTrue(manifest.substring(setup, setup + 500)
                 .contains("android:launchMode=\"singleTop\""));

@@ -97,6 +97,9 @@ import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final String PORTAL_URL = PortalOriginPolicy.PRIMARY_PORTAL_URL;
+    // Ian 2026-12-28: purely online. Offline routing/sync/setup are
+    // unreachable; downloads still save to phone Downloads/Mukuyu.
+    static final boolean ONLINE_ONLY = true;
     private static final String DISPLAY_PREFS = "mukuyu_display_mode";
     // v2: retained only as a migration key. The Android portal intentionally
     // follows the website's desktop presentation and no longer stores a
@@ -314,11 +317,11 @@ public class MainActivity extends Activity {
     // startup executor ahead of status/failure-routing checks.
     private final Runnable deferredStartupWork = () -> {
         if (isFinishing() || isDestroyed()) return;
-        if (isNetworkAvailable() && !startupExecutor.isShutdown()) {
+        if (!ONLINE_ONLY && isNetworkAvailable() && !startupExecutor.isShutdown()) {
             startupExecutor.execute(() ->
                 OfflineSyncWorker.schedule(getApplicationContext()));
         }
-        maybeAutoRefreshSnapshot();
+        if (!ONLINE_ONLY) maybeAutoRefreshSnapshot();
     };
 
     private static final class SyncHttpException extends java.io.IOException {
@@ -375,7 +378,7 @@ public class MainActivity extends Activity {
                         .remove("pending_deep_link_url").apply();
             }
         }
-        if (isEnrolledReady() && !isNetworkAvailable()
+        if (!ONLINE_ONLY && isEnrolledReady() && !isNetworkAvailable()
                 && !(getIntent() != null && getIntent()
                         .getBooleanExtra("force_desktop_portal", false))) {
             // A portal deep link tapped offline must not block the
@@ -455,7 +458,7 @@ public class MainActivity extends Activity {
         // must not block the main thread. Queued first on the startup
         // executor so later startup checks see the store; bridge/sync
         // threads can also create it lazily via storeOrCreate().
-        startupExecutor.execute(() -> {
+        if (!ONLINE_ONLY) startupExecutor.execute(() -> {
             try {
                 storeOrCreate();
                 offlineDatabaseError = null;
@@ -482,26 +485,22 @@ public class MainActivity extends Activity {
         }
         setupDownloadReceiver();
 
-        // No app top/bottom bar: portal header/drawer only, as on
-        // the website. Back is system back; sync and updates are
-        // automatic (drawer entries remain offline); downloads
-        // are in the offline drawer.
-        topBar.setVisibility(View.GONE);
+        // Fresh online format: slim header + bottom bar
+        // Back/Home/Refresh/Updates/Downloads. No Sync/Offline.
+        topBar.setVisibility(View.VISIBLE);
+        setupOnlineBottomBar();
         findViewById(R.id.retry_button).setOnClickListener(v -> retryPortal());
         offlinePanelButton = findViewById(R.id.offline_panel_button);
-        offlinePanelButton.setOnClickListener(v -> {
-            // Explicit tap always works, even after an automatic route.
-            nativeOfflineRouteOpened = false;
-            offlineFallbackOpened = false;
-            openNativeOfflineOrSetup();
-        });
+        offlinePanelButton.setText("Saved downloads");
+        offlinePanelButton.setOnClickListener(v ->
+            startActivity(new Intent(this, DownloadsActivity.class)));
         connectionStatus.setOnClickListener(v -> showConnectionDetails());
         styleAppChrome();
 
         // Already-enrolled devices (flags enabled only after a verified
         // READY first sync) keep background sync scheduled across
         // restarts/updates. No-op while not enrolled.
-        if (com.mukuyujuniorschool.portal.sync.NativeSyncFlags.fromContext(this)
+        if (!ONLINE_ONLY && com.mukuyujuniorschool.portal.sync.NativeSyncFlags.fromContext(this)
                 .engineEnabled()) {
             startupExecutor.execute(() ->
                 com.mukuyujuniorschool.portal.sync.SyncScheduler
@@ -515,21 +514,28 @@ public class MainActivity extends Activity {
                 persistedPortalHost());
         String initialUrl = deepLinkUrl != null ? deepLinkUrl
                 : requestedPortalUrl;
-        String urlToLoad = initialUrl != null && isNetworkAvailable()
-                ? initialUrl
-                : OfflineSupport.decidePortalUrl(this, offlineCacheStore,
-                        initialUrl != null ? initialUrl : PORTAL_URL);
+        String urlToLoad = ONLINE_ONLY
+                ? (isNetworkAvailable()
+                        ? (initialUrl != null ? initialUrl : PORTAL_URL)
+                        : null)
+                : (initialUrl != null && isNetworkAvailable()
+                        ? initialUrl
+                        : OfflineSupport.decidePortalUrl(this, offlineCacheStore,
+                                initialUrl != null ? initialUrl : PORTAL_URL));
         if (urlToLoad == null) {
             if (deepLinkUrl != null) pendingDeepLinkUrl = deepLinkUrl;
             // Downloaded records auto-open offline (cached-session /
             // PIN gate inside); no setup-button panel first.
             // Legacy-only records keep the explicit-tap panel.
-            if (isEnrolledReady()) {
+            if (!ONLINE_ONLY && isEnrolledReady()) {
                 openNativeOfflineOrSetup();
             } else {
-                showOfflineError(PortalFallbackPolicy
-                        .unreachableMessage(isNetworkAvailable(),
-                                false));
+                showOfflineError(ONLINE_ONLY
+                        ? "No internet connection. This app works purely "
+                                + "online — connect and tap Try again. "
+                                + "Downloads already saved stay on this phone."
+                        : PortalFallbackPolicy.unreachableMessage(
+                                isNetworkAvailable(), false));
             }
         } else if (initialUrl != null && isNetworkAvailable()) {
             portalWebView.loadUrl(urlToLoad);
@@ -658,8 +664,7 @@ public class MainActivity extends Activity {
                 // Queue the route for reconnect and say so; never
                 // silently drop it or auto-open offline records.
                 showIntentFeedback("You are offline. That portal section "
-                        + "will open when the connection returns; tap "
-                        + "Open offline app for the records on this phone.");
+                        + "will open when the connection returns.");
                 if (offlinePanel != null) {
                     showOfflineError(PortalFallbackPolicy
                             .unreachableMessage(false, isEnrolledReady()));
@@ -2160,7 +2165,7 @@ public class MainActivity extends Activity {
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             request.setAllowedOverMetered(true);
             request.setAllowedOverRoaming(false);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Mukuyu Junior School/" + fileName);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "Mukuyu/" + fileName);
             request.setMimeType(effectiveMime);
             String cookie = CookieManager.getInstance().getCookie(url);
             if (cookie != null && !cookie.isEmpty()) request.addRequestHeader("Cookie", cookie);
@@ -3114,7 +3119,7 @@ public class MainActivity extends Activity {
             }
             try {
                 schedulePeriodicSyncIfEnrolled();
-                OfflineSyncWorker.schedule(MainActivity.this);
+                if (!ONLINE_ONLY) OfflineSyncWorker.schedule(MainActivity.this);
             } catch (RuntimeException exception) {
                 android.util.Log.w("MukuyuOffline", "Enrollment token was saved, but initial sync scheduling failed ("
                     + exception.getClass().getSimpleName() + ").");
@@ -3199,7 +3204,7 @@ public class MainActivity extends Activity {
                 // after the workspace commit closes the race where an earlier worker saw no cache.
                 schedulePeriodicSyncIfEnrolled();
                 try {
-                    OfflineSyncWorker.schedule(MainActivity.this);
+                    if (!ONLINE_ONLY) OfflineSyncWorker.schedule(MainActivity.this);
                 } catch (RuntimeException exception) {
                     android.util.Log.w("MukuyuOffline", "Workspace was saved, but immediate sync scheduling failed ("
                         + exception.getClass().getSimpleName() + ").");
@@ -3631,6 +3636,7 @@ public class MainActivity extends Activity {
 
     private void maybeAutoInitOffline(final String detectedAccountId,
             boolean deferralElapsed) {
+        if (ONLINE_ONLY) return;
         if (detectedAccountId == null) return;
         latestDetectedAccountId = detectedAccountId;
         if (pendingAutoInitAccountId != null
@@ -3891,7 +3897,7 @@ public class MainActivity extends Activity {
                             Toast.makeText(this, "School snapshot updated; sync queue is clear. " + finalLearnerCount + " learners cached.", Toast.LENGTH_LONG).show();
                         }
                     }
-                    OfflineSyncWorker.schedule(MainActivity.this);
+                    if (!ONLINE_ONLY) OfflineSyncWorker.schedule(MainActivity.this);
                     refreshConnectionStatus();
                 } else if (!backgroundRefresh) {
                     Toast.makeText(this, finalError, Toast.LENGTH_LONG).show();
@@ -3963,8 +3969,9 @@ public class MainActivity extends Activity {
         loadingOverlay.setVisibility(View.GONE);
         offlineMessage.setText(message);
         if (offlinePanelButton != null) {
-            offlinePanelButton.setText(isEnrolledReady()
-                    ? "Open offline app" : "Offline setup");
+            offlinePanelButton.setText(ONLINE_ONLY ? "Saved downloads"
+                    : (isEnrolledReady()
+                            ? "Open offline app" : "Offline setup"));
         }
         offlinePanel.setVisibility(View.VISIBLE);
         portalWebView.setVisibility(View.GONE);
@@ -4022,7 +4029,13 @@ public class MainActivity extends Activity {
             showOfflineError(message);
             return;
         }
-        boolean enrolledReady = isEnrolledReady();
+        boolean enrolledReady = !ONLINE_ONLY && isEnrolledReady();
+        if (ONLINE_ONLY) {
+            // Retry-once preserved; never open native offline.
+            handlePortalLoadFailureChecked(message, failedUrl, kind,
+                    false, false);
+            return;
+        }
         if (!enrolledReady) {
             // Usable check is heavy; do it off-thread then re-enter.
             checkUsableOfflineAsync(usable -> handlePortalLoadFailureChecked(
@@ -4070,6 +4083,12 @@ public class MainActivity extends Activity {
      * fallback; otherwise offline setup/status.
      */
     private void openNativeOfflineOrSetup() {
+        if (ONLINE_ONLY) {
+            showOfflineError("No internet connection. This app works "
+                    + "purely online — connect and tap Try again. "
+                    + "Downloads already saved stay on this phone.");
+            return;
+        }
         if (isFinishing() || isDestroyed() || nativeOfflineRouteOpened) return;
         if (isEnrolledReady()) {
             nativeOfflineRouteOpened = true;
@@ -4119,7 +4138,7 @@ public class MainActivity extends Activity {
         }
         String message = com.mukuyujuniorschool.portal.sync
                 .ConnectivityStateMachine.userMessage(kind);
-        if (isEnrolledReady()) {
+        if (!ONLINE_ONLY && isEnrolledReady()) {
             message += " Tap Open offline app to use the records on "
                     + "this phone.";
         }
@@ -4156,13 +4175,13 @@ public class MainActivity extends Activity {
                         .ConnectivityStateMachine.LinkState.ONLINE;
         if (online) {
             if (transition.syncNow()) {
-                OfflineSyncWorker.schedule(this);
-                if (com.mukuyujuniorschool.portal.sync.NativeSyncFlags
+                if (!ONLINE_ONLY) OfflineSyncWorker.schedule(this);
+                if (!ONLINE_ONLY && com.mukuyujuniorschool.portal.sync.NativeSyncFlags
                         .fromContext(this).engineEnabled()) {
                     com.mukuyujuniorschool.portal.sync.SyncScheduler
                             .scheduleSyncSoon(this);
                 }
-                maybeAutoRefreshSnapshot();
+                if (!ONLINE_ONLY) maybeAutoRefreshSnapshot();
             }
             if (offlinePanel != null
                     && offlinePanel.getVisibility() == View.VISIBLE
@@ -4210,7 +4229,7 @@ public class MainActivity extends Activity {
         // on the main thread. Show online/offline immediately, fill
         // the readiness description when the background check returns.
         final int generation = ++connectionStatusGeneration;
-        if (statusDue && !startupExecutor.isShutdown()) {
+        if (!ONLINE_ONLY && statusDue && !startupExecutor.isShutdown()) {
             startupExecutor.execute(() -> {
                 String readiness;
                 try {
@@ -4241,8 +4260,36 @@ public class MainActivity extends Activity {
         if (!online && offlineMessage != null) offlineMessage.setText(readiness);
     }
 
+    /** Fresh online bottom bar: Back/Home/Refresh/Updates/Downloads. */
+    private void setupOnlineBottomBar() {
+        View bar = findViewById(R.id.bottom_bar);
+        if (bar == null) return;
+        bar.setVisibility(View.VISIBLE);
+        findViewById(R.id.bottom_back).setOnClickListener(v -> {
+            if (portalWebView != null && portalWebView.canGoBack()) {
+                portalWebView.goBack();
+            }
+        });
+        findViewById(R.id.bottom_home).setOnClickListener(v -> {
+            if (offlinePanel != null) offlinePanel.setVisibility(View.GONE);
+            if (portalWebView != null) portalWebView.loadUrl(PORTAL_URL);
+        });
+        findViewById(R.id.bottom_refresh).setOnClickListener(v -> retryPortal());
+        findViewById(R.id.bottom_updates).setOnClickListener(v ->
+            startActivity(new Intent(this, UpdatesActivity.class)));
+        findViewById(R.id.bottom_downloads).setOnClickListener(v ->
+            startActivity(new Intent(this, DownloadsActivity.class)));
+    }
+
     private void showConnectionDetails() {
         boolean online = OfflineReadiness.isNetworkAvailable(this);
+        if (ONLINE_ONLY) {
+            showConnectionDetailsDialog(online, online
+                    ? "Online — live school portal"
+                    : "No internet — app works purely online; saved "
+                            + "downloads remain on this phone");
+            return;
+        }
         if (!startupExecutor.isShutdown()) {
             startupExecutor.execute(() -> {
                 String readiness;
@@ -4261,18 +4308,27 @@ public class MainActivity extends Activity {
     private void showConnectionDetailsDialog(boolean online, String readiness) {
         String message = readiness
             + "\n\nThe normal desktop school portal remains the only workspace. "
-            + (online
-                ? "Pending local changes will synchronize automatically while this phone is enrolled."
-                : "Saved portal data and queued changes remain on this phone until connectivity returns.");
-        new AlertDialog.Builder(this)
-            .setTitle("Connection and offline readiness")
+            + (ONLINE_ONLY
+                ? "Downloads you save stay in Downloads/Mukuyu on this phone."
+                : (online
+                    ? "Pending local changes will synchronize automatically while this phone is enrolled."
+                    : "Saved portal data and queued changes remain on this phone until connectivity returns."));
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+            .setTitle(ONLINE_ONLY ? "Connection" : "Connection and offline readiness")
             .setMessage(message)
-            .setPositiveButton("Close", null)
-            .setNeutralButton("Sync now", (dialog, which) -> beginOfflineSync())
-            .show();
+            .setPositiveButton("Close", null);
+        if (!ONLINE_ONLY) {
+            builder.setNeutralButton("Sync now",
+                    (dialog, which) -> beginOfflineSync());
+        } else {
+            builder.setNeutralButton("Downloads", (dialog, which) ->
+                    startActivity(new Intent(this, DownloadsActivity.class)));
+        }
+        builder.show();
     }
 
     private void maybeAutoRefreshSnapshot() {
+        if (ONLINE_ONLY) return;
         if (syncInProgress || !isNetworkAvailable()
                 || startupExecutor.isShutdown()) return;
         // ANR fix: workspace decrypt/parse off the main thread.
@@ -4381,6 +4437,7 @@ public class MainActivity extends Activity {
     }
 
     private void schedulePeriodicSyncIfEnrolled() {
+        if (ONLINE_ONLY) return;
         if (periodicSyncScheduledThisProcess) return;
         periodicSyncScheduledThisProcess = true;
         if (startupExecutor.isShutdown()) return;
@@ -4394,7 +4451,7 @@ public class MainActivity extends Activity {
             if (actorId == null || actorId.isEmpty()) { periodicSyncScheduledThisProcess = false; return; }
             String token = offlineCacheStore.getTokenForActor(actorId);
             if (token == null || token.isEmpty()) { periodicSyncScheduledThisProcess = false; return; }
-            OfflineSyncWorker.schedulePeriodic(this);
+            if (!ONLINE_ONLY) OfflineSyncWorker.schedulePeriodic(this);
         } catch (Exception exception) {
             android.util.Log.w("MukuyuOffline", "Periodic refresh could not be scheduled for the cached account ("
                 + exception.getClass().getSimpleName() + ").");

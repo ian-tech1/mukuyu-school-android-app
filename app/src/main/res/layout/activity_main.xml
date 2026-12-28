@@ -168,14 +168,39 @@
                 android:layout_height="44dp"
                 android:layout_marginTop="8dp"
                 android:background="@drawable/portal_button_ghost"
-                android:contentDescription="Open offline app or offline setup"
+                android:contentDescription="Open saved downloads"
                 android:stateListAnimator="@null"
-                android:text="Offline setup"
+                android:text="Saved downloads"
                 android:textAllCaps="false"
                 android:textColor="@color/brand_ink"
                 android:textSize="14sp" />
 
         </LinearLayout>
     </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/bottom_bar"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:background="@color/brand_navy"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <Button android:id="@+id/bottom_back" style="?android:attr/buttonBarButtonStyle"
+            android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:text="Back" android:textAllCaps="false" android:textColor="@color/brand_on_navy" android:textSize="12sp" />
+        <Button android:id="@+id/bottom_home" style="?android:attr/buttonBarButtonStyle"
+            android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:text="Home" android:textAllCaps="false" android:textColor="@color/brand_on_navy" android:textSize="12sp" />
+        <Button android:id="@+id/bottom_refresh" style="?android:attr/buttonBarButtonStyle"
+            android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:text="Refresh" android:textAllCaps="false" android:textColor="@color/brand_on_navy" android:textSize="12sp" />
+        <Button android:id="@+id/bottom_updates" style="?android:attr/buttonBarButtonStyle"
+            android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:text="Updates" android:textAllCaps="false" android:textColor="@color/brand_on_navy" android:textSize="12sp" />
+        <Button android:id="@+id/bottom_downloads" style="?android:attr/buttonBarButtonStyle"
+            android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:text="Downloads" android:textAllCaps="false" android:textColor="@color/brand_on_navy" android:textSize="12sp" />
+    </LinearLayout>
 
 </LinearLayout>
