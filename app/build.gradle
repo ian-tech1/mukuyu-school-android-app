@@ -61,7 +61,8 @@ android {
     buildTypes {
         release {
             // GitHub Actions zipaligns and signs this release APK with apksigner.
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
@@ -69,7 +70,6 @@ android {
 
 dependencies {
     implementation 'androidx.core:core:1.15.0'
-    implementation 'androidx.webkit:webkit:1.12.1'
     implementation 'androidx.work:work-runtime:2.10.1'
     implementation 'androidx.room:room-runtime:2.7.2'
     // Whole-database encryption (docs/structured-db-encryption-decision.md).
