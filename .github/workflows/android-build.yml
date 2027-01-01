@@ -56,10 +56,7 @@ jobs:
           elif [[ -n "$WEBSITE_SHA_EVENT" ]]; then
             website_sha="$WEBSITE_SHA_EVENT"
           else
-            website_sha="$(curl --fail --silent --show-error \
-              -H 'Accept: application/vnd.github+json' \
-              -H "Authorization: Bearer $GH_TOKEN" \
-              https://api.github.com/repos/ian-tech1/mukuyujs/commits/main | jq -r '.sha')"
+            website_sha="$(git ls-remote https://github.com/ian-tech1/mukuyujs.git refs/heads/main | awk '{print $1}')"
           fi
           [[ "$website_sha" =~ ^[0-9a-f]{40}$ ]]
           echo "WEBSITE_SHA=$website_sha" >> "$GITHUB_ENV"
