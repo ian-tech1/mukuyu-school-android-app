@@ -3445,7 +3445,7 @@ public class MainActivity extends Activity {
     @Override public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, MENU_FULLSCREEN, 0,
                 fullscreen ? "Exit full screen" : "Full screen");
-        menu.add(0, MENU_UPDATES, 1, "Download / update app");
+        menu.add(0, MENU_REFRESH, 1, "Refresh portal"); menu.add(0, MENU_DOWNLOADS, 2, "Downloads"); menu.add(0, MENU_UPDATES, 3, "Download / update app");
         return true;
     }
 
@@ -3463,7 +3463,7 @@ public class MainActivity extends Activity {
             setFullscreen(!fullscreen);
             return true;
         }
-        if (item.getItemId() == MENU_UPDATES) {
+        if (item.getItemId() == MENU_REFRESH) { refreshPortal(); return true; } if (item.getItemId() == MENU_DOWNLOADS) { openDownloads(); return true; } if (item.getItemId() == MENU_UPDATES) {
             openUpdatePage();
             return true;
         }
@@ -3544,7 +3544,7 @@ public class MainActivity extends Activity {
     }
 
     /** Refresh reloads the page being viewed (not the home page). */
-    private void openDownloads() { try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); } catch (Exception e) { Toast.makeText(this, "Downloads are saved in Downloads/Mukuyu", Toast.LENGTH_LONG).show(); } } private void refreshPortal() {
+    private void refreshPortal() {
         WebView current = popupWebView != null ? popupWebView : portalWebView;
         String currentUrl = current == null ? null : current.getUrl();
         if (current != null && (isTrustedUrl(currentUrl)
