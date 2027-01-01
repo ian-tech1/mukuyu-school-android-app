@@ -164,7 +164,7 @@ final class DownloadFilePolicy {
         String wanted = extensionForMime(mimeType);
         if (wanted == null) return safe;
         String current = extensionOf(safe);
-        if (wanted.equals(current)) return safe; if (current != null) return safe; // Same name as the linked website document.
+        if (wanted.equals(current)) return safe; if (current != null && !"bin".equals(current)) return safe; // Same name as the linked website document.
         if ("jpg".equals(wanted) && "jpeg".equals(current)) return safe;
         if (current != null && mimeForExtension(current) != null) {
             // Known-but-wrong extension (.bin is unknown and handled below).
