@@ -131,7 +131,7 @@ final class DownloadFilePolicy {
         StringBuilder safe = new StringBuilder(cleaned.length());
         for (int i = 0; i < cleaned.length(); i++) {
             char c = cleaned.charAt(i);
-            if (!Character.isISOControl(c) && c != '/' && c != '\' && c != ':' && c != '*'
+            if (!Character.isISOControl(c) && c != '/' && c != 92 && c != ':' && c != '*'
                 && c != '?' && c != '"' && c != '<' && c != '>' && c != '|') {
                 safe.append(c);
             } else if (!Character.isISOControl(c)) {
