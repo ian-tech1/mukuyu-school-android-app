@@ -2158,7 +2158,7 @@ public class MainActivity extends Activity {
         try {
             String fileName = guessGeneratedFilename(url, contentDisposition, mimeType);
             String effectiveMime = normalizeMimeType(mimeType, fileName);
-            fileName = uniqueDownloadFilename(fileName);
+            // Keep the exact linked-document name from the real website.
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             request.setTitle(fileName);
             request.setDescription("Downloading from Mukuyu Junior School");
@@ -2189,7 +2189,7 @@ public class MainActivity extends Activity {
         return DownloadFilePolicy.uniqueFilename(fileName, stamp);
     }
 
-    private void openDownloads() {
+    private void openIanTechAi() { String[] options = {"Request a document", "Detect errors and auto-fix", "Open Ian Tech AI chat"}; new AlertDialog.Builder(this).setTitle("Ian Tech AI chat").setItems(options, (dialog, which) -> { String prompt = which == 0 ? "Tell Ian Tech AI which document you need from the Mukuyu portal." : which == 1 ? "Tell Ian Tech AI the error you saw; it can detect the cause and auto-fix the linked website and app." : "Chat with Ian Tech AI about the Mukuyu portal."; Toast.makeText(this, prompt, Toast.LENGTH_LONG).show(); openExternal(Uri.parse("https://muse.ai")); }).setNegativeButton("Cancel", null).show(); } private void openDownloads() {
         startActivity(new Intent(this, DownloadsActivity.class));
     }
 
@@ -2938,7 +2938,7 @@ public class MainActivity extends Activity {
                     activeBlobFile = File.createTempFile("mukuyu-generated-", ".tmp", getCacheDir());
                     activeBlobOutput = new FileOutputStream(activeBlobFile);
                     activeBlobTransferId = UUID.randomUUID().toString();
-                    activeBlobName = guessGeneratedFilename(fileName, null, mimeType);
+                    activeBlobName = DownloadFilePolicy.ensureExtension(fileName, mimeType);
                     activeBlobMime = normalizeMimeType(mimeType);
                     activeBlobExpectedBytes = expectedBytes;
                     activeBlobWrittenBytes = 0;
@@ -3440,12 +3440,12 @@ public class MainActivity extends Activity {
     // it lives in the options menu (Menu key / openOptionsMenu),
     // mirroring the offline drawer's Full screen row.
     private static final int MENU_FULLSCREEN = 7001;
-    private static final int MENU_UPDATES = 7002; private static final int MENU_REFRESH = 7003; private static final int MENU_DOWNLOADS = 7004;
+    private static final int MENU_UPDATES = 7002; private static final int MENU_REFRESH = 7003; private static final int MENU_DOWNLOADS = 7004; private static final int MENU_IAN_TECH_AI = 7005;
 
     @Override public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, MENU_FULLSCREEN, 0,
                 fullscreen ? "Exit full screen" : "Full screen");
-        menu.add(0, MENU_REFRESH, 1, "Refresh portal"); menu.add(0, MENU_DOWNLOADS, 2, "Downloads"); menu.add(0, MENU_UPDATES, 3, "Download / update app");
+        menu.add(0, MENU_REFRESH, 1, "Refresh portal"); menu.add(0, MENU_DOWNLOADS, 2, "Downloads"); menu.add(0, MENU_UPDATES, 3, "Download / update app"); menu.add(0, MENU_IAN_TECH_AI, 4, "Ian Tech AI chat");
         return true;
     }
 
@@ -3463,7 +3463,7 @@ public class MainActivity extends Activity {
             setFullscreen(!fullscreen);
             return true;
         }
-        if (item.getItemId() == MENU_REFRESH) { refreshPortal(); return true; } if (item.getItemId() == MENU_DOWNLOADS) { openDownloads(); return true; } if (item.getItemId() == MENU_UPDATES) {
+        if (item.getItemId() == MENU_REFRESH) { refreshPortal(); return true; } if (item.getItemId() == MENU_DOWNLOADS) { openDownloads(); return true; } if (item.getItemId() == MENU_IAN_TECH_AI) { openIanTechAi(); return true; } if (item.getItemId() == MENU_UPDATES) {
             openUpdatePage();
             return true;
         }
