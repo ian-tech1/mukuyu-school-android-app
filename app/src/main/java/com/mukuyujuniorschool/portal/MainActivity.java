@@ -2190,7 +2190,7 @@ public class MainActivity extends Activity {
     }
 
     private void openIanTechAi() { String[] options = {"Request a document", "Detect errors and auto-fix", "Open Ian Tech AI chat"}; new AlertDialog.Builder(this).setTitle("Ian Tech AI chat").setItems(options, (dialog, which) -> { String prompt = which == 0 ? "Tell Ian Tech AI which document you need from the Mukuyu portal." : which == 1 ? "Tell Ian Tech AI the error you saw; it can detect the cause and auto-fix the linked website and app." : "Chat with Ian Tech AI about the Mukuyu portal."; Toast.makeText(this, prompt, Toast.LENGTH_LONG).show(); openExternal(Uri.parse("https://muse.ai")); }).setNegativeButton("Cancel", null).show(); } private void openDownloads() {
-        } private void openDownloads() { startActivity(new Intent(this, DownloadsActivity.class));
+         
     }
 
     private void setupDownloadReceiver() {
