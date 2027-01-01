@@ -28,21 +28,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          website_sha="$(curl --fail --silent --show-error \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/${WEBSITE_REPO}/commits/main" | jq -r '.sha')"
+          # Read the public website head over the Git protocol instead of the
+          # unauthenticated REST API, whose shared runner rate limit returned
+          # HTTP 403 and stopped linked-website updates reaching Android.
+          website_sha="$(git ls-remote "https://github.com/${WEBSITE_REPO}.git" refs/heads/main | awk '{print $1}')"
           test "${#website_sha}" -eq 40
-
           latest_body="$(gh release view --repo "$GH_REPO" --json body --jq .body 2>/dev/null || true)"
-          if grep -Fq "Website commit: ${website_sha}" <<< "$latest_body"; then
-            echo "Android already has a release for website commit ${website_sha}."
+          if printf '%s' "$latest_body" | grep -Fq "Website commit: \`$website_sha\`"; then
+            echo "Latest Android release already includes website commit $website_sha."
             exit 0
           fi
-
-          echo "Starting Android APK build for website commit ${website_sha}."
-          gh workflow run android-build.yml \
-            --repo "$GH_REPO" \
-            --ref main \
-            -f website_sha="$website_sha" \
-            -f trigger_reason=website-update
-          echo 'Android build dispatched successfully.'
+          # One batch at a time: never queue a second release build while an
+          # Android build for an earlier website commit is still running.
+          active_builds="$(gh run list --repo "$GH_REPO" --workflow android-build.yml --limit 20 --json status --jq '[.[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending")] | length')"
+          if [ "$active_builds" -gt 0 ]; then
+            echo "An Android build is already active; the next check will batch website commit $website_sha if it is still unreleased."
+            exit 0
+          fi
+          echo "Starting one Android build for website commit $website_sha."
+          gh workflow run android-build.yml --repo "$GH_REPO" --ref main -f website_sha="$website_sha" -f trigger_reason=website-update

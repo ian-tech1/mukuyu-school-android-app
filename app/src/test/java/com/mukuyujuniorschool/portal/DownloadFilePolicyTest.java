@@ -36,7 +36,7 @@ public final class DownloadFilePolicyTest {
             DownloadFilePolicy.ensureExtension("report", "application/pdf"));
         assertEquals("downloadfile.pdf",
             DownloadFilePolicy.ensureExtension("downloadfile.bin", "application/pdf"));
-        assertEquals("marks.csv",
+        assertEquals("marks.txt",
             DownloadFilePolicy.ensureExtension("marks.txt", "text/csv; charset=utf-8"));
         assertEquals("photo.jpeg",
             DownloadFilePolicy.ensureExtension("photo.jpeg", "image/jpeg"));
@@ -50,7 +50,7 @@ public final class DownloadFilePolicyTest {
         assertEquals("Mukuyu-download", DownloadFilePolicy.sanitizeFilename("..."));
         assertEquals("report.pdf", DownloadFilePolicy.sanitizeFilename("../../report.pdf"));
         assertEquals("Achieng Report (1).pdf",
-            DownloadFilePolicy.sanitizeFilename("Achieng Report (1).pdf"));
+            DownloadFilePolicy.sanitizeFilename("Achieng Report (1).pdf")); assertEquals("Fees & Charges, Term 1.pdf", DownloadFilePolicy.sanitizeFilename("Fees & Charges, Term 1.pdf"));
         String longName = DownloadFilePolicy.sanitizeFilename("a".repeat(200) + ".csv");
         assertTrue(longName.length() <= 150);
         assertTrue(longName.endsWith(".csv"));

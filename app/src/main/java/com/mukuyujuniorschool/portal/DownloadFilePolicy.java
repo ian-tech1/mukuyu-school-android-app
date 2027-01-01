@@ -131,8 +131,8 @@ final class DownloadFilePolicy {
         StringBuilder safe = new StringBuilder(cleaned.length());
         for (int i = 0; i < cleaned.length(); i++) {
             char c = cleaned.charAt(i);
-            if (Character.isLetterOrDigit(c) || c == '.' || c == '-' || c == '_'
-                || c == ' ' || c == '(' || c == ')') {
+            if (!Character.isISOControl(c) && c != '/' && c != 92 && c != ':' && c != '*'
+                && c != '?' && c != '"' && c != '<' && c != '>' && c != '|') {
                 safe.append(c);
             } else if (!Character.isISOControl(c)) {
                 safe.append('_');
@@ -164,7 +164,7 @@ final class DownloadFilePolicy {
         String wanted = extensionForMime(mimeType);
         if (wanted == null) return safe;
         String current = extensionOf(safe);
-        if (wanted.equals(current)) return safe;
+        if (wanted.equals(current)) return safe; if (current != null && !"bin".equals(current)) return safe; // Same name as the linked website document.
         if ("jpg".equals(wanted) && "jpeg".equals(current)) return safe;
         if (current != null && mimeForExtension(current) != null) {
             // Known-but-wrong extension (.bin is unknown and handled below).

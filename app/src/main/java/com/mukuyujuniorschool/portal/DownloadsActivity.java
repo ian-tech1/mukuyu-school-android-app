@@ -178,7 +178,7 @@ public final class DownloadsActivity extends Activity {
             String mime = DownloadFilePolicy.normalizeMimeType(rawMime, fileName);
             String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT)
                 .format(new java.util.Date());
-            fileName = DownloadFilePolicy.uniqueFilename(fileName, stamp);
+            // Retry keeps the exact linked-document name from the website.
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(source));
             request.setTitle(fileName);
             request.setDescription("Retrying Mukuyu Junior School download");
