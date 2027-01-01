@@ -46,4 +46,4 @@ jobs:
             exit 0
           fi
           echo "Starting one Android build for website commit $website_sha."
-          gh workflow run android-build.yml --repo "$GH_REPO" --ref main -f website_sha="$website_sha"
+          gh workflow run android-build.yml --repo "$GH_REPO" --ref main -f website_sha="$website_sha" -f trigger_reason=website-update
