@@ -846,7 +846,7 @@ public class MainActivity extends Activity {
         // No text autosizing: it reflows the desktop canvas like a
         // phone page. NORMAL keeps the 1080 layout as served.
         settings.setLayoutAlgorithm(WebSettings.LayoutAlgorithm.NORMAL);
-        settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+        settings.setCacheMode(WebSettings.LOAD_NO_CACHE);
         // Algorithmic darkening OFF: the portal ships its own
         // burgundy/cream/navy palette. On a dark-theme phone the
         // WebView otherwise auto-darkens it, and the inversion
@@ -3440,7 +3440,7 @@ public class MainActivity extends Activity {
     // it lives in the options menu (Menu key / openOptionsMenu),
     // mirroring the offline drawer's Full screen row.
     private static final int MENU_FULLSCREEN = 7001;
-    private static final int MENU_UPDATES = 7002;
+    private static final int MENU_UPDATES = 7002; private static final int MENU_REFRESH = 7003; private static final int MENU_DOWNLOADS = 7004;
 
     @Override public boolean onCreateOptionsMenu(Menu menu) {
         menu.add(0, MENU_FULLSCREEN, 0,
@@ -3544,7 +3544,7 @@ public class MainActivity extends Activity {
     }
 
     /** Refresh reloads the page being viewed (not the home page). */
-    private void refreshPortal() {
+    private void openDownloads() { try { startActivity(new Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)); } catch (Exception e) { Toast.makeText(this, "Downloads are saved in Downloads/Mukuyu", Toast.LENGTH_LONG).show(); } } private void refreshPortal() {
         WebView current = popupWebView != null ? popupWebView : portalWebView;
         String currentUrl = current == null ? null : current.getUrl();
         if (current != null && (isTrustedUrl(currentUrl)
@@ -3578,7 +3578,7 @@ public class MainActivity extends Activity {
                     isNetworkAvailable(), isEnrolledReady()));
             return;
         }
-        portalWebView.getSettings().setCacheMode(WebSettings.LOAD_DEFAULT);
+        portalWebView.getSettings().setCacheMode(WebSettings.LOAD_NO_CACHE);
         offlinePanel.setVisibility(View.GONE);
         portalWebView.setVisibility(View.VISIBLE);
         portalWebView.loadUrl(urlToLoad);
